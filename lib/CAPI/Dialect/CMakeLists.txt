@@ -27,6 +27,7 @@ set(LLVM_OPTIONAL_SOURCES
   SSP.cpp
   Synth.cpp
   Verif.cpp
+  Sim.cpp
 )
 
 
