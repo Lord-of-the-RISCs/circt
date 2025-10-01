@@ -41,6 +41,15 @@ add_circt_public_c_api_library(CIRCTCAPIArc
   CIRCTArcTransforms
 )
 
+add_circt_public_c_api_library(CIRCTCAPISim
+  Sim.cpp
+
+  LINK_LIBS PUBLIC
+  MLIRCAPIIR
+  CIRCTSim
+  CIRCTSimTransforms
+)
+
 add_circt_public_c_api_library(CIRCTCAPIComb
   Comb.cpp
 

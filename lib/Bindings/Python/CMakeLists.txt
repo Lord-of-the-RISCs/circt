@@ -49,6 +49,7 @@ set(PYTHON_BINDINGS_LINK_LIBS
   CIRCTCAPIPipeline
   CIRCTCAPIRTG
   CIRCTCAPISeq
+  CIRCTCAPISim
   CIRCTCAPISV
   CIRCTCAPISupport
   CIRCTCAPIVerif
@@ -63,7 +64,7 @@ set(PYTHON_BINDINGS_LINK_LIBS
   MLIRCAPITransforms
 )
 
-if (CIRCT_INCLUDE_TESTS)
+if(CIRCT_INCLUDE_TESTS)
   list(APPEND PYTHON_BINDINGS_SOURCES RTGTestModule.cpp)
   list(APPEND PYTHON_BINDINGS_LINK_LIBS CIRCTCAPIRTGTest)
 endif()
@@ -71,16 +72,16 @@ endif()
 declare_mlir_python_extension(CIRCTBindingsPythonExtension
   MODULE_NAME _circt
   SOURCES
-    ${PYTHON_BINDINGS_SOURCES}
+  ${PYTHON_BINDINGS_SOURCES}
   EMBED_CAPI_LINK_LIBS
-    ${PYTHON_BINDINGS_LINK_LIBS}
+  ${PYTHON_BINDINGS_LINK_LIBS}
   PRIVATE_LINK_LIBS
-    LLVMSupport
+  LLVMSupport
   PYTHON_BINDINGS_LIBRARY
-    nanobind
+  nanobind
 )
 
-if (CIRCT_INCLUDE_TESTS)
+if(CIRCT_INCLUDE_TESTS)
   target_compile_definitions(CIRCTBindingsPythonExtension INTERFACE CIRCT_INCLUDE_TESTS)
 endif()
 
@@ -93,13 +94,13 @@ add_dependencies(CIRCTBindingsPythonExtension circt-headers)
 declare_mlir_python_sources(CIRCTBindingsPythonSources
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   SOURCES
-    __init__.py
+  __init__.py
 )
 
 declare_mlir_python_sources(CIRCTBindingsPythonSources.Support
   ADD_TO_PARENT CIRCTBindingsPythonSources
   SOURCES
-    support.py
+  support.py
 )
 
 ################################################################################
@@ -118,7 +119,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/CombOps.td
   SOURCES
-    dialects/comb.py
+  dialects/comb.py
   DIALECT_NAME comb)
 
 declare_mlir_dialect_python_bindings(
@@ -126,7 +127,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/SynthOps.td
   SOURCES
-    dialects/synth.py
+  dialects/synth.py
   DIALECT_NAME synth)
 
 declare_mlir_dialect_python_bindings(
@@ -134,7 +135,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/DebugOps.td
   SOURCES
-    dialects/debug.py
+  dialects/debug.py
   DIALECT_NAME dbg)
 
 declare_mlir_dialect_python_bindings(
@@ -142,7 +143,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/ESIOps.td
   SOURCES
-    dialects/esi.py
+  dialects/esi.py
   DIALECT_NAME esi)
 
 declare_mlir_dialect_python_bindings(
@@ -150,7 +151,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/HandshakeOps.td
   SOURCES
-    dialects/handshake.py
+  dialects/handshake.py
   DIALECT_NAME handshake)
 
 declare_mlir_dialect_python_bindings(
@@ -158,7 +159,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/HWOps.td
   SOURCES
-    dialects/hw.py
+  dialects/hw.py
   DIALECT_NAME hw)
 
 # We need the 'arith.py' file because 'scf.py' imports from it. We are not
@@ -169,7 +170,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${MLIR_MAIN_SRC_DIR}/python/mlir"
   TD_FILE dialects/ArithOps.td
   SOURCES
-    dialects/arith.py
+  dialects/arith.py
   DIALECT_NAME arith
   GEN_ENUM_BINDINGS)
 
@@ -178,7 +179,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${MLIR_MAIN_SRC_DIR}/python/mlir"
   TD_FILE dialects/IndexOps.td
   SOURCES
-    dialects/index.py
+  dialects/index.py
   DIALECT_NAME index
   GEN_ENUM_BINDINGS)
 
@@ -187,7 +188,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/MSFTOps.td
   SOURCES
-    dialects/msft.py
+  dialects/msft.py
   DIALECT_NAME msft)
 
 declare_mlir_dialect_python_bindings(
@@ -195,7 +196,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/OMOps.td
   SOURCES
-    dialects/om.py
+  dialects/om.py
   DIALECT_NAME om)
 
 declare_mlir_dialect_python_bindings(
@@ -203,16 +204,16 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/RTGOps.td
   SOURCES
-    dialects/rtg.py
+  dialects/rtg.py
   DIALECT_NAME rtg)
 
-if (CIRCT_INCLUDE_TESTS)
+if(CIRCT_INCLUDE_TESTS)
   declare_mlir_dialect_python_bindings(
     ADD_TO_PARENT CIRCTBindingsPythonSources.Dialects
     ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
     TD_FILE dialects/RTGTestOps.td
     SOURCES
-      dialects/rtgtest.py
+    dialects/rtgtest.py
     DIALECT_NAME rtgtest)
 endif()
 
@@ -221,7 +222,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/SeqOps.td
   SOURCES
-    dialects/seq.py
+  dialects/seq.py
   DIALECT_NAME seq)
 
 declare_mlir_dialect_python_bindings(
@@ -229,7 +230,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/SVOps.td
   SOURCES
-    dialects/sv.py
+  dialects/sv.py
   DIALECT_NAME sv)
 
 declare_mlir_dialect_python_bindings(
@@ -237,7 +238,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/FSMOps.td
   SOURCES
-    dialects/fsm.py
+  dialects/fsm.py
   DIALECT_NAME fsm)
 
 declare_mlir_dialect_python_bindings(
@@ -245,7 +246,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/HWArithOps.td
   SOURCES
-    dialects/hwarith.py
+  dialects/hwarith.py
   DIALECT_NAME hwarith)
 
 declare_mlir_dialect_python_bindings(
@@ -253,7 +254,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/LTLOps.td
   SOURCES
-    dialects/ltl.py
+  dialects/ltl.py
   DIALECT_NAME ltl)
 
 declare_mlir_dialect_python_bindings(
@@ -261,7 +262,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/VerifOps.td
   SOURCES
-    dialects/verif.py
+  dialects/verif.py
   DIALECT_NAME verif)
 
 declare_mlir_dialect_python_bindings(
@@ -269,7 +270,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${MLIR_MAIN_SRC_DIR}/python/mlir"
   TD_FILE dialects/SCFOps.td
   SOURCES
-    dialects/scf.py
+  dialects/scf.py
   DIALECT_NAME scf)
 
 declare_mlir_dialect_python_bindings(
@@ -277,7 +278,7 @@ declare_mlir_dialect_python_bindings(
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
   TD_FILE dialects/EmitOps.td
   SOURCES
-    dialects/emit.py
+  dialects/emit.py
   DIALECT_NAME emit)
 
 ################################################################################
@@ -291,8 +292,8 @@ add_mlir_python_common_capi_library(CIRCTBindingsPythonCAPI
   OUTPUT_DIRECTORY "${CIRCT_PYTHON_PACKAGES_DIR}/circt_core/circt/_mlir_libs"
   RELATIVE_INSTALL_ROOT "../../../.."
   DECLARED_SOURCES
-    MLIRPythonSources.Core
-    CIRCTBindingsPythonExtension
+  MLIRPythonSources.Core
+  CIRCTBindingsPythonExtension
 )
 
 # Bundle the CIRCT python sources into our package.
@@ -300,10 +301,10 @@ add_mlir_python_modules(CIRCTPythonModules
   ROOT_PREFIX "${CIRCT_PYTHON_PACKAGES_DIR}/circt_core/circt"
   INSTALL_PREFIX "python_packages/circt_core/circt"
   DECLARED_SOURCES
-    MLIRPythonSources.Core
-    MLIRPythonSources.Dialects.smt
-    CIRCTBindingsPythonExtension
-    CIRCTBindingsPythonSources
+  MLIRPythonSources.Core
+  MLIRPythonSources.Dialects.smt
+  CIRCTBindingsPythonExtension
+  CIRCTBindingsPythonSources
   COMMON_CAPI_LINK_LIBS
-    CIRCTBindingsPythonCAPI
+  CIRCTBindingsPythonCAPI
 )
