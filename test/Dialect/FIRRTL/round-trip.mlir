@@ -197,8 +197,18 @@ firrtl.module @Fprintf(
 }
 
 // CHECK-LABEL: firrtl.domain @ClockDomain
-firrtl.domain @ClockDomain {
-}
+firrtl.domain @ClockDomain
+
+// CHECK-LABEL: firrtl.domain @PowerDomain [
+// CHECK-SAME:    #firrtl.domain.field<"name", !firrtl.string>
+// CHECK-SAME:    #firrtl.domain.field<"voltage", !firrtl.integer>
+// CHECK-SAME:    #firrtl.domain.field<"alwaysOn", !firrtl.bool>
+// CHECK-SAME:  ]
+firrtl.domain @PowerDomain [
+  #firrtl.domain.field<"name", !firrtl.string>,
+  #firrtl.domain.field<"voltage", !firrtl.integer>,
+  #firrtl.domain.field<"alwaysOn", !firrtl.bool>
+]
 
 firrtl.module @DomainsSubmodule(
   in %A: !firrtl.domain of @ClockDomain,
@@ -210,11 +220,15 @@ firrtl.module @DomainsSubmodule(
 // CHECK-SAME:    in %B: !firrtl.domain
 // CHECK-SAME:    in %a: !firrtl.uint<1> domains [%A]
 // CHECK-SAME:    out %b: !firrtl.uint<1> domains [%B]
+// CHECK-SAME:    in %c: !firrtl.uint<1> domains [%C]
+// CHECK-SAME:    in %C: !firrtl.domain
 firrtl.module @Domains(
   in %A: !firrtl.domain of @ClockDomain,
   in %B: !firrtl.domain of @ClockDomain,
   in %a: !firrtl.uint<1> domains [%A],
-  out %b: !firrtl.uint<1> domains [%B]
+  out %b: !firrtl.uint<1> domains [%B],
+  in %c: !firrtl.uint<1> domains [%C],
+  in %C: !firrtl.domain of @ClockDomain
 ) {
   // CHECK: %0 = firrtl.unsafe_domain_cast %a domains %B : !firrtl.uint<1>
   %0 = firrtl.unsafe_domain_cast %a domains %B : !firrtl.uint<1>
@@ -241,6 +255,41 @@ firrtl.module @AnonymousDomains(
 } {
   // CHECK: %0 = firrtl.unsafe_domain_cast %a domains %arg0 : !firrtl.uint<1>
   %0 = firrtl.unsafe_domain_cast %a domains %arg0 : !firrtl.uint<1>
+}
+
+// CHECK-LABEL: firrtl.module @DomainDefine
+firrtl.module @DomainDefine(
+  in  %x : !firrtl.domain of @ClockDomain,
+  out %y : !firrtl.domain of @ClockDomain
+) {
+  // CHECK: firrtl.domain.define %y, %x
+  firrtl.domain.define %y, %x
+}
+
+firrtl.module private @DefaultTargetWithDomain(in %A: !firrtl.domain of @ClockDomain, in %clock: !firrtl.clock domains [%A]) {}
+firrtl.module private @FPGATargetWithDomain(in %A: !firrtl.domain of @ClockDomain, in %clock: !firrtl.clock domains [%A]) {}
+firrtl.module private @ASICTargetWithDomain(in %A: !firrtl.domain of @ClockDomain, in %clock: !firrtl.clock domains [%A]) {}
+
+// CHECK-LABEL: firrtl.module @InstanceChoiceWithDomain
+firrtl.module @InstanceChoiceWithDomain(in %A: !firrtl.domain of @ClockDomain, in %clock: !firrtl.clock domains [%A]) {
+  // CHECK:      %inst_A, %inst_clock = firrtl.instance_choice inst interesting_name @DefaultTargetWithDomain alternatives @Platform
+  // CHECK-SAME:   { @FPGA -> @FPGATargetWithDomain, @ASIC -> @ASICTargetWithDomain } (in A: !firrtl.domain of @ClockDomain, in clock: !firrtl.clock domains [A])
+  %inst_A, %inst_clock = firrtl.instance_choice inst interesting_name @DefaultTargetWithDomain alternatives @Platform
+    { @FPGA -> @FPGATargetWithDomain, @ASIC -> @ASICTargetWithDomain } (in A: !firrtl.domain of @ClockDomain, in clock: !firrtl.clock domains [A])
+  firrtl.matchingconnect %inst_clock, %clock : !firrtl.clock
+  firrtl.domain.define %inst_A, %A
+}
+
+// CHECK-LABEL: firrtl.module @CreateAnonDomain
+firrtl.extmodule @CreateAnonDomainChild(in A: !firrtl.domain of @ClockDomain)
+firrtl.module @CreateAnonDomain() {
+  // CHECK-NEXT: %0 = firrtl.domain.anon : !firrtl.domain of @ClockDomain
+  %0 = firrtl.domain.anon : !firrtl.domain of @ClockDomain
+  %child_A = firrtl.instance child @CreateAnonDomainChild(
+    in A: !firrtl.domain of @ClockDomain
+  )
+  // CHECK: firrtl.domain.define %child_A, %0
+  firrtl.domain.define %child_A, %0
 }
 
 }

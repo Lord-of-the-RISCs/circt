@@ -313,7 +313,8 @@ void IMDeadCodeElimPass::forwardConstantOutputPort(FModuleOp module) {
 }
 
 void IMDeadCodeElimPass::runOnOperation() {
-  LLVM_DEBUG(debugPassHeader(this) << "\n";);
+  CIRCT_DEBUG_SCOPED_PASS_LOGGER(this);
+
   auto circuits = getOperation().getOps<CircuitOp>();
   if (circuits.empty())
     return;
@@ -490,7 +491,6 @@ void IMDeadCodeElimPass::visitValue(Value value) {
   for (Operation *user : value.getUsers())
     visitUser(user);
 
-  // Requiring an input port propagates the liveness to each instance.
   if (auto blockArg = dyn_cast<BlockArgument>(value)) {
     if (auto module =
             dyn_cast<FModuleOp>(blockArg.getParentBlock()->getParentOp())) {
@@ -505,6 +505,13 @@ void IMDeadCodeElimPass::visitValue(Value value) {
             markAlive(instance.getResult(blockArg.getArgNumber()));
         }
       }
+
+      // Any domain ports associated with non-domain ports are also alive.
+      if (!type_isa<DomainType>(blockArg.getType()))
+        for (auto domain : cast<ArrayAttr>(
+                 module.getDomainInfoAttrForPort(blockArg.getArgNumber())))
+          markAlive(module.getArgument(
+              cast<IntegerAttr>(domain).getValue().getZExtValue()));
       return;
     }
   }
@@ -750,7 +757,8 @@ void IMDeadCodeElimPass::rewriteModuleSignature(FModuleOp module) {
       liveElements.erase(oldResult);
 
     // Create a new instance op without dead ports.
-    auto newInstance = instance.erasePorts(builder, deadPortIndexes);
+    auto newInstance =
+        instance.cloneWithErasedPortsAndReplaceUses(deadPortIndexes);
 
     // Mark new results as alive.
     for (auto newResult : newInstance.getResults())

@@ -23,6 +23,83 @@ using namespace mlir;
 using namespace circt;
 using namespace sim;
 
+static StringAttr formatIntegersByRadix(MLIRContext *ctx, unsigned radix,
+                                        const Attribute &value,
+                                        bool isUpperCase, bool isLeftAligned,
+                                        char paddingChar,
+                                        std::optional<unsigned> specifierWidth,
+                                        bool isSigned = false) {
+
+  if (auto intAttr = llvm::dyn_cast_or_null<IntegerAttr>(value)) {
+    SmallVector<char, 32> strBuf;
+    intAttr.getValue().toString(strBuf, radix, isSigned, false, isUpperCase);
+    unsigned width = intAttr.getType().getIntOrFloatBitWidth();
+    unsigned padWidth;
+    switch (radix) {
+    case 2:
+      padWidth = width;
+      break;
+    case 8:
+      padWidth = (width + 2) / 3;
+      break;
+    case 16:
+      padWidth = (width + 3) / 4;
+      break;
+    default:
+      padWidth = width;
+      break;
+    }
+
+    unsigned numSpaces = 0;
+    if (specifierWidth.has_value() &&
+        (specifierWidth.value() >
+         std::max(padWidth, static_cast<unsigned>(strBuf.size())))) {
+      numSpaces = std::max(
+          0U, specifierWidth.value() -
+                  std::max(padWidth, static_cast<unsigned>(strBuf.size())));
+    }
+
+    SmallVector<char, 1> spacePadding(numSpaces, ' ');
+
+    padWidth = padWidth > strBuf.size() ? padWidth - strBuf.size() : 0;
+
+    SmallVector<char, 32> padding(padWidth, paddingChar);
+    if (isLeftAligned) {
+      return StringAttr::get(ctx, Twine(padding) + Twine(strBuf) +
+                                      Twine(spacePadding));
+    }
+    return StringAttr::get(ctx, Twine(spacePadding) + Twine(padding) +
+                                    Twine(strBuf));
+  }
+  return {};
+}
+
+static StringAttr formatFloatsBySpecifier(MLIRContext *ctx, Attribute value,
+                                          bool isLeftAligned,
+                                          std::optional<unsigned> fieldWidth,
+                                          std::optional<unsigned> fracDigits,
+                                          std::string formatSpecifier) {
+  if (auto floatAttr = llvm::dyn_cast_or_null<FloatAttr>(value)) {
+    std::string widthString = isLeftAligned ? "-" : "";
+    if (fieldWidth.has_value()) {
+      widthString += std::to_string(fieldWidth.value());
+    }
+    std::string fmtSpecifier = "%" + widthString + "." +
+                               std::to_string(fracDigits.value()) +
+                               formatSpecifier;
+
+    // Calculates number of bytes needed to store the format string
+    // excluding the null terminator
+    int bufferSize = std::snprintf(nullptr, 0, fmtSpecifier.c_str(),
+                                   floatAttr.getValue().convertToDouble());
+    std::string floatFmtBuffer(bufferSize, '\0');
+    snprintf(floatFmtBuffer.data(), bufferSize + 1, fmtSpecifier.c_str(),
+             floatAttr.getValue().convertToDouble());
+    return StringAttr::get(ctx, floatFmtBuffer);
+  }
+  return {};
+}
+
 ParseResult DPIFuncOp::parse(OpAsmParser &parser, OperationState &result) {
   auto builder = parser.getBuilder();
   // Parse visibility.
@@ -110,7 +187,9 @@ void DPIFuncOp::print(OpAsmPrinter &p) {
        getPerArgumentAttrsAttrName(), getArgumentLocsAttrName()});
 }
 
-OpFoldResult FormatLitOp::fold(FoldAdaptor adaptor) { return getLiteralAttr(); }
+OpFoldResult FormatLiteralOp::fold(FoldAdaptor adaptor) {
+  return getLiteralAttr();
+}
 
 OpFoldResult FormatDecOp::fold(FoldAdaptor adaptor) {
   if (getValue().getType() == IntegerType::get(getContext(), 0U))
@@ -118,13 +197,21 @@ OpFoldResult FormatDecOp::fold(FoldAdaptor adaptor) {
 
   if (auto intAttr = llvm::dyn_cast_or_null<IntegerAttr>(adaptor.getValue())) {
     SmallVector<char, 16> strBuf;
-    intAttr.getValue().toString(strBuf, 10U, getIsSigned());
+    intAttr.getValue().toString(strBuf, 10U, adaptor.getIsSigned());
+    unsigned padWidth;
+    if (adaptor.getSpecifierWidth().has_value()) {
+      padWidth = adaptor.getSpecifierWidth().value();
+    } else {
+      unsigned width = intAttr.getType().getIntOrFloatBitWidth();
+      padWidth = FormatDecOp::getDecimalWidth(width, adaptor.getIsSigned());
+    }
 
-    unsigned width = intAttr.getType().getIntOrFloatBitWidth();
-    unsigned padWidth = FormatDecOp::getDecimalWidth(width, getIsSigned());
     padWidth = padWidth > strBuf.size() ? padWidth - strBuf.size() : 0;
 
-    SmallVector<char, 8> padding(padWidth, ' ');
+    SmallVector<char, 10> padding(padWidth, adaptor.getPaddingChar());
+    if (adaptor.getIsLeftAligned()) {
+      return StringAttr::get(getContext(), Twine(strBuf) + Twine(padding));
+    }
     return StringAttr::get(getContext(), Twine(padding) + Twine(strBuf));
   }
   return {};
@@ -134,39 +221,46 @@ OpFoldResult FormatHexOp::fold(FoldAdaptor adaptor) {
   if (getValue().getType() == IntegerType::get(getContext(), 0U))
     return StringAttr::get(getContext(), "");
 
-  if (auto intAttr = llvm::dyn_cast_or_null<IntegerAttr>(adaptor.getValue())) {
-    SmallVector<char, 8> strBuf;
-    intAttr.getValue().toString(strBuf, 16U, /*Signed*/ false,
-                                /*formatAsCLiteral*/ false,
-                                /*UpperCase*/ false);
+  return formatIntegersByRadix(
+      getContext(), 16U, adaptor.getValue(), adaptor.getIsHexUppercase(),
+      adaptor.getIsLeftAligned(), adaptor.getPaddingChar(),
+      adaptor.getSpecifierWidth());
+}
 
-    unsigned width = intAttr.getType().getIntOrFloatBitWidth();
-    unsigned padWidth = width / 4;
-    if (width % 4 != 0)
-      padWidth++;
-    padWidth = padWidth > strBuf.size() ? padWidth - strBuf.size() : 0;
+OpFoldResult FormatOctOp::fold(FoldAdaptor adaptor) {
+  if (getValue().getType() == IntegerType::get(getContext(), 0U))
+    return StringAttr::get(getContext(), "");
 
-    SmallVector<char, 8> padding(padWidth, '0');
-    return StringAttr::get(getContext(), Twine(padding) + Twine(strBuf));
-  }
-  return {};
+  return formatIntegersByRadix(
+      getContext(), 8U, adaptor.getValue(), false, adaptor.getIsLeftAligned(),
+      adaptor.getPaddingChar(), adaptor.getSpecifierWidth());
 }
 
 OpFoldResult FormatBinOp::fold(FoldAdaptor adaptor) {
   if (getValue().getType() == IntegerType::get(getContext(), 0U))
     return StringAttr::get(getContext(), "");
 
-  if (auto intAttr = llvm::dyn_cast_or_null<IntegerAttr>(adaptor.getValue())) {
-    SmallVector<char, 32> strBuf;
-    intAttr.getValue().toString(strBuf, 2U, false);
+  return formatIntegersByRadix(
+      getContext(), 2U, adaptor.getValue(), false, adaptor.getIsLeftAligned(),
+      adaptor.getPaddingChar(), adaptor.getSpecifierWidth());
+}
 
-    unsigned width = intAttr.getType().getIntOrFloatBitWidth();
-    unsigned padWidth = width > strBuf.size() ? width - strBuf.size() : 0;
+OpFoldResult FormatScientificOp::fold(FoldAdaptor adaptor) {
+  return formatFloatsBySpecifier(
+      getContext(), adaptor.getValue(), adaptor.getIsLeftAligned(),
+      adaptor.getFieldWidth(), adaptor.getFracDigits(), "e");
+}
 
-    SmallVector<char, 32> padding(padWidth, '0');
-    return StringAttr::get(getContext(), Twine(padding) + Twine(strBuf));
-  }
-  return {};
+OpFoldResult FormatFloatOp::fold(FoldAdaptor adaptor) {
+  return formatFloatsBySpecifier(
+      getContext(), adaptor.getValue(), adaptor.getIsLeftAligned(),
+      adaptor.getFieldWidth(), adaptor.getFracDigits(), "f");
+}
+
+OpFoldResult FormatGeneralOp::fold(FoldAdaptor adaptor) {
+  return formatFloatsBySpecifier(
+      getContext(), adaptor.getValue(), adaptor.getIsLeftAligned(),
+      adaptor.getFieldWidth(), adaptor.getFracDigits(), "g");
 }
 
 OpFoldResult FormatCharOp::fold(FoldAdaptor adaptor) {
@@ -296,11 +390,11 @@ LogicalResult FormatStringConcatOp::canonicalize(FormatStringConcatOp op,
   SmallVector<StringRef> litSequence;
   SmallVector<Value> newOperands;
   newOperands.reserve(op.getNumOperands());
-  FormatLitOp prevLitOp;
+  FormatLiteralOp prevLitOp;
 
   auto oldOperands = hasBeenFlattened ? flatOperands : op.getOperands();
   for (auto operand : oldOperands) {
-    if (auto litOp = operand.getDefiningOp<FormatLitOp>()) {
+    if (auto litOp = operand.getDefiningOp<FormatLiteralOp>()) {
       if (!litOp.getLiteral().empty()) {
         prevLitOp = litOp;
         litSequence.push_back(litOp.getLiteral());
@@ -309,7 +403,7 @@ LogicalResult FormatStringConcatOp::canonicalize(FormatStringConcatOp op,
       if (!litSequence.empty()) {
         if (litSequence.size() > 1) {
           // Create a fused literal.
-          auto newLit = rewriter.createOrFold<FormatLitOp>(
+          auto newLit = rewriter.createOrFold<FormatLiteralOp>(
               op.getLoc(), fmtStrType,
               concatLiterals(op.getContext(), litSequence));
           newOperands.push_back(newLit);
@@ -327,7 +421,7 @@ LogicalResult FormatStringConcatOp::canonicalize(FormatStringConcatOp op,
   if (!litSequence.empty()) {
     if (litSequence.size() > 1) {
       // Create a fused literal.
-      auto newLit = rewriter.createOrFold<FormatLitOp>(
+      auto newLit = rewriter.createOrFold<FormatLiteralOp>(
           op.getLoc(), fmtStrType,
           concatLiterals(op.getContext(), litSequence));
       newOperands.push_back(newLit);
@@ -341,8 +435,8 @@ LogicalResult FormatStringConcatOp::canonicalize(FormatStringConcatOp op,
     return failure(); // Nothing changed
 
   if (newOperands.empty())
-    rewriter.replaceOpWithNewOp<FormatLitOp>(op, fmtStrType,
-                                             rewriter.getStringAttr(""));
+    rewriter.replaceOpWithNewOp<FormatLiteralOp>(op, fmtStrType,
+                                                 rewriter.getStringAttr(""));
   else if (newOperands.size() == 1)
     rewriter.replaceOp(op, newOperands);
   else
@@ -389,7 +483,7 @@ LogicalResult PrintFormattedProcOp::verify() {
 LogicalResult PrintFormattedProcOp::canonicalize(PrintFormattedProcOp op,
                                                  PatternRewriter &rewriter) {
   // Remove empty prints.
-  if (auto litInput = op.getInput().getDefiningOp<FormatLitOp>()) {
+  if (auto litInput = op.getInput().getDefiningOp<FormatLiteralOp>()) {
     if (litInput.getLiteral().empty()) {
       rewriter.eraseOp(op);
       return success();

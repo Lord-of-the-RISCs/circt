@@ -157,20 +157,33 @@ struct HWArrayInjectOpConversion : OpConversionPattern<hw::ArrayInjectOp> {
       }
 
       // Concatenate elements to form this row
-      Value row = rewriter.create<hw::ArrayCreateOp>(loc, rowElements);
+      Value row = hw::ArrayCreateOp::create(rewriter, loc, rowElements);
       arrayRows.push_back(row);
     }
 
     // Create the 2D array by concatenating all rows
     // arrayRows[0] corresponds to injection at index 0
     // arrayRows[1] corresponds to injection at index 1, etc.
-    Value array2D = rewriter.create<hw::ArrayCreateOp>(loc, arrayRows);
+    Value array2D = hw::ArrayCreateOp::create(rewriter, loc, arrayRows);
 
     // Create array_get operation to select the row
     auto arrayGetOp =
-        rewriter.create<hw::ArrayGetOp>(loc, array2D, adaptor.getIndex());
+        hw::ArrayGetOp::create(rewriter, loc, array2D, adaptor.getIndex());
 
     rewriter.replaceOp(op, arrayGetOp);
+    return success();
+  }
+};
+
+struct MuxOpConversion : OpConversionPattern<comb::MuxOp> {
+  using OpConversionPattern<comb::MuxOp>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(comb::MuxOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // Re-create Mux with legalized types.
+    rewriter.replaceOpWithNewOp<comb::MuxOp>(
+        op, adaptor.getCond(), adaptor.getTrueValue(), adaptor.getFalseValue());
     return success();
   }
 };
@@ -215,8 +228,8 @@ static void populateHWAggregateToCombOpConversionPatterns(
   patterns.add<HWArrayGetOpConversion,
                HWArrayCreateLikeOpConversion<hw::ArrayCreateOp>,
                HWArrayCreateLikeOpConversion<hw::ArrayConcatOp>,
-               HWAggregateConstantOpConversion, HWArrayInjectOpConversion>(
-      typeConverter, patterns.getContext());
+               HWAggregateConstantOpConversion, HWArrayInjectOpConversion,
+               MuxOpConversion>(typeConverter, patterns.getContext());
 }
 
 namespace {
@@ -233,7 +246,8 @@ void HWAggregateToCombPass::runOnOperation() {
   // TODO: Add ArraySliceOp and struct operatons as well.
   target.addIllegalOp<hw::ArrayGetOp, hw::ArrayCreateOp, hw::ArrayConcatOp,
                       hw::AggregateConstantOp, hw::ArrayInjectOp>();
-
+  target.addDynamicallyLegalOp<comb::MuxOp>(
+      [](comb::MuxOp op) { return hw::type_isa<IntegerType>(op.getType()); });
   target.addLegalDialect<hw::HWDialect, comb::CombDialect>();
 
   RewritePatternSet patterns(&getContext());

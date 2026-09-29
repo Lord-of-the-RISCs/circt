@@ -63,7 +63,7 @@ hw.module @DoubleInversion(in %a: i1, in %b: i1, out o1: i1, out o2: i1, out o3:
 }
 
 // CHECK-LABEL: hw.module @maj_inv_basic
-hw.module @maj_inv_basic(in %a : i1, in %b : i1, out o1 : i1, out o2 : i1, out o3 : i1, out o4 : i1) {
+hw.module @maj_inv_basic(in %a : i1, in %b : i1, out o1 : i1, out o2 : i1, out o3 : i1, out o4 : i1, out o5 : i1) {
   // Single operand, not inverted -> replace with operand
   %0 = synth.mig.maj_inv %a : i1
 
@@ -76,8 +76,12 @@ hw.module @maj_inv_basic(in %a : i1, in %b : i1, out o1 : i1, out o2 : i1, out o
   // Two operands same but one inverted -> replace with the third
   %3 = synth.mig.maj_inv %a, not %a, %b : i1
 
-  // CHECK: hw.output %a, %a, %a, %b : i1, i1, i1, i1
-  hw.output %0, %1, %2, %3 : i1, i1, i1, i1
+  // Two operands same and both inverted -> replace with the same operand with inversion
+  // CHECK: %[[RESULT4:.+]] = synth.mig.maj_inv not %a : i1
+  %4 = synth.mig.maj_inv not %a, not %a, %b : i1
+
+  // CHECK: hw.output %a, %a, %a, %b, %[[RESULT4]]
+  hw.output %0, %1, %2, %3, %4 : i1, i1, i1, i1, i1
 }
 
 // CHECK-LABEL: hw.module @maj_inv_constants_canonicalization
@@ -116,4 +120,16 @@ hw.module @maj_inv_constants_fold(out o1 : i2, out o2 : i2) {
   %1 = synth.mig.maj_inv not %c1, not %c2, %c3, %c1, %c2 : i2
   // CHECK: hw.output %c-2_i2, %c-1_i2 : i2, i2
   hw.output %0, %1 : i2, i2
+}
+
+// CHECK-LABEL: hw.module @parameter
+// Make sure that the parameter doesn't cause crash
+hw.module @parameter<in: i8> (in %a: i8, out o1: i8) {
+  %param = hw.param.value i8 = #hw.param.decl.ref<"in">
+  // CHECK-NEXT: %[[PARAM:.+]] = hw.param.value i8 = #hw.param.decl.ref<"in">
+  // CHECK-NEXT: synth.aig.and_inv
+  // CHECK-NEXT: synth.mig.maj_inv
+  %0 = synth.aig.and_inv %a, %param : i8
+  %1 = synth.mig.maj_inv %0, %a, %param : i8
+  hw.output %1 : i8
 }

@@ -10,12 +10,14 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Support/CustomDirectiveImpl.h"
 #include "circt/Support/Naming.h"
+#include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/PatternMatch.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/LogicalResult.h"
 
 using namespace mlir;
 using namespace circt;
@@ -120,11 +122,9 @@ LogicalResult MajorityInverterOp::canonicalize(MajorityInverterOp op,
       // If we have two identical operands, we can fold.
       if (op.getOperand(i) == op.getOperand(j)) {
         // If they are inverted differently, we can fold to the third.
-        if (op.isInverted(i) != op.isInverted(j)) {
+        if (op.isInverted(i) != op.isInverted(j))
           return replaceWithIndex(k);
-        }
-        rewriter.replaceOp(op, op.getOperand(i));
-        return success();
+        return replaceWithIndex(i);
       }
 
       // If i and j are constant.
@@ -153,6 +153,23 @@ LogicalResult MajorityInverterOp::canonicalize(MajorityInverterOp op,
 OpFoldResult AndInverterOp::fold(FoldAdaptor adaptor) {
   if (getNumOperands() == 1 && !isInverted(0))
     return getOperand(0);
+
+  auto inputs = adaptor.getInputs();
+  if (inputs.size() == 2)
+    if (auto intAttr = dyn_cast_or_null<IntegerAttr>(inputs[1])) {
+      auto value = intAttr.getValue();
+      if (isInverted(1))
+        value = ~value;
+      if (value.isZero())
+        return IntegerAttr::get(
+            IntegerType::get(getContext(), value.getBitWidth()), value);
+      if (value.isAllOnes()) {
+        if (isInverted(0))
+          return {};
+
+        return getOperand(0);
+      }
+    }
   return {};
 }
 
@@ -284,4 +301,26 @@ LogicalResult circt::synth::AndInverterVariadicOpConversion::matchAndRewrite(
   rewriter.replaceOp(op, lowerVariadicAndInverterOp(
                              op, op.getOperands(), op.getInverted(), rewriter));
   return success();
+}
+
+LogicalResult circt::synth::topologicallySortGraphRegionBlocks(
+    mlir::Operation *op,
+    llvm::function_ref<bool(mlir::Value, mlir::Operation *)> isOperandReady) {
+  // Sort the operations topologically
+  auto walkResult = op->walk([&](Region *region) {
+    auto regionKindOp =
+        dyn_cast<mlir::RegionKindInterface>(region->getParentOp());
+    if (!regionKindOp ||
+        regionKindOp.hasSSADominance(region->getRegionNumber()))
+      return WalkResult::advance();
+
+    // Graph region.
+    for (auto &block : *region) {
+      if (!mlir::sortTopologically(&block, isOperandReady))
+        return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+
+  return success(!walkResult.wasInterrupted());
 }

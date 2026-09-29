@@ -10,6 +10,7 @@
  */
 
 #include "circt-c/Dialect/Synth.h"
+#include "circt-c/Dialect/Comb.h"
 #include "circt-c/Dialect/HW.h"
 #include "circt-c/Dialect/Seq.h"
 #include "mlir-c/BuiltinAttributes.h"
@@ -39,12 +40,17 @@ void testLongestPathAnalysis(void) {
   mlirDialectHandleLoadDialect(mlirGetDialectHandle__synth__(), ctx);
   mlirDialectHandleLoadDialect(mlirGetDialectHandle__hw__(), ctx);
   mlirDialectHandleLoadDialect(mlirGetDialectHandle__seq__(), ctx);
+  mlirDialectHandleLoadDialect(mlirGetDialectHandle__comb__(), ctx);
 
   // clang-format off
   const char *moduleStr =
       "hw.module private @ch(in %c : !seq.clock, in %a: i2, out x: i2) {\n"
       "  %p = seq.compreg %q, %c : i2\n"
-      "  %q = synth.aig.and_inv %p, %p {sv.namehint = \"q\"}: i2\n"
+      "  %p0 = comb.extract %p from 0 : (i2) -> i1\n"
+      "  %p1 = comb.extract %p from 1 : (i2) -> i1\n"
+      "  %q0 = synth.aig.and_inv %p0, %p1  : i1\n"
+      "  %q1 = synth.aig.and_inv %p0, not %p1 : i1\n"
+      "  %q = comb.concat %q0, %q1 {sv.namehint = \"q\"} : i1, i1\n"
       "  hw.output %p: i2\n"
       "}\n"
       "hw.module private @top(in %c : !seq.clock, in %a: i2) {\n"
@@ -60,22 +66,22 @@ void testLongestPathAnalysis(void) {
 
   // Test with debug points enabled
   {
-    SynthLongestPathAnalysis analysis =
-        synthLongestPathAnalysisCreate(moduleOp, true, false, false);
+    SynthLongestPathAnalysis analysis = synthLongestPathAnalysisCreate(
+        moduleOp, true, false, false, mlirStringRefCreateFromCString("top"));
 
     MlirStringRef moduleName = mlirStringRefCreateFromCString("top");
     SynthLongestPathCollection collection1 =
-        synthLongestPathAnalysisGetAllPaths(analysis, moduleName, true);
+        synthLongestPathAnalysisGetInternalPaths(analysis, moduleName, true);
     SynthLongestPathCollection collection2 =
-        synthLongestPathAnalysisGetAllPaths(analysis, moduleName, false);
+        synthLongestPathAnalysisGetInternalPaths(analysis, moduleName, false);
 
     size_t pathCount = synthLongestPathCollectionGetSize(collection1);
     printf("Path count with elaboration: %zu\n", pathCount);
-    // CHECK: Path count with elaboration: 4
+    // CHECK: Path count with elaboration: 8
 
     pathCount = synthLongestPathCollectionGetSize(collection2);
     printf("Path count without elaboration: %zu\n", pathCount);
-    // CHECK: Path count without elaboration: 2
+    // CHECK: Path count without elaboration: 4
 
     // Test DataflowPath API
     if (pathCount > 0) {
@@ -86,32 +92,43 @@ void testLongestPathAnalysis(void) {
       printf("Path delay: %lld\n", (long long)delay);
       // CHECK: Path delay: 1
 
-      SynthLongestPathObject fanIn = synthLongestPathDataflowPathGetFanIn(path);
-      SynthLongestPathObject fanOut =
-          synthLongestPathDataflowPathGetFanOut(path);
+      SynthLongestPathObject startPoint =
+          synthLongestPathDataflowPathGetStartPoint(path);
+      SynthLongestPathObject endPoint =
+          synthLongestPathDataflowPathGetEndPoint(path);
 
       // Test Object API
-      MlirStringRef fanInName = synthLongestPathObjectName(fanIn);
-      MlirStringRef fanOutName = synthLongestPathObjectName(fanOut);
-      size_t fanInBitPos = synthLongestPathObjectBitPos(fanIn);
-      size_t fanOutBitPos = synthLongestPathObjectBitPos(fanOut);
+      MlirStringRef startPointName = synthLongestPathObjectName(startPoint);
+      MlirStringRef endPointName = synthLongestPathObjectName(endPoint);
+      size_t startPointBitPos = synthLongestPathObjectBitPos(startPoint);
+      size_t endPointBitPos = synthLongestPathObjectBitPos(endPoint);
 
-      printf("FanIn: %.*s[%zu]\n", (int)fanInName.length, fanInName.data,
-             fanInBitPos);
-      printf("FanOut: %.*s[%zu]\n", (int)fanOutName.length, fanOutName.data,
-             fanOutBitPos);
-      // CHECK: FanIn: p[[[BIT:[0-9]]]]
-      // CHECK: FanOut: p[[[BIT]]]
+      printf("StartPoint: %.*s[%zu]\n", (int)startPointName.length,
+             startPointName.data, startPointBitPos);
+      printf("EndPoint: %.*s[%zu]\n", (int)endPointName.length,
+             endPointName.data, endPointBitPos);
+      // CHECK: StartPoint: p[{{[0-9]}}]
+      // CHECK: EndPoint: p[{{[0-9]}}]
 
       // Test instance path
-      IgraphInstancePath fanInPath =
-          synthLongestPathObjectGetInstancePath(fanIn);
-      IgraphInstancePath fanOutPath =
-          synthLongestPathObjectGetInstancePath(fanOut);
-      printf("FanIn instance path size: %zu\n", fanInPath.size);
-      printf("FanOut instance path size: %zu\n", fanOutPath.size);
-      // CHECK: FanIn instance path size: 1
-      // CHECK: FanOut instance path size: 1
+      IgraphInstancePath startPointPath =
+          synthLongestPathObjectGetInstancePath(startPoint);
+      IgraphInstancePath endPointPath =
+          synthLongestPathObjectGetInstancePath(endPoint);
+      printf("StartPoint instance path size: %zu\n", startPointPath.size);
+      printf("EndPoint instance path size: %zu\n", endPointPath.size);
+      // CHECK: StartPoint instance path size: 1
+      // CHECK: EndPoint instance path size: 1
+
+      // Test value property
+      MlirValue startValue = synthLongestPathObjectGetValue(startPoint);
+      MlirValue endValue = synthLongestPathObjectGetValue(endPoint);
+      printf("StartPoint has value: %s\n",
+             !mlirValueIsNull(startValue) ? "true" : "false");
+      printf("EndPoint has value: %s\n",
+             !mlirValueIsNull(endValue) ? "true" : "false");
+      // CHECK: StartPoint has value: true
+      // CHECK: EndPoint has value: true
 
       // Test History API
       SynthLongestPathHistory history =
@@ -146,9 +163,51 @@ void testLongestPathAnalysis(void) {
       // CHECK: Root operation is null: false
     }
 
+    // External paths.
+    MlirStringRef childModule = mlirStringRefCreateFromCString("ch");
+    SynthLongestPathCollection collection3 =
+        synthLongestPathAnalysisGetPathsFromInputPortsToInternal(analysis,
+                                                                 childModule);
+    SynthLongestPathCollection collection4 =
+        synthLongestPathAnalysisGetPathsFromInternalToOutputPorts(analysis,
+                                                                  childModule);
+    printf("Input-to-internal paths count: %zu\n",
+           synthLongestPathCollectionGetSize(collection3));
+    printf("Internal-to-output paths count: %zu\n",
+           synthLongestPathCollectionGetSize(collection4));
+    // CHECK: Input-to-internal paths count: 0
+    // CHECK-NEXT: Internal-to-output paths count: 2
+
+    // Test that output port endpoints have null values
+    if (synthLongestPathCollectionGetSize(collection4) > 0) {
+      SynthLongestPathDataflowPath outputPath =
+          synthLongestPathCollectionGetDataflowPath(collection4, 0);
+      SynthLongestPathObject outputEndPoint =
+          synthLongestPathDataflowPathGetEndPoint(outputPath);
+      MlirValue outputValue = synthLongestPathObjectGetValue(outputEndPoint);
+      printf("Output port endpoint has null value: %s\n",
+             mlirValueIsNull(outputValue) ? "true" : "false");
+      // CHECK-NEXT: Output port endpoint has null value: true
+    }
+
+    printf("Path count before drop: %zu\n",
+           synthLongestPathCollectionGetSize(collection1));
+    // CHECK: Path count before drop: 8
+    synthLongestPathCollectionDropNonCriticalPaths(collection1, true);
+    size_t pathCountAfterDrop = synthLongestPathCollectionGetSize(collection1);
+    printf("Path count after drop perEndPoint=true: %zu\n", pathCountAfterDrop);
+    // CHECK: Path count after drop perEndPoint=true: 4
+    synthLongestPathCollectionDropNonCriticalPaths(collection1, false);
+    pathCountAfterDrop = synthLongestPathCollectionGetSize(collection1);
+    printf("Path count after drop perEndPoint=false: %zu\n",
+           pathCountAfterDrop);
+    // CHECK: Path count after drop perEndPoint=false: 2
+
     // Cleanup
     synthLongestPathCollectionDestroy(collection1);
     synthLongestPathCollectionDestroy(collection2);
+    synthLongestPathCollectionDestroy(collection3);
+    synthLongestPathCollectionDestroy(collection4);
     synthLongestPathAnalysisDestroy(analysis);
 
     printf("LongestPathAnalysis with debug points: PASS\n");
@@ -157,12 +216,12 @@ void testLongestPathAnalysis(void) {
 
   // Test without debug points
   {
-    SynthLongestPathAnalysis analysis =
-        synthLongestPathAnalysisCreate(moduleOp, false, false, false);
+    SynthLongestPathAnalysis analysis = synthLongestPathAnalysisCreate(
+        moduleOp, false, false, false, mlirStringRefCreateFromCString("top"));
 
     MlirStringRef moduleName = mlirStringRefCreateFromCString("top");
     SynthLongestPathCollection collection =
-        synthLongestPathAnalysisGetAllPaths(analysis, moduleName, true);
+        synthLongestPathAnalysisGetInternalPaths(analysis, moduleName, true);
 
     if (!synthLongestPathCollectionIsNull(collection)) {
       size_t size = synthLongestPathCollectionGetSize(collection);
@@ -206,12 +265,13 @@ void testErrorHandling(void) {
 
   MlirOperation moduleOp = mlirModuleGetOperation(module);
 
-  SynthLongestPathAnalysis analysis =
-      synthLongestPathAnalysisCreate(moduleOp, true, false, false);
+  SynthLongestPathAnalysis analysis = synthLongestPathAnalysisCreate(
+      moduleOp, true, false, false, mlirStringRefCreateFromCString("test"));
 
   MlirStringRef invalidModuleName = mlirStringRefCreateFromCString("unknown");
   SynthLongestPathCollection invalidCollection =
-      synthLongestPathAnalysisGetAllPaths(analysis, invalidModuleName, true);
+      synthLongestPathAnalysisGetInternalPaths(analysis, invalidModuleName,
+                                               true);
 
   if (synthLongestPathCollectionIsNull(invalidCollection)) {
     // CHECK: Invalid module name handling: PASS
@@ -244,10 +304,10 @@ void testGetPathsAndMerge(void) {
 
   // Create analysis (enable only-max-delay to keep collections small and
   // stable).
-  SynthLongestPathAnalysis analysis =
-      synthLongestPathAnalysisCreate(moduleOp, /*collectDebugInfo=*/false,
-                                     /*keepOnlyMaxDelayPaths=*/true,
-                                     /*lazyComputation=*/false);
+  SynthLongestPathAnalysis analysis = synthLongestPathAnalysisCreate(
+      moduleOp, /*collectDebugInfo=*/false,
+      /*keepOnlyMaxDelayPaths=*/true,
+      /*lazyComputation=*/false, mlirStringRefCreateFromCString("m"));
 
   // Navigate to @m body and grab the two synth.aig.and_inv results.
   MlirRegion topRegion0 = mlirOperationGetRegion(moduleOp, 0);

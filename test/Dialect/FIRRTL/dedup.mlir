@@ -1,4 +1,4 @@
-// RUN: circt-opt --pass-pipeline='builtin.module(firrtl.circuit(firrtl-dedup))' %s | FileCheck %s
+// RUN: circt-opt --firrtl-dedup %s | FileCheck %s
 
 // CHECK-LABEL: firrtl.circuit "Empty"
 firrtl.circuit "Empty" {
@@ -840,4 +840,75 @@ firrtl.circuit "NoDedupPublic" {
   }
   firrtl.module @DUTLike() {}
   firrtl.module @NotDUT() {}
+}
+
+// CHECK-LABEL: "UninstantiatedClasses"
+// Classes that are only used in `!firrtl.class` types without concrete
+// instances should still be properly hashed and deduplicated.
+firrtl.circuit "UninstantiatedClasses" attributes {annotations = [
+  {class = "firrtl.transforms.MustDeduplicateAnnotation", modules = [
+    "~UninstantiatedClasses|Foo",
+    "~UninstantiatedClasses|Bar"
+  ]}
+]} {
+  // CHECK: @UninstantiatedClasses
+  firrtl.module @UninstantiatedClasses() {
+    // CHECK-NEXT: %x = firrtl.object @Foo
+    // CHECK-NEXT: %y = firrtl.object @Foo
+    %x = firrtl.object @Foo(out a: !firrtl.class<@Spam()>)
+    %y = firrtl.object @Bar(out a: !firrtl.class<@Eggs()>)
+  }
+  // CHECK:     firrtl.class private @Foo
+  // CHECK-NOT: firrtl.class private @Bar
+  firrtl.class private @Foo(out %a: !firrtl.class<@Spam()>) {}
+  firrtl.class private @Bar(out %a: !firrtl.class<@Eggs()>) {}
+  // CHECK:     firrtl.class private @Spam
+  // CHECK-NOT: firrtl.class private @Eggs
+  firrtl.class private @Spam() {}
+  firrtl.class private @Eggs() {}
+}
+
+// CHECK-LABEL: "UpdateAttrsAndTypes"
+// Ops that contain references to symbols have to have the symbol references
+// updated after dedup.
+firrtl.circuit "UpdateAttrsAndTypes" {
+  // CHECK: @Foo()
+  // CHECK-NOT: @Bar()
+  firrtl.class private @Foo() {}
+  firrtl.class private @Bar() {}
+
+  // CHECK: @UpdateAttrsAndTypes()
+  firrtl.module @UpdateAttrsAndTypes() {
+    // CHECK-NEXT: firrtl.wire : !firrtl.class<@Foo()>
+    // CHECK-NEXT: firrtl.wire : !firrtl.class<@Foo()>
+    %wire1 = firrtl.wire : !firrtl.class<@Foo()>
+    %wire2 = firrtl.wire : !firrtl.class<@Bar()>
+
+    // Should work on attributes and types of arbitrary operations, too.
+    // CHECK-NEXT: builtin.unrealized_conversion_cast to !firrtl.class<@Foo()> {a = @Foo, b = [@Foo]}
+    // CHECK-NEXT: builtin.unrealized_conversion_cast to !firrtl.class<@Foo()> {a = @Foo, b = [@Foo]}
+    %0 = builtin.unrealized_conversion_cast to !firrtl.class<@Foo()> {a = @Foo, b = [@Foo]}
+    %1 = builtin.unrealized_conversion_cast to !firrtl.class<@Bar()> {a = @Bar, b = [@Bar]}
+  }
+}
+
+// CHECK-LABEL: firrtl.circuit "DedupModuleSwapIssue"
+// There used to be a bug where swapping the canonical module would update the
+// entries in the dedupMap inappropriately, causing all non-deduped modules to
+// be deduped with the new canonical module, even if completely unrelated.
+// See https://github.com/llvm/circt/issues/9335.
+firrtl.circuit "DedupModuleSwapIssue" {
+  // CHECK: firrtl.module private @Bar
+  firrtl.module private @Bar(in %clock: !firrtl.clock) {}
+  // CHECK: firrtl.module private @Baz
+  firrtl.module private @Baz() {
+    %Bar_clock = firrtl.instance Bar @Bar(in clock: !firrtl.clock)
+  }
+  // CHECK-NOT: firrtl.module private @Qux
+  firrtl.module private @Qux() {}
+  // This public module appearing after the private one above would cause the
+  // dedupMap entries to be swapped such that the public module is now the
+  // canonical one.
+  // CHECK: firrtl.module @DedupModuleSwapIssue
+  firrtl.module @DedupModuleSwapIssue() {}
 }

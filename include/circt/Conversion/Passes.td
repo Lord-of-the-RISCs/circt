@@ -359,6 +359,17 @@ def CalyxRemoveGroupsFromFSM : Pass<"calyx-remove-groups-fsm", "calyx::Component
 }
 
 //===----------------------------------------------------------------------===//
+// FSMToCore
+//===----------------------------------------------------------------------===//
+
+def ConvertFSMToCore : Pass<"convert-fsm-to-core", "mlir::ModuleOp"> {
+  let summary = "Convert FSM to Core";
+  let constructor = "circt::createConvertFSMToCorePass()";
+  let dependentDialects = ["circt::hw::HWDialect", "circt::comb::CombDialect",
+                           "circt::seq::SeqDialect"];
+}
+
+//===----------------------------------------------------------------------===//
 // FSMToSV
 //===----------------------------------------------------------------------===//
 
@@ -491,9 +502,11 @@ def ConvertMooreToCore : Pass<"convert-moore-to-core", "mlir::ModuleOp"> {
     "comb::CombDialect",
     "hw::HWDialect",
     "llhd::LLHDDialect",
+    "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect",
     "mlir::scf::SCFDialect",
     "mlir::math::MathDialect",
+    "mlir::LLVM::LLVMDialect",
     "sim::SimDialect",
     "verif::VerifDialect",
   ];
@@ -508,8 +521,29 @@ def ConvertHWToLLVM : Pass<"convert-hw-to-llvm", "mlir::ModuleOp"> {
   let description = [{
     This pass translates HW to LLVM.
   }];
-  let constructor = "circt::createConvertHWToLLVMPass()";
+  let options = [
+    Option<"spillArraysEarly", "spill-arrays-early", "bool", "true",
+      "If true, array values will be materialized on the stack at the"
+      "point of definition. This can reduce redundant stack allocations.">
+  ];
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// ConvertToLLVM
+//===----------------------------------------------------------------------===//
+
+def ConvertToLLVM : Pass<"convert-to-llvm", "mlir::ModuleOp"> {
+  let summary = "Convert Comb and HW to LLVM";
+  let description = [{
+    This pass translates Comb and HW operations inside func.func to LLVM IR.
+    It combines both HW and Comb conversion patterns to provide a complete
+    lowering from hardware description to LLVM IR.
+  }];
+  let dependentDialects = [
+    "mlir::LLVM::LLVMDialect",
+    "mlir::arith::ArithDialect"
+  ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -624,7 +658,7 @@ def HandshakeRemoveBlock : Pass<"handshake-remove-block-structure", "handshake::
 // ConvertToArcs
 //===----------------------------------------------------------------------===//
 
-def ConvertToArcs : Pass<"convert-to-arcs", "mlir::ModuleOp"> {
+def ConvertToArcsPass : Pass<"convert-to-arcs", "mlir::ModuleOp"> {
   let summary = "Outline logic between registers into state transfer arcs";
   let description = [{
     This pass outlines combinational logic between registers into state transfer
@@ -632,7 +666,6 @@ def ConvertToArcs : Pass<"convert-to-arcs", "mlir::ModuleOp"> {
     replaced with an arc invocation, where the register is now represented as a
     latency.
   }];
-  let constructor = "circt::createConvertToArcsPass()";
   let dependentDialects = ["circt::arc::ArcDialect", "circt::hw::HWDialect"];
   let options = [
     Option<"tapRegisters", "tap-registers", "bool", "true",
@@ -670,6 +703,13 @@ def ConvertCombToSMT : Pass<"convert-comb-to-smt"> {
 def ConvertHWToSMT : Pass<"convert-hw-to-smt", "mlir::ModuleOp"> {
   let summary = "Convert HW ops and constants to SMT ops";
   let dependentDialects = ["mlir::smt::SMTDialect", "mlir::func::FuncDialect"];
+  let options = [
+    Option<"forSMTLIBExport", "for-smtlib-export", "bool",
+           /*default=*/"false",
+           "Produce output for SMTLIB export - this will replace hw.module"
+           "operations with smt.solver operations and assert the equivalence"
+           "of each module output with a symbolic constant.">,
+  ];
 }
 
 //===----------------------------------------------------------------------===//

@@ -12,12 +12,12 @@ target_link_libraries(circt-synth
   CIRCTDebug
   CIRCTEmit
   CIRCTHW
+  CIRCTImportAIGER
   CIRCTLTL
   CIRCTOM
   CIRCTSeq
   CIRCTSim
   CIRCTSV
-  CIRCTSVTransforms
   CIRCTSynthTransforms
   CIRCTTransforms
   CIRCTVerif

@@ -209,7 +209,7 @@ def LowerVectorizations : Pass<"arc-lower-vectorizations", "mlir::ModuleOp"> {
     This pass lowers `arc.vectorize` operations. By default, the operation will
     be fully lowered (i.e., the op disappears in the IR). Alternatively, it can
     be partially lowered.
-    
+
     The "mode" pass option allows to only lower the boundary, only the body, or
     only inline the body given that both the boundary and the body are already
     lowered.
@@ -311,6 +311,11 @@ def MergeIfsPass : Pass<"arc-merge-ifs"> {
   ];
 }
 
+def MergeTaps : Pass<"arc-merge-taps", "hw::HWModuleOp"> {
+  let summary = "Merge TapOps observing the same value in the same Block.";
+  let dependentDialects = ["arc::ArcDialect"];
+}
+
 def MuxToControlFlow : Pass<"arc-mux-to-control-flow", "mlir::ModuleOp"> {
   let summary = "Convert muxes with large independent fan-ins to if-statements";
   let constructor = "circt::arc::createMuxToControlFlowPass()";
@@ -360,6 +365,10 @@ def StripSV : Pass<"arc-strip-sv", "mlir::ModuleOp"> {
   let constructor = "circt::arc::createStripSVPass()";
   let dependentDialects = ["arc::ArcDialect", "comb::CombDialect",
                            "hw::HWDialect", "seq::SeqDialect"];
+  let options = [
+    Option<"asyncResetsAsSync", "async-resets-as-sync", "bool", "false",
+      "Treat asynchronous resets as synchronous.">
+  ];
 }
 
 #endif // CIRCT_DIALECT_ARC_ARCPASSES_TD

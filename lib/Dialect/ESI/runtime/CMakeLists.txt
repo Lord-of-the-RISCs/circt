@@ -11,7 +11,7 @@
 ## themselves since it needs to be compiled for each Python version and OS then
 ## packed together. Eventually, we'll just be distributing (lots of) binaries.
 ##
-## We require Python development package and pybind11 to compile the Python API.
+## We require Python development package and nanobind to compile the Python API.
 ##
 ## ESI cosimulation requires Cap'nProto as we use it for our RPC with the
 ## simulator. It must be fetched separately, but is optional if you don't want
@@ -129,6 +129,7 @@ set(ESICppRuntimeSources
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/Ports.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/Types.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/Utils.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/Values.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/backends/Trace.cpp
 )
 set(ESICppRuntimeHeaders
@@ -141,19 +142,13 @@ set(ESICppRuntimeHeaders
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Engines.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Logging.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Manifest.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Values.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Types.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Ports.h
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/Services.h
 )
 set(ESICppRuntimeBackendHeaders
   ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/backends/Trace.h
-)
-set(ESIPythonRuntimeSources
-  python/esiaccel/__init__.py
-  python/esiaccel/accelerator.py
-  python/esiaccel/codegen.py
-  python/esiaccel/types.py
-  python/esiaccel/utils.py
 )
 
 IF(MSVC)
@@ -249,6 +244,7 @@ add_executable(esiquery
 target_link_libraries(esiquery PRIVATE
   ESICppRuntime
   CLI11::CLI11
+  nlohmann_json::nlohmann_json
 )
 add_dependencies(ESIRuntime esiquery)
 install(TARGETS esiquery
@@ -270,150 +266,8 @@ target_link_libraries(esitester PRIVATE
 )
 add_dependencies(ESIRuntime esitester)
 
-##===----------------------------------------------------------------------===//
-## Python bindings for the ESI runtime.
-##===----------------------------------------------------------------------===//
-
-# Pybind11 is used to wrap the ESICppRuntime APIs.
-find_package(Python3 COMPONENTS Interpreter Development)
-if(Python3_FOUND)
-  IF(MSVC)
-    # Work around an issue with pybind11 and cmake incompatibility on Windows in debug mode.
-    set_target_properties(Python3::Module PROPERTIES
-          MAP_IMPORTED_CONFIG_DEBUG ";RELEASE")
-  ENDIF(MSVC)
-
-  if(pybind11_DIR)
-    message(STATUS "Using explicit pybind11 cmake directory: ${pybind11_DIR} (-Dpybind11_DIR to change)")
-  else()
-    message(STATUS "Checking for pybind11 in python path...")
-    execute_process(
-      COMMAND "${Python3_EXECUTABLE}"
-      -c "import pybind11;print(pybind11.get_cmake_dir(), end='')"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-      RESULT_VARIABLE STATUS
-      OUTPUT_VARIABLE PACKAGE_DIR
-      ERROR_QUIET)
-    if(NOT STATUS EQUAL "0")
-      message(FATAL_ERROR "pybind11 not found (install via 'pip install pybind11' or set pybind11_DIR)")
-    endif()
-    message(STATUS "found (${PACKAGE_DIR})")
-    set(pybind11_DIR "${PACKAGE_DIR}")
-  endif()
-
-  # Now, find pybind11.
-  find_package(pybind11 CONFIG)
-  if (NOT pybind11_FOUND)
-    message (STATUS "Could not find pybind11. Disabling Python API.")
-    if (WHEEL_BUILD)
-      message (FATAL_ERROR "pybind11 is required for a wheel build.")
-    endif()
-  else()
-    # Compile Pybind11 module and copy to the correct python directory.
-    pybind11_add_module(esiCppAccel
-      ${CMAKE_CURRENT_SOURCE_DIR}/python/esiaccel/esiCppAccel.cpp)
-    target_link_libraries(esiCppAccel PRIVATE ESICppRuntime)
-    set_target_properties(esiCppAccel PROPERTIES
-      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/python/esiaccel"
-    )
-
-    # Check for stubgen and generate stubs if available.
-    find_program(STUBGEN pybind11-stubgen)
-    if ("${STUBGEN}" STREQUAL "STUBGEN-NOTFOUND")
-      message(STATUS "pybind11_stubgen not found. Skipping stub generation.")
-    else()
-      if(WIN32)
-        # I just wasted all day trying to figure out the DLL search path on
-        # Windows both locally and in the runner. I'm done. Windows wheels
-        # won't have a stub until somebody else figures this out.
-        # TODO: have the patience to make this work.
-        message(WARNING "pybind11-stubgen is not supported on Windows.")
-      else()
-        set(stubgen_python_path "$ENV{PYTHONPATH}:${CMAKE_CURRENT_BINARY_DIR}/python")
-        add_custom_command(
-            TARGET esiCppAccel
-            POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH="${stubgen_python_path}"
-                ${STUBGEN}
-                  -o "${CMAKE_CURRENT_BINARY_DIR}/python/esiaccel"
-                  esiaccel.esiCppAccel
-        )
-      endif()
-    endif()
-
-    if (WHEEL_BUILD)
-      if ("${STUBGEN}" STREQUAL "STUBGEN-NOTFOUND")
-        message (FATAL_ERROR "pybind11_stubgen is required for a wheel build.")
-      endif()
-      set_target_properties(esiCppAccel PROPERTIES
-        INSTALL_RPATH "$ORIGIN/lib")
-    else()
-      set_target_properties(esiCppAccel PROPERTIES
-        INSTALL_RPATH "$ORIGIN/../../lib")
-    endif()
-    set_target_properties(esiCppAccel PROPERTIES
-      INSTALL_RPATH_USE_LINK_PATH FALSE)
-
-    if (WHEEL_BUILD)
-      install(TARGETS esiCppAccel
-        DESTINATION .
-        COMPONENT ESIRuntime
-      )
-    else()
-      install(TARGETS esiCppAccel
-        DESTINATION python/esiaccel
-        COMPONENT ESIRuntime
-      )
-    endif()
-    install(RUNTIME_DEPENDENCY_SET ESICppRuntime_RUNTIME_DEPS
-      DESTINATION ${ESIRT_INSTALL_LIBDIR}
-      PRE_EXCLUDE_REGEXES .*
-      COMPONENT ESIRuntime
-    )
-
-    foreach(pysrc ${ESIPythonRuntimeSources})
-      # Copy each of the Python sources to the build dir.
-      add_custom_command(
-          OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${pysrc}
-          COMMAND ${CMAKE_COMMAND} -E copy
-              ${CMAKE_CURRENT_SOURCE_DIR}/${pysrc}
-              ${CMAKE_CURRENT_BINARY_DIR}/${pysrc}
-          DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${pysrc}
-      )
-
-      # Specify the install location for the Python sources.
-      get_filename_component(DEST ${pysrc} DIRECTORY)
-      # If we're building a wheel, we need to install to the root directory.
-      if (WHEEL_BUILD)
-        cmake_path(GET DEST PARENT_PATH DEST)
-        cmake_path(GET DEST PARENT_PATH DEST)
-        if (DEST STREQUAL "")
-          set(DEST ".")
-        endif()
-      endif()
-
-      install(FILES ${pysrc}
-        DESTINATION ${DEST}
-        COMPONENT ESIRuntime)
-    endforeach()
-
-    # Custom target for the Python runtime just aggregates the python sources
-    # and Pybind11 module.
-    add_custom_target(ESIPythonRuntime
-      DEPENDS
-        ${ESIPythonRuntimeSources}
-        esiCppAccel
-    )
-
-    add_dependencies(ESIRuntime ESIPythonRuntime)
-
-  endif()
-else() # Python not found.
-  if (WHEEL_BUILD)
-    message (FATAL_ERROR "python-dev is required for a wheel build.")
-  endif()
-endif()
-
+# Add the Python bindings.
+add_subdirectory(python)
 
 ##===----------------------------------------------------------------------===//
 ## Backends are loaded dynamically as plugins.
@@ -433,40 +287,70 @@ if(ESI_COSIM)
     find_package(gRPC REQUIRED CONFIG)
   endif()
 
-  add_library(CosimBackend SHARED
-    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/backends/Cosim.cpp
+  set(PROTO_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+  # CosimRpc library - wraps gRPC/protobuf dependencies
+  add_library(CosimRpc SHARED
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/backends/RpcClient.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/backends/RpcServer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cosim.proto
   )
   set(ESICppRuntimeBackendHeaders
     ${ESICppRuntimeBackendHeaders}
-    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/backends/Cosim.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/backends/RpcClient.h
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/backends/RpcServer.h
   )
 
-  target_link_libraries(CosimBackend PUBLIC
+  target_link_libraries(CosimRpc PUBLIC
     ESICppRuntime
     protobuf::libprotobuf
     gRPC::grpc++
   )
-  set(PROTO_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  target_include_directories(CosimBackend PUBLIC "$<BUILD_INTERFACE:${PROTO_BINARY_DIR}>")
+  target_include_directories(CosimRpc PUBLIC "$<BUILD_INTERFACE:${PROTO_BINARY_DIR}>")
   protobuf_generate(
-      TARGET CosimBackend
+      TARGET CosimRpc
       PROTOC_OUT_DIR "${PROTO_BINARY_DIR}")
   protobuf_generate(
-      TARGET CosimBackend
+      TARGET CosimRpc
       LANGUAGE grpc
       GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
       PLUGIN "protoc-gen-grpc=\$<TARGET_FILE:gRPC::grpc_cpp_plugin>"
       PROTOC_OUT_DIR "${PROTO_BINARY_DIR}")
 
+
+  # CosimBackend library - the ESI backend plugin
+  add_library(CosimBackend SHARED
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/lib/backends/Cosim.cpp
+  )
+  set(ESICppRuntimeBackendHeaders
+    ${ESICppRuntimeBackendHeaders}
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/esi/backends/Cosim.h
+  )
+
+  target_link_libraries(CosimBackend PUBLIC
+    ESICppRuntime
+    CosimRpc
+  )
+  target_include_directories(CosimBackend PUBLIC "$<BUILD_INTERFACE:${PROTO_BINARY_DIR}>")
+
   add_dependencies(ESIRuntime CosimBackend)
 
-  install(TARGETS CosimBackend
-    DESTINATION ${ESIRT_INSTALL_LIBDIR}
-    COMPONENT ESIRuntime
-  )
+  if(WIN32)
+    # Windows cosim backend carries a lot of runtime dependencies, mainly
+    # transitively through gRPC. Make sure they're installed as well.
+    install(TARGETS CosimRpc CosimBackend
+      DESTINATION ${ESIRT_INSTALL_LIBDIR}
+      RUNTIME_DEPENDENCIES
+        PRE_EXCLUDE_REGEXES "api-ms-" "ext-ms-"
+        POST_EXCLUDE_REGEXES ".*system32/.*\\.dll"
+      COMPONENT ESIRuntime
+    )
+  else()
+    install(TARGETS CosimRpc CosimBackend
+      DESTINATION ${ESIRT_INSTALL_LIBDIR}
+      COMPONENT ESIRuntime
+    )
+  endif()
 
   # Build the RTL DPI cosim server.
   add_subdirectory(cosim_dpi_server)

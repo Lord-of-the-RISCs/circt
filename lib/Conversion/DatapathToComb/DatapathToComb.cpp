@@ -18,6 +18,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/KnownBits.h"
+#include <algorithm>
 
 #define DEBUG_TYPE "datapath-to-comb"
 
@@ -122,6 +123,21 @@ struct DatapathPartialProductOpConversion : OpRewritePattern<PartialProductOp> {
       return success();
     }
 
+    // Square partial product array can be reduced to upper triangular array.
+    // For example: AND array for a 4-bit squarer:
+    //    0    0    0 a0a3 a0a2 a0a1 a0a0
+    //    0    0 a1a3 a1a2 a1a1 a1a0    0
+    //    0 a2a3 a2a2 a2a1 a2a0    0    0
+    // a3a3 a3a2 a3a1 a3a0    0    0    0
+    //
+    // Can be reduced to:
+    //    0    0 a0a3 a0a2 a0a1    0   a0
+    //    0 a1a3 a1a2    0   a1    0    0
+    // a2a3    0   a2    0    0    0    0
+    //   a3    0    0    0    0    0    0
+    if (a == b)
+      return lowerSqrAndArray(rewriter, a, op, width);
+
     // Use result rows as a heuristic to guide partial product
     // implementation
     if (op.getNumResults() > 16 || forceBooth)
@@ -139,6 +155,15 @@ private:
     // Keep a as a bitvector - multiply by each digit of b
     SmallVector<Value> bBits = extractBits(rewriter, b);
 
+    auto rowWidth = width;
+    auto knownBitsA = comb::computeKnownBits(a);
+    if (!knownBitsA.Zero.isZero()) {
+      if (knownBitsA.Zero.countLeadingOnes() > 1) {
+        rowWidth -= knownBitsA.Zero.countLeadingOnes();
+        a = rewriter.createOrFold<comb::ExtractOp>(loc, a, 0, rowWidth);
+      }
+    }
+
     SmallVector<Value> partialProducts;
     partialProducts.reserve(width);
     // AND Array Construction:
@@ -148,8 +173,15 @@ private:
 
     for (unsigned i = 0; i < op.getNumResults(); ++i) {
       auto repl =
-          rewriter.createOrFold<comb::ReplicateOp>(loc, bBits[i], width);
+          rewriter.createOrFold<comb::ReplicateOp>(loc, bBits[i], rowWidth);
       auto ppRow = rewriter.createOrFold<comb::AndOp>(loc, repl, a);
+      if (rowWidth < width) {
+        auto padding = width - rowWidth;
+        auto zeroPad = hw::ConstantOp::create(rewriter, loc, APInt(padding, 0));
+        ppRow = rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{zeroPad, ppRow}); // Pad to full width
+      }
+
       if (i == 0) {
         partialProducts.push_back(ppRow);
         continue;
@@ -160,6 +192,70 @@ private:
       auto ppAlignTrunc = rewriter.createOrFold<comb::ExtractOp>(
           loc, ppAlign, 0, width); // Truncate to width+i bits
       partialProducts.push_back(ppAlignTrunc);
+    }
+
+    rewriter.replaceOp(op, partialProducts);
+    return success();
+  }
+
+  static LogicalResult lowerSqrAndArray(PatternRewriter &rewriter, Value a,
+                                        PartialProductOp op, unsigned width) {
+
+    Location loc = op.getLoc();
+    SmallVector<Value> aBits = extractBits(rewriter, a);
+
+    SmallVector<Value> partialProducts;
+    partialProducts.reserve(width);
+    // AND Array Construction - reducing to upper triangle:
+    // partialProducts[i] = ({a[i],..., a[i]} & a) << i
+    // optimised to: {a[i] & a[n-1], ..., a[i] & a[i+1], 0, a[i], 0, ..., 0}
+    assert(op.getNumResults() <= width &&
+           "Cannot return more results than the operator width");
+    auto zeroFalse = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
+    for (unsigned i = 0; i < op.getNumResults(); ++i) {
+      SmallVector<Value> row;
+      row.reserve(width);
+
+      if (2 * i >= width) {
+        // Pad the remaining rows with zeros
+        auto zeroWidth = hw::ConstantOp::create(rewriter, loc, APInt(width, 0));
+        partialProducts.push_back(zeroWidth);
+        continue;
+      }
+
+      if (i > 0) {
+        auto shiftBy = hw::ConstantOp::create(rewriter, loc, APInt(2 * i, 0));
+        row.push_back(shiftBy);
+      }
+      row.push_back(aBits[i]);
+
+      // Track width of constructed row
+      unsigned rowWidth = 2 * i + 1;
+      if (rowWidth < width) {
+        row.push_back(zeroFalse);
+        ++rowWidth;
+      }
+
+      for (unsigned j = i + 1; j < width; ++j) {
+        // Stop when we reach the required width
+        if (rowWidth == width)
+          break;
+
+        // Otherwise pad with zeros or partial product bits
+        ++rowWidth;
+        // Number of results indicates number of non-zero bits in input
+        if (j >= op.getNumResults()) {
+          row.push_back(zeroFalse);
+          continue;
+        }
+
+        auto ppBit =
+            rewriter.createOrFold<comb::AndOp>(loc, aBits[i], aBits[j]);
+        row.push_back(ppBit);
+      }
+      std::reverse(row.begin(), row.end());
+      auto ppRow = comb::ConcatOp::create(rewriter, loc, row);
+      partialProducts.push_back(ppRow);
     }
 
     rewriter.replaceOp(op, partialProducts);
@@ -186,6 +282,8 @@ private:
         a = rewriter.createOrFold<comb::ExtractOp>(loc, a, 0, rowWidth);
       }
     }
+
+    // TODO - replace with a concatenation to aid longest path analysis
     auto oneRowWidth =
         hw::ConstantOp::create(rewriter, loc, APInt(rowWidth, 1));
     // Booth encoding will select each row from {-2a, -1a, 0, 1a, 2a}
@@ -304,17 +402,24 @@ private:
         continue;
       }
 
+      if (i == 2) {
+        Value withSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{ppRow, zeroFalse, encNegPrev});
+        Value ppAlign = rewriter.createOrFold<comb::ExtractOp>(
+            loc, withSignCorrection, 0, width);
+        partialProducts.push_back(ppAlign);
+        encNegPrev = encNeg;
+        continue;
+      }
+
       // Insert a sign-correction from the previous row
-      assert(i >= 2 && "Expected i to be at least 2 for sign correction");
       // {ppRow, 0, encNegPrev} << 2*(i-1)
+      Value shiftBy = hw::ConstantOp::create(rewriter, loc, APInt(i - 2, 0));
       Value withSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
-          loc, ValueRange{ppRow, zeroFalse, encNegPrev});
-      Value ppAlignPre = rewriter.createOrFold<comb::ExtractOp>(
+          loc, ValueRange{ppRow, zeroFalse, encNegPrev, shiftBy});
+      Value ppAlign = rewriter.createOrFold<comb::ExtractOp>(
           loc, withSignCorrection, 0, width);
-      Value shiftBy =
-          hw::ConstantOp::create(rewriter, loc, APInt(width, i - 2));
-      Value ppAlign =
-          rewriter.createOrFold<comb::ShlOp>(loc, ppAlignPre, shiftBy);
+
       partialProducts.push_back(ppAlign);
       encNegPrev = encNeg;
 
@@ -333,6 +438,118 @@ private:
     return success();
   }
 };
+
+struct DatapathPosPartialProductOpConversion
+    : OpRewritePattern<PosPartialProductOp> {
+  using OpRewritePattern<PosPartialProductOp>::OpRewritePattern;
+
+  DatapathPosPartialProductOpConversion(MLIRContext *context, bool forceBooth)
+      : OpRewritePattern<PosPartialProductOp>(context),
+        forceBooth(forceBooth){};
+
+  const bool forceBooth;
+
+  LogicalResult matchAndRewrite(PosPartialProductOp op,
+                                PatternRewriter &rewriter) const override {
+
+    Value a = op.getAddend0();
+    Value b = op.getAddend1();
+    Value c = op.getMultiplicand();
+    unsigned width = a.getType().getIntOrFloatBitWidth();
+
+    // Skip a zero width value.
+    if (width == 0) {
+      rewriter.replaceOpWithNewOp<hw::ConstantOp>(op, op.getType(0), 0);
+      return success();
+    }
+
+    // TODO: Implement Booth lowering
+    return lowerAndArray(rewriter, a, b, c, op, width);
+  }
+
+private:
+  static LogicalResult lowerAndArray(PatternRewriter &rewriter, Value a,
+                                     Value b, Value c, PosPartialProductOp op,
+                                     unsigned width) {
+
+    Location loc = op.getLoc();
+    // Encode (a+b) by implementing a half-adder - then note the following
+    // fact carry[i] & save[i] == false
+    auto carry = rewriter.createOrFold<comb::AndOp>(loc, a, b);
+    auto save = rewriter.createOrFold<comb::XorOp>(loc, a, b);
+
+    SmallVector<Value> carryBits = extractBits(rewriter, carry);
+    SmallVector<Value> saveBits = extractBits(rewriter, save);
+
+    // Reduce c width based on leading zeros
+    auto rowWidth = width;
+    auto knownBitsC = comb::computeKnownBits(c);
+    if (!knownBitsC.Zero.isZero()) {
+      if (knownBitsC.Zero.countLeadingOnes() > 1) {
+        // Retain one leading zero to represent 2*{1'b0, c} = {c, 1'b0}
+        // {'0, c} -> {1'b0, c}
+        rowWidth -= knownBitsC.Zero.countLeadingOnes() - 1;
+        c = rewriter.createOrFold<comb::ExtractOp>(loc, c, 0, rowWidth);
+      }
+    }
+
+    // Compute 2*c for use in array construction
+    Value zero = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
+    Value twoCWider =
+        comb::ConcatOp::create(rewriter, loc, ValueRange{c, zero});
+    Value twoC = comb::ExtractOp::create(rewriter, loc, twoCWider, 0, rowWidth);
+
+    // AND Array Construction:
+    // pp[i] = ( (carry[i] * (c<<1)) | (save[i] * c) ) << i
+    SmallVector<Value> partialProducts;
+    partialProducts.reserve(width);
+
+    assert(op.getNumResults() <= width &&
+           "Cannot return more results than the operator width");
+
+    for (unsigned i = 0; i < op.getNumResults(); ++i) {
+      auto replSave =
+          rewriter.createOrFold<comb::ReplicateOp>(loc, saveBits[i], rowWidth);
+      auto replCarry =
+          rewriter.createOrFold<comb::ReplicateOp>(loc, carryBits[i], rowWidth);
+
+      auto ppRowSave = rewriter.createOrFold<comb::AndOp>(loc, replSave, c);
+      auto ppRowCarry =
+          rewriter.createOrFold<comb::AndOp>(loc, replCarry, twoC);
+      auto ppRow =
+          rewriter.createOrFold<comb::OrOp>(loc, ppRowSave, ppRowCarry);
+      auto ppAlign = ppRow;
+      if (i > 0) {
+        auto shiftBy = hw::ConstantOp::create(rewriter, loc, APInt(i, 0));
+        ppAlign =
+            comb::ConcatOp::create(rewriter, loc, ValueRange{ppRow, shiftBy});
+      }
+
+      // May need to truncate shifted value
+      if (rowWidth + i > width) {
+        auto ppAlignTrunc =
+            rewriter.createOrFold<comb::ExtractOp>(loc, ppAlign, 0, width);
+        partialProducts.push_back(ppAlignTrunc);
+        continue;
+      }
+      // May need to zero pad to approriate width
+      if (rowWidth + i < width) {
+        auto padding = width - rowWidth - i;
+        Value zeroPad =
+            hw::ConstantOp::create(rewriter, loc, APInt(padding, 0));
+        partialProducts.push_back(rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{zeroPad, ppAlign})); // Pad to full width
+        continue;
+      }
+
+      partialProducts.push_back(ppAlign);
+    }
+
+    rewriter.replaceOp(op, partialProducts);
+    return success();
+  }
+};
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -370,8 +587,9 @@ static LogicalResult applyPatternsGreedilyWithTimingInfo(
 void ConvertDatapathToCombPass::runOnOperation() {
   RewritePatternSet patterns(&getContext());
 
-  patterns.add<DatapathPartialProductOpConversion>(patterns.getContext(),
-                                                   forceBooth);
+  patterns.add<DatapathPartialProductOpConversion,
+               DatapathPosPartialProductOpConversion>(patterns.getContext(),
+                                                      forceBooth);
   synth::IncrementalLongestPathAnalysis *analysis = nullptr;
   if (timingAware)
     analysis = &getAnalysis<synth::IncrementalLongestPathAnalysis>();

@@ -56,8 +56,8 @@ hw.module @SupportYieldOperands(in %a: i42) {
 hw.module @SupportSeparateProbesOfSameValue() {
   %c0_i42 = hw.constant 0 : i42
   %a = llhd.sig %c0_i42 : i42
-  %0 = llhd.prb %a : !hw.inout<i42>
-  %1 = llhd.prb %a : !hw.inout<i42>
+  %0 = llhd.prb %a : i42
+  %1 = llhd.prb %a : i42
   // CHECK: llhd.combinational
   llhd.process -> i42 {
     cf.br ^bb1
@@ -235,5 +235,31 @@ hw.module @SkipIfEntryAndWaitConvergeWithSideEffectingOps(in %a : i42) {
     cf.br ^bb2
   ^bb2:
     llhd.wait yield (%a : i42), (%a : i42), ^bb1
+  }
+}
+
+hw.module @DelayedWaitsAreNotCombinational(in %v0: i1, in %v1: i1, in %v2: i1) {
+  %0 = llhd.constant_time <1ns, 0d, 0e>
+  %false = hw.constant false
+  %a = llhd.sig %false : i1
+
+  // CHECK: llhd.process
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    // CHECK: llhd.drv
+    llhd.drv %a, %false after %0 : i1
+    // CHECK-NEXT: llhd.wait delay
+    llhd.wait delay %0, ^bb1
+  }
+
+  // CHECK: llhd.process
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    // CHECK: call @dummy
+    func.call @dummy() : () -> ()
+    // CHECK-NEXT: llhd.wait delay
+    llhd.wait delay %0, ^bb1
   }
 }

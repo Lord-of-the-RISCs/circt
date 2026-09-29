@@ -114,11 +114,11 @@ endmodule
 
 // CHECK-LABEL: moore.module @RealType
 module RealType;
-  // CHECK-NEXT: %d0 = moore.variable : <real>
+  // CHECK-NEXT: %d0 = moore.variable : <f64>
   real d0;
   // CHECK-NEXT: %d1 = moore.variable : <time>
   realtime d1;
-  // CHECK-NEXT: %d2 = moore.variable : <real>
+  // CHECK-NEXT: %d2 = moore.variable : <f32>
   shortreal d2;
 endmodule
 
@@ -152,4 +152,20 @@ endmodule
 module String;
   // CHECK-NEXT: %s = moore.variable : <string>
   string s;
+endmodule
+
+// CHECK-LABEL: moore.module @CHandle
+module CHandle;
+   // CHECK: %test = moore.variable : <chandle>
+   chandle test;
+endmodule
+
+// CHECK-LABEL: func.func private @takesCHandle(%arg0: !moore.chandle) {
+function automatic void takesCHandle(chandle test);
+endfunction
+
+// CHECK-LABEL: moore.module @Event
+module Event;
+  // CHECK: %e = moore.variable : <i1>
+  event e;
 endmodule

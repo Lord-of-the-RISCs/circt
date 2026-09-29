@@ -90,18 +90,37 @@ moore.module @Module() {
   moore.assign %v1, %2 : i1
 
   moore.procedure always {
-    // CHECK: %[[TMP1:.+]] = moore.read %v2
-    // CHECK: moore.blocking_assign %v1, %[[TMP1]] : i1
-    %3 = moore.read %v2 : <i1>
-    moore.blocking_assign %v1, %3 : i1
-    // CHECK: %[[TMP2:.+]] = moore.read %v2
-    // CHECK: moore.nonblocking_assign %v1, %[[TMP2]] : i1
-    %4 = moore.read %v2 : <i1>
-    moore.nonblocking_assign %v1, %4 : i1
     // CHECK: %a = moore.variable : <i32>
     %a = moore.variable : <i32>
     moore.return
   }
+}
+
+// CHECK-LABEL: moore.module @ContinuousAssignments
+moore.module @ContinuousAssignments(
+  in %arg0: !moore.ref<i42>,
+  in %arg1: !moore.i42,
+  in %arg2: !moore.time
+) {
+  // CHECK: moore.assign %arg0, %arg1 : i42
+  moore.assign %arg0, %arg1 : i42
+  // CHECK: moore.delayed_assign %arg0, %arg1, %arg2 : i42
+  moore.delayed_assign %arg0, %arg1, %arg2 : i42
+}
+
+// CHECK-LABEL: func.func @ProceduralAssignments
+func.func @ProceduralAssignments(
+  %arg0: !moore.ref<i42>,
+  %arg1: !moore.i42,
+  %arg2: !moore.time
+) {
+  // CHECK: moore.blocking_assign %arg0, %arg1 : i42
+  moore.blocking_assign %arg0, %arg1 : i42
+  // CHECK: moore.nonblocking_assign %arg0, %arg1 : i42
+  moore.nonblocking_assign %arg0, %arg1 : i42
+  // CHECK: moore.delayed_nonblocking_assign %arg0, %arg1, %arg2 : i42
+  moore.delayed_nonblocking_assign %arg0, %arg1, %arg2 : i42
+  return
 }
 
 // CHECK-LABEL: moore.module @Expressions
@@ -321,10 +340,10 @@ moore.module @Expressions(
   // CHECK: moore.struct_inject [[STRUCT1]], "a", [[B]] : struct<{a: i32, b: i32}>, i32
   moore.struct_inject %struct1, "a", %b : struct<{a: i32, b: i32}>, i32
 
-  // CHECK: moore.string_constant "Test" : i128
-  moore.string_constant "Test" : i128
-  // CHECK: moore.string_constant "" : i128
-  moore.string_constant "" : i128
+  // CHECK: moore.constant_string "Test" : i128
+  moore.constant_string "Test" : i128
+  // CHECK: moore.constant_string "" : i128
+  moore.constant_string "" : i128
   // CHECK: moore.string_cmp eq %s1, %s2 : string -> i1
   moore.string_cmp eq %s1, %s2 : string -> i1
   // CHECK: moore.string_cmp ne %s1, %s2 : string -> i1
@@ -375,7 +394,7 @@ func.func @WaitDelay(%arg0: !moore.time) {
 
 // CHECK-LABEL: func.func @FormatStrings
 // CHECK-SAME: %arg0: !moore.format_string
-func.func @FormatStrings(%arg0: !moore.format_string, %arg1: !moore.i42) {
+func.func @FormatStrings(%arg0: !moore.format_string, %arg1: !moore.i42, %arg2: !moore.f32, %arg3: !moore.f64) {
   // CHECK: moore.fmt.literal "hello"
   moore.fmt.literal "hello"
   // CHECK: moore.fmt.concat ()
@@ -384,20 +403,35 @@ func.func @FormatStrings(%arg0: !moore.format_string, %arg1: !moore.i42) {
   moore.fmt.concat (%arg0)
   // CHECK: moore.fmt.concat (%arg0, %arg0)
   moore.fmt.concat (%arg0, %arg0)
-  // CHECK: moore.fmt.int binary %arg1, width 42, align left, pad zero : i42
-  moore.fmt.int binary %arg1, width 42, align left, pad zero : i42
-  // CHECK: moore.fmt.int binary %arg1, width 42, align right, pad zero : i42
-  moore.fmt.int binary %arg1, width 42, align right, pad zero : i42
-  // CHECK: moore.fmt.int binary %arg1, width 42, align right, pad space : i42
-  moore.fmt.int binary %arg1, width 42, align right, pad space : i42
-  // CHECK: moore.fmt.int octal %arg1, width 42, align left, pad zero : i42
-  moore.fmt.int octal %arg1, width 42, align left, pad zero : i42
-  // CHECK: moore.fmt.int decimal %arg1, width 42, align left, pad zero : i42
-  moore.fmt.int decimal %arg1, width 42, align left, pad zero : i42
-  // CHECK: moore.fmt.int hex_lower %arg1, width 42, align left, pad zero : i42
-  moore.fmt.int hex_lower %arg1, width 42, align left, pad zero : i42
-  // CHECK: moore.fmt.int hex_upper %arg1, width 42, align left, pad zero : i42
-  moore.fmt.int hex_upper %arg1, width 42, align left, pad zero : i42
+  // CHECK: moore.fmt.int binary %arg1, align left, pad zero width 42 : i42
+  moore.fmt.int binary %arg1, align left, pad zero width 42 : i42
+  // CHECK: moore.fmt.int binary %arg1, align right, pad zero width 42 : i42
+  moore.fmt.int binary %arg1, align right, pad zero width 42 : i42
+  // CHECK: moore.fmt.int binary %arg1, align right, pad space width 42 : i42
+  moore.fmt.int binary %arg1, align right, pad space width 42 : i42
+  // CHECK: moore.fmt.int octal %arg1, align left, pad zero width 42 : i42
+  moore.fmt.int octal %arg1, align left, pad zero width 42 : i42
+  // CHECK: moore.fmt.int decimal %arg1, align left, pad zero width 42 signed : i42
+  moore.fmt.int decimal %arg1, align left, pad zero width 42 signed : i42
+  // CHECK: moore.fmt.int decimal %arg1, align left, pad zero signed : i42
+  moore.fmt.int decimal %arg1, align left, pad zero signed : i42
+  // CHECK: moore.fmt.int decimal %arg1, align left, pad zero width 42 : i42
+  moore.fmt.int decimal %arg1, align left, pad zero width 42 : i42
+  // CHECK: moore.fmt.int hex_lower %arg1, align left, pad zero width 42 : i42
+  moore.fmt.int hex_lower %arg1, align left, pad zero width 42 : i42
+  // CHECK: moore.fmt.int hex_upper %arg1, align left, pad zero width 42 : i42
+  moore.fmt.int hex_upper %arg1, align left, pad zero width 42 : i42
+
+  // CHECK: moore.fmt.real float %arg2, align left : f32
+  moore.fmt.real float %arg2, align left : f32
+  // CHECK: moore.fmt.real exponential %arg3, align left : f64
+  moore.fmt.real exponential %arg3, align left : f64
+  // CHECK: moore.fmt.real general %arg3, align right fieldWidth 9 fracDigits 8 : f64
+  moore.fmt.real general %arg3, align right fieldWidth 9 fracDigits 8 : f64
+  // CHECK: moore.fmt.real float %arg2, align right fieldWidth 12 : f32
+  moore.fmt.real float %arg2, align right fieldWidth 12 : f32
+  // CHECK: moore.fmt.real exponential %arg3, align right fracDigits 5 : f64
+  moore.fmt.real exponential %arg3, align right fracDigits 5 : f64
   return
 }
 
@@ -447,5 +481,55 @@ func.func @TimeConversion(%arg0: !moore.time, %arg1: !moore.l64) {
   moore.time_to_logic %arg0
   // CHECK: moore.logic_to_time %arg1
   moore.logic_to_time %arg1
+  return
+}
+
+// CHECK-LABEL: func.func @RealConversion32(%arg0: !moore.f32, %arg1: !moore.i42, %arg2: !moore.f64)
+func.func @RealConversion32(%arg0: !moore.f32, %arg1: !moore.i42, %arg2: !moore.f64) {
+  // CHECK: moore.real_to_int %arg0 : f32 -> i42
+  %0 = moore.real_to_int %arg0 : f32 -> i42
+  // CHECK: moore.sint_to_real %arg1 : i42 -> f32
+  %1 = moore.sint_to_real %arg1 : i42 -> f32
+  // CHECK: moore.convert_real %arg0 : f32 -> f64
+  %2 = moore.convert_real %arg0 : f32 -> f64
+  // CHECK: moore.convert_real %arg2 : f64 -> f32
+  %3 = moore.convert_real %arg2 : f64 -> f32
+  return
+}
+
+// CHECK-LABEL: func.func @RealConversion64(%arg0: !moore.f64, %arg1: !moore.i42)
+func.func @RealConversion64(%arg0: !moore.f64, %arg1: !moore.i42) {
+  // CHECK: moore.real_to_int %arg0 : f64 -> i42
+  %0 = moore.real_to_int %arg0 : f64 -> i42
+  // CHECK: moore.uint_to_real %arg1 : i42 -> f64
+  %1 = moore.uint_to_real %arg1 : i42 -> f64
+  return
+}
+
+// CHECK-LABEL: moore.global_variable @GlobalVar1 : !moore.i42
+moore.global_variable @GlobalVar1 : !moore.i42
+
+// CHECK: moore.get_global_variable @GlobalVar1 : <i42>
+moore.get_global_variable @GlobalVar1 : <i42>
+
+// CHECK-LABEL: moore.global_variable @GlobalVar2 : !moore.i42
+moore.global_variable @GlobalVar2 : !moore.i42 init {
+  // CHECK-NEXT: moore.constant
+  %0 = moore.constant 9001 : i42
+  // CHECK-NEXT: moore.yield
+  moore.yield %0 : !moore.i42
+}
+
+// CHECK: moore.get_global_variable @GlobalVar2 : <i42>
+moore.get_global_variable @GlobalVar2 : <i42>
+
+// CHECK-LABEL: func.func @StringConversion
+// CHECK-SAME: [[A:%.+]]: !moore.i32
+// CHECK-SAME: [[B:%.+]]: !moore.string
+func.func @StringConversion(%a: !moore.i32, %b: !moore.string) { 
+  // CHECK: moore.int_to_string [[A]] : i32
+  moore.int_to_string %a : i32
+  // CHECK: moore.string_to_int [[B]] : i32
+  moore.string_to_int %b : i32
   return
 }

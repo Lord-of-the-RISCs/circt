@@ -1560,6 +1560,15 @@ LogicalResult Inliner::run() {
         if (mnla.isDead())
           return true;
 
+        // If the NLA becomes local after mutation (or sometimes an NLA is
+        // annotated even when the annotation is local in the first place),
+        // remove the nonlocal field.
+        if (mnla.isLocal()) {
+          anno.removeMember("circt.nonlocal");
+          newAnnotations.push_back(anno.getAttr());
+          return true;
+        }
+
         // Do nothing if there are no additional NLAs to add or if we're
         // dealing with a root module.  Root modules have already been updated
         // earlier in the pass.  We only need to update NLA paths which are
@@ -1622,11 +1631,10 @@ LogicalResult Inliner::run() {
 namespace {
 class InlinerPass : public circt::firrtl::impl::InlinerBase<InlinerPass> {
   void runOnOperation() override {
-    LLVM_DEBUG(debugPassHeader(this) << "\n");
+    CIRCT_DEBUG_SCOPED_PASS_LOGGER(this);
     Inliner inliner(getOperation(), getAnalysis<SymbolTable>());
     if (failed(inliner.run()))
       signalPassFailure();
-    LLVM_DEBUG(debugFooter() << "\n");
   }
 };
 } // namespace

@@ -5,9 +5,9 @@
 from . import synth, hw
 from ._synth_ops_gen import *
 from .._mlir_libs._circt._synth import _LongestPathAnalysis, _LongestPathCollection, _LongestPathDataflowPath, _LongestPathHistory, _LongestPathObject
-
+from ..ir import Value
 from dataclasses import dataclass
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Union, Optional
 
 # ============================================================================
 # Core Data Structures for Synth Longest Path Analysis
@@ -85,6 +85,16 @@ class Object:
     """Get the bit position for multi-bit signals."""
     return self._object.bit_pos
 
+  @property
+  def value(self) -> Optional[Value]:
+    """Get the MLIR value associated with this object, if any."""
+    return self._object.value
+
+  @property
+  def is_output_port(self) -> bool:
+    """Check if this object represents an output port."""
+    return self.value is None
+
 
 @dataclass
 class DebugPoint:
@@ -103,25 +113,16 @@ class DebugPoint:
   delay: int
   comment: str
 
-  @classmethod
-  def from_dict(cls, data: Dict[str, Any]) -> "DebugPoint":
-    """Create a DebugPoint from a dictionary representation."""
-    return cls(
-        object=Object.from_dict(data["object"]),
-        delay=data["delay"],
-        comment=data["comment"],
-    )
-
 
 @dataclass
 class DataflowPath:
   """
-    Represents a complete dataflow path from fan-out to fan-in.
+    Represents a complete dataflow path from end point to start point.
     A dataflow path captures the complete timing path through a circuit,
-    from an output point (fan-out) back to an input point (fan-in), including
+    from an output point (end-point) back to an input point (start-point), including
     all intermediate debug points and the total delay.
     Attributes:
-        fan_out: The output signal/object where this path ends
+        end_point: The output signal/object where this path ends
         path: The OpenPath containing the detailed path information
         root: The root module name for this analysis
     """
@@ -134,14 +135,14 @@ class DataflowPath:
     return self._path.delay
 
   @property
-  def fan_in(self) -> Object:
+  def start_point(self) -> Object:
     """Get the input signal/object where this path begins."""
-    return Object(self._path.fan_in)
+    return Object(self._path.start_point)
 
   @property
-  def fan_out(self) -> Object:
+  def end_point(self) -> Object:
     """Get the output signal/object where this path ends."""
-    return Object(self._path.fan_out)
+    return Object(self._path.end_point)
 
   @property
   def history(self) -> List[DebugPoint]:
@@ -172,11 +173,12 @@ class DataflowPath:
     prefix = f"top:{self.root}"
 
     # Build hierarchy strings for start and end points
-    fan_in_hierarchy = self._build_hierarchy_string(self.fan_in, prefix)
-    fan_out_hierarchy = self._build_hierarchy_string(self.fan_out, prefix)
+    start_point_hierarchy = self._build_hierarchy_string(
+        self.start_point, prefix)
+    end_point_hierarchy = self._build_hierarchy_string(self.end_point, prefix)
 
     # Track current position and delay for incremental output
-    current_hierarchy = fan_in_hierarchy
+    current_hierarchy = start_point_hierarchy
     current_delay = 0
 
     # Process debug history points in reverse order (from input to output)
@@ -192,10 +194,10 @@ class DataflowPath:
         current_hierarchy = history_hierarchy
         current_delay = debug_point.delay
 
-    # Add final segment to fan-out if there's remaining delay
+    # Add final segment to end-point if there's remaining delay
     if current_delay != self.delay:
       final_delay = self.delay - current_delay
-      trace.append(f"{fan_out_hierarchy} {final_delay}")
+      trace.append(f"{end_point_hierarchy} {final_delay}")
 
     return "\n".join(trace)
 
@@ -331,6 +333,17 @@ class LongestPathCollection:
     # Re-initialize to reflect the merged collection
     self.__init__(self.collection)
 
+  def drop_non_critical_paths(self, per_end_point: bool = True):
+    """
+        Drop all paths except the longest path per end point or start point.
+        Args:
+            per_end_point: Whether to keep only the longest path per end point
+                           (True) or per start point (False)
+    """
+    self.collection.drop_non_critical_paths(per_end_point)
+    # Re-initialize to reflect the dropped paths
+    self.__init__(self.collection)
+
 
 # ============================================================================
 # Main Analysis Interface
@@ -351,7 +364,8 @@ class LongestPathAnalysis:
                module,
                collect_debug_info: bool = True,
                keep_only_max_delay_paths: bool = False,
-               lazy_computation: bool = False):
+               lazy_computation: bool = False,
+               top_module_name: str = ""):
     """
         Initialize the longest path analysis for a given module.
         Args:
@@ -364,7 +378,8 @@ class LongestPathAnalysis:
         """
     self.analysis = synth._LongestPathAnalysis(module, collect_debug_info,
                                                keep_only_max_delay_paths,
-                                               lazy_computation)
+                                               lazy_computation,
+                                               top_module_name)
 
   def get_paths(self,
                 value,
@@ -383,21 +398,79 @@ class LongestPathAnalysis:
     return LongestPathCollection(
         self.analysis.get_paths(value, bit_pos, elaborate_paths))
 
+  def get_internal_paths(self,
+                         module_name: str,
+                         elaborate_paths: bool = True) -> LongestPathCollection:
+    """
+        Get internal paths within the module.
+
+        Internal paths are paths that start and end at sequential elements
+        (registers/flip-flops), forming complete paths through combinational
+        logic. These paths may cross module boundaries but both endpoints are
+        sequential elements, not ports.
+
+        Args:
+            module_name: Name of the module to analyze
+            elaborate_paths: Whether to include full hierarchical instance information
+
+        Returns:
+            LongestPathCollection containing all internal paths sorted by delay
+        """
+    return LongestPathCollection(
+        self.analysis.get_internal_paths(module_name, elaborate_paths))
+
+  def get_paths_from_input_ports_to_internal(
+      self, module_name: str) -> LongestPathCollection:
+    """
+        Get external paths from module input ports to internal sequential elements.
+
+        These are input-to-register paths that start at module input ports and end
+        at internal sequential elements (registers/flip-flops).
+
+        Args:
+            module_name: Name of the module to analyze
+
+        Returns:
+            LongestPathCollection containing input-to-internal paths sorted by delay
+        """
+    return LongestPathCollection(
+        self.analysis.get_paths_from_input_ports_to_internal(module_name))
+
+  def get_paths_from_internal_to_output_ports(
+      self, module_name: str) -> LongestPathCollection:
+    """
+        Get external paths from internal sequential elements to module output ports.
+
+        These are register-to-output paths that start at internal sequential elements
+        (registers/flip-flops) and end at module output ports.
+
+        Args:
+            module_name: Name of the module to analyze
+
+        Returns:
+            LongestPathCollection containing internal-to-output paths sorted by delay
+        """
+    return LongestPathCollection(
+        self.analysis.get_paths_from_internal_to_output_ports(module_name))
+
   def get_all_paths(self,
                     module_name: str,
                     elaborate_paths: bool = True) -> LongestPathCollection:
     """
-        Perform longest path analysis and return all timing paths inside
-        the module hierarchy.
-        This method analyzes the specified module and returns a collection
-        of all timing paths, sorted by delay in descending order.
+        Get all paths in the module (internal and external paths combined).
+
         Args:
             module_name: Name of the module to analyze
+            elaborate_paths: Whether to include full hierarchical instance information
+                           (only applies to internal paths)
+
         Returns:
             LongestPathCollection containing all paths sorted by delay
         """
-    return LongestPathCollection(
-        self.analysis.get_all_paths(module_name, elaborate_paths))
+    collection = self.get_internal_paths(module_name, elaborate_paths)
+    collection.merge(self.get_paths_from_input_ports_to_internal(module_name))
+    collection.merge(self.get_paths_from_internal_to_output_ports(module_name))
+    return collection
 
 
 @dataclass

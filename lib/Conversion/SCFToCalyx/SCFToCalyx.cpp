@@ -96,9 +96,10 @@ public:
   }
 
   std::optional<int64_t> getBound() override {
-    return constantTripCount(getOperation().getLowerBound(),
-                             getOperation().getUpperBound(),
-                             getOperation().getStep());
+    auto scfForOp = mlir::cast<scf::ForOp>(getOperation());
+    if (std::optional<APInt> bound = scfForOp.getStaticTripCount())
+      return bound->getZExtValue();
+    return std::nullopt;
   }
 };
 
@@ -1377,10 +1378,10 @@ static LogicalResult buildAllocOp(ComponentLoweringState &componentState,
     result.push_back(std::move(value));
   }
 
-  componentState.setDataField(memoryOp.getName(), result);
+  componentState.setDataField(memoryOp.instanceName(), result);
   std::string numType =
       memtype.getElementType().isInteger() ? "bitnum" : "ieee754_float";
-  componentState.setFormat(memoryOp.getName(), numType, isSigned,
+  componentState.setFormat(memoryOp.instanceName(), numType, isSigned,
                            elmTyBitWidth);
 
   return success();

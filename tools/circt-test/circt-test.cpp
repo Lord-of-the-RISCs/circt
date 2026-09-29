@@ -14,17 +14,14 @@
 #include "circt/Conversion/ExportVerilog.h"
 #include "circt/Conversion/Passes.h"
 #include "circt/Conversion/VerifToSV.h"
-#include "circt/Dialect/Comb/CombDialect.h"
-#include "circt/Dialect/HW/HWDialect.h"
-#include "circt/Dialect/OM/OMDialect.h"
-#include "circt/Dialect/SV/SVDialect.h"
 #include "circt/Dialect/SV/SVPasses.h"
-#include "circt/Dialect/Seq/SeqDialect.h"
-#include "circt/Dialect/Sim/SimDialect.h"
 #include "circt/Dialect/Verif/VerifDialect.h"
 #include "circt/Dialect/Verif/VerifOps.h"
 #include "circt/Dialect/Verif/VerifPasses.h"
+#include "circt/Firtool/Firtool.h"
+#include "circt/InitAllDialects.h"
 #include "circt/Support/JSON.h"
+#include "circt/Support/LoweringOptionsParser.h"
 #include "circt/Support/Passes.h"
 #include "circt/Support/Version.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -57,10 +54,13 @@ using namespace circt;
 //===----------------------------------------------------------------------===//
 
 namespace {
+/// Which test kinds to execute.
+enum class KindFilter { All, Formal, Simulation };
 
 /// The tool's command line options.
 struct Options {
-  cl::OptionCategory cat{"circt-test Options"};
+  cl::OptionCategory cat{"Basic Options"};
+  cl::OptionCategory testCat{"Test Options"};
 
   cl::opt<std::string> inputFilename{cl::Positional, cl::desc("<input file>"),
                                      cl::init("-"), cl::cat(cat)};
@@ -70,16 +70,24 @@ struct Options {
       cl::value_desc("filename"), cl::init("-"), cl::cat(cat)};
 
   cl::opt<bool> listTests{"l", cl::desc("List tests in the input and exit"),
-                          cl::init(false), cl::cat(cat)};
+                          cl::init(false), cl::cat(testCat)};
+
+  cl::opt<KindFilter> kindFilter{
+      cl::desc("Filter which kinds of tests to run:"),
+      cl::values(clEnumValN(KindFilter::Formal, "only-formal",
+                            "Only run formal tests"),
+                 clEnumValN(KindFilter::Simulation, "only-sim",
+                            "Only run simulation tests")),
+      cl::init(KindFilter::All), cl::cat(testCat)};
 
   cl::opt<bool> listRunners{"list-runners", cl::desc("List test runners"),
                             cl::init(false), cl::cat(cat)};
 
   cl::opt<bool> json{"json", cl::desc("Emit test list as JSON array"),
-                     cl::init(false), cl::cat(cat)};
+                     cl::init(false), cl::cat(testCat)};
 
   cl::opt<bool> listIgnored{"list-ignored", cl::desc("List ignored tests"),
-                            cl::init(false), cl::cat(cat)};
+                            cl::init(false), cl::cat(testCat)};
 
   cl::opt<std::string> resultDir{
       "d", cl::desc("Result directory (default `.circt-test`)"),
@@ -88,6 +96,11 @@ struct Options {
   cl::list<std::string> runners{"r", cl::desc("Use a specific set of runners"),
                                 cl::value_desc("name"),
                                 cl::MiscFlags::CommaSeparated, cl::cat(cat)};
+
+  cl::opt<bool> dryRun{
+      "dry-run",
+      cl::desc("Print command for each test instead of executing it"),
+      cl::init(false), cl::cat(cat)};
 
   cl::opt<bool> ignoreContracts{
       "ignore-contracts",
@@ -118,6 +131,8 @@ struct Options {
       cl::desc("Split the input file into pieces and process each "
                "chunk independently"),
       cl::init(false), cl::Hidden, cl::cat(cat)};
+
+  LoweringOptionsOption loweringOptions{cat};
 };
 Options opts;
 
@@ -128,6 +143,9 @@ Options opts;
 //===----------------------------------------------------------------------===//
 
 namespace {
+/// The various kinds of test that can be executed.
+enum class TestKind { Formal, Simulation };
+
 /// A program that can run tests.
 class Runner {
 public:
@@ -138,6 +156,8 @@ public:
   /// The runner binary. The value of this field is resolved using
   /// `findProgramByName` and stored in `binaryPath`.
   std::string binary;
+  /// The kind of test this runner can execute.
+  TestKind kind;
   /// The full path to the runner.
   std::string binaryPath;
   /// Whether this runner operates on Verilog or MLIR input.
@@ -170,6 +190,7 @@ void RunnerSuite::addDefaultRunners() {
     // SymbiYosys
     Runner runner;
     runner.name = StringAttr::get(context, "sby");
+    runner.kind = TestKind::Formal;
     runner.binary = "circt-test-runner-sby.py";
     runners.push_back(std::move(runner));
   }
@@ -177,8 +198,17 @@ void RunnerSuite::addDefaultRunners() {
     // circt-bmc
     Runner runner;
     runner.name = StringAttr::get(context, "circt-bmc");
+    runner.kind = TestKind::Formal;
     runner.binary = "circt-test-runner-circt-bmc.py";
     runner.readsMLIR = true;
+    runners.push_back(std::move(runner));
+  }
+  {
+    // Verilator
+    Runner runner;
+    runner.name = StringAttr::get(context, "verilator");
+    runner.kind = TestKind::Simulation;
+    runner.binary = "circt-test-runner-verilator.py";
     runners.push_back(std::move(runner));
   }
 }
@@ -223,9 +253,6 @@ LogicalResult RunnerSuite::resolve() {
 //===----------------------------------------------------------------------===//
 
 namespace {
-/// The various kinds of test that can be executed.
-enum class TestKind { Formal };
-
 /// A single discovered test.
 class Test {
 public:
@@ -263,6 +290,7 @@ public:
   TestSuite(MLIRContext *context, bool listIgnored)
       : context(context), listIgnored(listIgnored) {}
   LogicalResult discoverInModule(ModuleOp module);
+  LogicalResult discoverTest(Test &&test, Operation *op);
 };
 } // namespace
 
@@ -271,6 +299,8 @@ static StringRef toString(TestKind kind) {
   switch (kind) {
   case TestKind::Formal:
     return "formal";
+  case TestKind::Simulation:
+    return "simulation";
   }
   return "unknown";
 }
@@ -302,36 +332,59 @@ collectRunnerFilters(DictionaryAttr attrs, StringRef attrName,
 
 /// Discover all tests in an MLIR module.
 LogicalResult TestSuite::discoverInModule(ModuleOp module) {
-  auto result = module.walk([&](verif::FormalOp op) {
-    Test test;
-    test.name = op.getSymNameAttr();
-    test.kind = TestKind::Formal;
-    test.loc = op.getLoc();
-    test.attrs = op.getParametersAttr();
-
-    // Handle the `ignore` attribute.
-    if (auto attr = test.attrs.get("ignore")) {
-      auto boolAttr = dyn_cast<BoolAttr>(attr);
-      if (!boolAttr) {
-        op.emitError() << "`ignore` attribute of test " << test.name
-                       << " must be a boolean";
+  auto result = module.walk([&](Operation *op) {
+    if (auto testOp = dyn_cast<verif::FormalOp>(op)) {
+      Test test;
+      test.kind = TestKind::Formal;
+      test.name = testOp.getSymNameAttr();
+      test.attrs = testOp.getParametersAttr();
+      if (failed(discoverTest(std::move(test), op)))
         return WalkResult::interrupt();
-      }
-      test.ignore = boolAttr.getValue();
+    } else if (auto testOp = dyn_cast<verif::SimulationOp>(op)) {
+      Test test;
+      test.kind = TestKind::Simulation;
+      test.name = testOp.getSymNameAttr();
+      test.attrs = testOp.getParametersAttr();
+      if (failed(discoverTest(std::move(test), op)))
+        return WalkResult::interrupt();
     }
-
-    // Handle the `require_runners` and `exclude_runners` attributes.
-    if (failed(collectRunnerFilters(test.attrs, "require_runners",
-                                    test.requiredRunners, test.loc,
-                                    test.name)) ||
-        failed(collectRunnerFilters(test.attrs, "exclude_runners",
-                                    test.excludedRunners, test.loc, test.name)))
-      return WalkResult::interrupt();
-
-    tests.push_back(std::move(test));
     return WalkResult::advance();
   });
   return failure(result.wasInterrupted());
+}
+
+/// Discover a single test in an MLIR module.
+LogicalResult TestSuite::discoverTest(Test &&test, Operation *op) {
+  test.loc = op->getLoc();
+
+  // Handle the `ignore` attribute.
+  if (auto attr = test.attrs.get("ignore")) {
+    auto boolAttr = dyn_cast<BoolAttr>(attr);
+    if (!boolAttr)
+      return op->emitError() << "`ignore` attribute of test " << test.name
+                             << " must be a boolean";
+    test.ignore = boolAttr.getValue();
+  }
+
+  // Handle the `require_runners` and `exclude_runners` attributes.
+  if (failed(collectRunnerFilters(test.attrs, "require_runners",
+                                  test.requiredRunners, test.loc, test.name)) ||
+      failed(collectRunnerFilters(test.attrs, "exclude_runners",
+                                  test.excludedRunners, test.loc, test.name)))
+    return failure();
+
+  // If the user specified a test kind filter, ignore the test if the kind does
+  // not match.
+  if (opts.kindFilter != KindFilter::All) {
+    if ((opts.kindFilter == KindFilter::Formal &&
+         test.kind != TestKind::Formal) ||
+        (opts.kindFilter == KindFilter::Simulation &&
+         test.kind != TestKind::Simulation))
+      test.ignore = true;
+  }
+
+  tests.push_back(std::move(test));
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -351,6 +404,7 @@ static LogicalResult listRunners(RunnerSuite &suite) {
   for (auto &runner : suite.runners) {
     auto &os = output->os();
     os << runner.name.getValue();
+    os << "  " << toString(runner.kind);
     if (runner.ignore)
       os << "  ignored";
     else if (runner.available)
@@ -425,6 +479,15 @@ static LogicalResult executeWithHandler(MLIRContext *context,
   if (!module)
     return failure();
 
+  // Since some tools insist on treating empty modules as black boxes, we need
+  // to fix those up explicitly.
+  opts.loweringOptions.fixUpEmptyModules = true;
+
+  // Load the emitter options from the command line. Command line options if
+  // specified will override any module options.
+  if (opts.loweringOptions.toString() != LoweringOptions().toString())
+    opts.loweringOptions.setAsAttribute(module.get());
+
   // Preprocess the input.
   {
     PassManager pm(context);
@@ -484,31 +547,26 @@ static LogicalResult executeWithHandler(MLIRContext *context,
   mlirFile->os().flush();
   mlirFile->keep();
 
-  // Open the Verilog file for writing.
-  SmallString<128> verilogPath(opts.resultDir);
-  llvm::sys::path::append(verilogPath, "design.sv");
-  auto verilogFile = openOutputFile(verilogPath, &errorMessage);
-  if (!verilogFile) {
-    WithColor::error() << errorMessage << "\n";
-    return failure();
-  }
-
   // Generate Verilog output.
+  firtool::FirtoolOptions firtoolOptions;
+  SmallString<128> verilogPath(opts.resultDir);
+  llvm::sys::path::append(verilogPath, "design");
+  firtoolOptions.setOutputFilename(verilogPath);
+
   PassManager pm(context);
   pm.enableVerifier(opts.verifyPasses);
-  pm.addPass(verif::createLowerFormalToHWPass());
-  pm.addPass(
-      verif::createLowerSymbolicValuesPass({opts.symbolicValueLowering}));
-  pm.addPass(createLowerSimToSVPass());
-  pm.addPass(createLowerSeqToSVPass());
-  pm.addNestedPass<hw::HWModuleOp>(createLowerVerifToSVPass());
-  pm.addNestedPass<hw::HWModuleOp>(sv::createHWLegalizeModulesPass());
-  pm.addNestedPass<hw::HWModuleOp>(sv::createPrettifyVerilogPass());
-  pm.addPass(createExportVerilogPass(verilogFile->os()));
+  if (failed(firtool::populateHWToSV(pm, firtoolOptions)))
+    return failure();
+  if (failed(
+          firtool::populateExportSplitVerilog(pm, firtoolOptions, verilogPath)))
+    return failure();
   if (failed(pm.run(*module)))
     return failure();
-  verilogFile->os().flush();
-  verilogFile->keep();
+
+  // Disable multi-threading if we are only doing a dry run. This ensures the
+  // print output is in order and lines don't get jumbled.
+  if (opts.dryRun)
+    context->disableMultithreading();
 
   // Run the tests.
   std::atomic<unsigned> numPassed(0);
@@ -527,6 +585,8 @@ static LogicalResult executeWithHandler(MLIRContext *context,
     Runner *runner = nullptr;
     for (auto &candidate : runnerSuite.runners) {
       if (candidate.ignore || !candidate.available)
+        continue;
+      if (test.kind != candidate.kind)
         continue;
       if (!test.requiredRunners.empty() &&
           !test.requiredRunners.contains(candidate.name))
@@ -592,6 +652,21 @@ static LogicalResult executeWithHandler(MLIRContext *context,
       args.push_back(std::string(str.begin(), str.end()));
     }
 
+    // If we are doing a dry run, print the command and skip actually executing
+    // the test runner.
+    if (opts.dryRun) {
+      auto &os = llvm::outs();
+      WithColor(os) << test.name.getValue();
+      os << ": ";
+      llvm::sys::printArg(os, runner->binaryPath, false);
+      for (auto &arg : llvm::drop_begin(args)) {
+        os << " ";
+        llvm::sys::printArg(os, arg, false);
+      }
+      os << "\n";
+      return;
+    }
+
     // Execute the test runner.
     std::string errorMessage;
     auto result = llvm::sys::ExecuteAndWait(
@@ -604,12 +679,21 @@ static LogicalResult executeWithHandler(MLIRContext *context,
     } else if (result > 0) {
       auto d = mlir::emitError(test.loc)
                << "test " << test.name.getValue() << " failed";
-      d.attachNote() << "see `" << logPath << "`";
       d.attachNote() << "executed with " << runner->name.getValue();
+      // Reproduce the output log. We should really come up with a better way to
+      // report test progress and failures. But this will do for the time being.
+      auto &note = d.attachNote() << "see `" << logPath << "`";
+      auto logBuffer = llvm::MemoryBuffer::getFile(logPath, /*IsText=*/true);
+      if (logBuffer)
+        note << ":\n" << logBuffer.get()->getBuffer();
     } else {
       ++numPassed;
     }
   });
+
+  // Stop here if we are doing a dry run.
+  if (opts.dryRun)
+    return success();
 
   // Print statistics about how many tests passed and failed.
   unsigned numNonFailed = numPassed + numIgnored + numUnsupported;
@@ -692,22 +776,17 @@ int main(int argc, char **argv) {
 
   // Register the dialects.
   DialectRegistry registry;
-  registry.insert<circt::comb::CombDialect>();
-  registry.insert<circt::hw::HWDialect>();
-  registry.insert<circt::om::OMDialect>();
-  registry.insert<circt::seq::SeqDialect>();
-  registry.insert<circt::sim::SimDialect>();
-  registry.insert<circt::sv::SVDialect>();
-  registry.insert<circt::verif::VerifDialect>();
   registry.insert<mlir::LLVM::LLVMDialect>();
   registry.insert<mlir::func::FuncDialect>();
   registry.insert<mlir::arith::ArithDialect>();
   registry.insert<mlir::cf::ControlFlowDialect>();
   registry.insert<mlir::scf::SCFDialect>();
+  circt::registerAllDialects(registry);
 
   // Hide default LLVM options, other than for this tool.
   // MLIR options are added below.
-  cl::HideUnrelatedOptions({&opts.cat, &llvm::getColorCategory()});
+  cl::HideUnrelatedOptions(
+      {&opts.cat, &opts.testCat, &llvm::getColorCategory()});
   cl::ParseCommandLineOptions(argc, argv, "Hardware unit testing tool\n");
 
   MLIRContext context(registry);

@@ -51,6 +51,21 @@ using namespace chirrtl;
 // Utilities
 //===----------------------------------------------------------------------===//
 
+/// Helper to print domain kind: " of @Symbol"
+static void printDomainKind(OpAsmPrinter &p, FlatSymbolRefAttr domainKind) {
+  p << " of " << domainKind;
+}
+
+/// Helper to parse domain kind: "of @Symbol"
+static ParseResult parseDomainKind(OpAsmParser &parser,
+                                   FlatSymbolRefAttr &domainKind) {
+  StringAttr domainName;
+  if (parser.parseKeyword("of") || parser.parseSymbolName(domainName))
+    return failure();
+  domainKind = FlatSymbolRefAttr::get(domainName);
+  return success();
+}
+
 /// Remove elements from the input array corresponding to set bits in
 /// `indicesToDrop`, returning the elements not mentioned.
 template <typename T>
@@ -718,15 +733,16 @@ SmallVector<::circt::hw::PortInfo> FMemModuleOp::getPortList() {
 }
 
 static hw::PortInfo getPortImpl(FModuleLike module, size_t idx) {
+  auto sym = module.getPortSymbolAttr(idx);
+  auto attrs = sym ? DictionaryAttr::getWithSorted(
+                         module.getContext(),
+                         ArrayRef(mlir::NamedAttribute(
+                             hw::HWModuleLike::getPortSymbolAttrName(), sym)))
+                   : DictionaryAttr::get(module.getContext());
   return {{module.getPortNameAttr(idx), module.getPortType(idx),
            dirFtoH(module.getPortDirection(idx))},
           idx,
-          DictionaryAttr::get(
-              module.getContext(),
-              ArrayRef<mlir::NamedAttribute>{NamedAttribute{
-                  StringAttr::get(module.getContext(),
-                                  hw::HWModuleLike::getPortSymbolAttrName()),
-                  module.getPortSymbolAttr(idx)}}),
+          attrs,
           module.getPortLocation(idx)};
 }
 
@@ -753,18 +769,19 @@ BlockArgument FModuleOp::getArgument(size_t portNumber) {
 
 /// Return an updated domain info Attribute with domain indices updated based on
 /// port insertions.
-static Attribute
-fixDomainInfoInsertions(MLIRContext *context, Attribute domainInfoAttr,
-                        const SmallVectorImpl<unsigned> &numInserted) {
+static Attribute fixDomainInfoInsertions(MLIRContext *context,
+                                         Attribute domainInfoAttr,
+                                         ArrayRef<unsigned> indexMap) {
   // This is a domain type port.  Return the original domain info unmodified.
   auto di = dyn_cast_or_null<ArrayAttr>(domainInfoAttr);
-  if (!di)
+  if (!di || di.empty())
     return domainInfoAttr;
+
   // This is a non-domain type port.  Update any indeices referenced.
   SmallVector<Attribute> domainInfo;
   for (auto attr : di) {
     auto oldIdx = cast<IntegerAttr>(attr).getUInt();
-    auto newIdx = oldIdx + numInserted[oldIdx];
+    auto newIdx = indexMap[oldIdx];
     if (oldIdx == newIdx)
       domainInfo.push_back(attr);
     else
@@ -778,12 +795,20 @@ fixDomainInfoInsertions(MLIRContext *context, Attribute domainInfoAttr,
 /// Insertion occurs in-order, such that ports with the same insertion index
 /// appear in the module in the same order they appeared in the list.
 static void insertPorts(FModuleLike op,
-                        ArrayRef<std::pair<unsigned, PortInfo>> ports,
-                        bool supportsInternalPaths = false) {
+                        ArrayRef<std::pair<unsigned, PortInfo>> ports) {
   if (ports.empty())
     return;
   unsigned oldNumArgs = op.getNumPorts();
   unsigned newNumArgs = oldNumArgs + ports.size();
+
+  // Build a map from old port indices to new indices.
+  SmallVector<unsigned> indexMap(oldNumArgs);
+  size_t inserted = 0;
+  for (size_t i = 0; i < oldNumArgs; ++i) {
+    while (inserted < ports.size() && ports[inserted].first == i)
+      ++inserted;
+    indexMap[i] = i + inserted;
+  }
 
   // Add direction markers and names for new ports.
   auto existingDirections = op.getPortDirectionsAttr();
@@ -794,20 +819,10 @@ static void insertPorts(FModuleLike op,
   assert(existingNames.size() == oldNumArgs);
   assert(existingTypes.size() == oldNumArgs);
   assert(existingLocs.size() == oldNumArgs);
-  SmallVector<Attribute> internalPaths;
-  auto emptyInternalPath = InternalPathAttr::get(op.getContext());
-  if (supportsInternalPaths) {
-    if (auto internalPathsAttr = op->getAttrOfType<ArrayAttr>("internalPaths"))
-      llvm::append_range(internalPaths, internalPathsAttr);
-    else
-      internalPaths.resize(oldNumArgs, emptyInternalPath);
-    assert(internalPaths.size() == oldNumArgs);
-  }
 
   SmallVector<bool> newDirections;
   SmallVector<Attribute> newNames, newTypes, newDomains, newAnnos, newSyms,
-      newLocs, newInternalPaths;
-  SmallVector<unsigned> numInserted;
+      newLocs;
   newDirections.reserve(newNumArgs);
   newNames.reserve(newNumArgs);
   newTypes.reserve(newNumArgs);
@@ -815,8 +830,6 @@ static void insertPorts(FModuleLike op,
   newAnnos.reserve(newNumArgs);
   newSyms.reserve(newNumArgs);
   newLocs.reserve(newNumArgs);
-  newInternalPaths.reserve(newNumArgs);
-  numInserted.resize(op.getNumPorts());
 
   auto emptyArray = ArrayAttr::get(op.getContext(), {});
 
@@ -827,22 +840,15 @@ static void insertPorts(FModuleLike op,
       newNames.push_back(existingNames[oldIdx]);
       newTypes.push_back(existingTypes[oldIdx]);
       newDomains.push_back(fixDomainInfoInsertions(
-          op.getContext(), op.getDomainInfoAttrForPort(oldIdx), numInserted));
+          op.getContext(), op.getDomainInfoAttrForPort(oldIdx), indexMap));
       newAnnos.push_back(op.getAnnotationsAttrForPort(oldIdx));
       newSyms.push_back(op.getPortSymbolAttr(oldIdx));
       newLocs.push_back(existingLocs[oldIdx]);
-      if (supportsInternalPaths)
-        newInternalPaths.push_back(internalPaths[oldIdx]);
-      if (oldIdx == 0)
-        numInserted[0] = 0;
-      else
-        numInserted[oldIdx] = numInserted[oldIdx - 1];
       ++oldIdx;
     }
   };
-  for (auto pair : llvm::enumerate(ports)) {
-    auto idx = pair.value().first;
-    auto &port = pair.value().second;
+
+  for (auto [idx, port] : ports) {
     migrateOldPorts(idx);
     newDirections.push_back(direction::unGet(port.direction));
     newNames.push_back(port.name);
@@ -850,15 +856,12 @@ static void insertPorts(FModuleLike op,
     newDomains.push_back(fixDomainInfoInsertions(
         op.getContext(),
         port.domains ? port.domains : ArrayAttr::get(op.getContext(), {}),
-        numInserted));
+        indexMap));
     auto annos = port.annotations.getArrayAttr();
     newAnnos.push_back(annos ? annos : emptyArray);
     newSyms.push_back(port.sym);
     newLocs.push_back(port.loc);
-    if (supportsInternalPaths)
-      newInternalPaths.push_back(emptyInternalPath);
-    if (idx < oldNumArgs)
-      numInserted[idx] += 1;
+    ++inserted;
   }
   migrateOldPorts(oldNumArgs);
 
@@ -890,17 +893,6 @@ static void insertPorts(FModuleLike op,
   FModuleLike::fixupPortSymsArray(newSyms, op.getContext());
   op.setPortSymbols(newSyms);
   op->setAttr("portLocations", ArrayAttr::get(op.getContext(), newLocs));
-  if (supportsInternalPaths) {
-    // Drop if all-empty, otherwise set to new array.
-    auto empty = llvm::all_of(newInternalPaths, [](Attribute attr) {
-      return !cast<InternalPathAttr>(attr).getPath();
-    });
-    if (empty)
-      op->removeAttr("internalPaths");
-    else
-      op->setAttr("internalPaths",
-                  ArrayAttr::get(op.getContext(), newInternalPaths));
-  }
 }
 
 // Return an Attribute with updated port domain information based on information
@@ -917,24 +909,13 @@ static ArrayAttr fixDomainInfoDeletions(MLIRContext *context,
   if (supportsEmptyAttr && domainInfoAttr.empty())
     return domainInfoAttr;
 
-  // Compute an array where each entry is the number of ports before that
-  // index that have been deleted.  This is used to update domain information.
-  SmallVector<unsigned> numDeleted;
-  numDeleted.resize(portIndices.size());
-  size_t deletionIndex = portIndices.find_first();
+  // Build a map from old port indices to new indices.
+  SmallVector<unsigned> indexMap(portIndices.size());
+  size_t deleted = 0;
   for (size_t i = 0, e = portIndices.size(); i != e; ++i) {
-    if (i == deletionIndex) {
-      if (i == 0)
-        numDeleted[i] = 1;
-      else
-        numDeleted[i] = numDeleted[i - 1] + 1;
-      deletionIndex = portIndices.find_next(i);
-      continue;
-    }
-    if (i == 0)
-      numDeleted[i] = 0;
-    else
-      numDeleted[i] = numDeleted[i - 1];
+    indexMap[i] = i - deleted;
+    if (portIndices[i])
+      ++deleted;
   }
 
   // Return a cached empty ArrayAttr.
@@ -972,9 +953,9 @@ static ArrayAttr fixDomainInfoDeletions(MLIRContext *context,
       if (portIndices.test(oldIdx))
         continue;
       // If the new index is the same, do nothing.
-      auto newIdx = oldIdx - numDeleted[oldIdx];
+      auto newIdx = indexMap[oldIdx];
       if (oldIdx == newIdx) {
-        newDomainInfo.push_back(attr);
+        newDomains.push_back(domain);
         continue;
       }
       // Update the index.
@@ -1033,34 +1014,12 @@ static void erasePorts(FModuleLike op, const llvm::BitVector &portIndices) {
                                      portIndices, /*supportsEmptyAttr=*/true));
 }
 
-template <typename T>
-static void eraseInternalPaths(T op, const llvm::BitVector &portIndices) {
-  // Fixup internalPaths array.
-  auto internalPaths = op.getInternalPaths();
-  if (!internalPaths)
-    return;
-
-  auto newPaths =
-      removeElementsAtIndices(internalPaths->getValue(), portIndices);
-
-  // Drop if all-empty, otherwise set to new array.
-  auto empty = llvm::all_of(newPaths, [](Attribute attr) {
-    return !cast<InternalPathAttr>(attr).getPath();
-  });
-  if (empty)
-    op.removeInternalPathsAttr();
-  else
-    op.setInternalPathsAttr(ArrayAttr::get(op.getContext(), newPaths));
-}
-
 void FExtModuleOp::erasePorts(const llvm::BitVector &portIndices) {
   ::erasePorts(cast<FModuleLike>((Operation *)*this), portIndices);
-  eraseInternalPaths(*this, portIndices);
 }
 
 void FIntModuleOp::erasePorts(const llvm::BitVector &portIndices) {
   ::erasePorts(cast<FModuleLike>((Operation *)*this), portIndices);
-  eraseInternalPaths(*this, portIndices);
 }
 
 void FMemModuleOp::erasePorts(const llvm::BitVector &portIndices) {
@@ -1089,13 +1048,11 @@ void FModuleOp::insertPorts(ArrayRef<std::pair<unsigned, PortInfo>> ports) {
 }
 
 void FExtModuleOp::insertPorts(ArrayRef<std::pair<unsigned, PortInfo>> ports) {
-  ::insertPorts(cast<FModuleLike>((Operation *)*this), ports,
-                /*supportsInternalPaths=*/true);
+  ::insertPorts(cast<FModuleLike>((Operation *)*this), ports);
 }
 
 void FIntModuleOp::insertPorts(ArrayRef<std::pair<unsigned, PortInfo>> ports) {
-  ::insertPorts(cast<FModuleLike>((Operation *)*this), ports,
-                /*supportsInternalPaths=*/true);
+  ::insertPorts(cast<FModuleLike>((Operation *)*this), ports);
 }
 
 /// Inserts the given ports. The insertion indices are expected to be in order.
@@ -1206,8 +1163,7 @@ void FExtModuleOp::build(OpBuilder &builder, OperationState &result,
                          StringAttr name, ConventionAttr convention,
                          ArrayRef<PortInfo> ports, ArrayAttr knownLayers,
                          StringRef defnameAttr, ArrayAttr annotations,
-                         ArrayAttr parameters, ArrayAttr internalPaths,
-                         ArrayAttr layers) {
+                         ArrayAttr parameters, ArrayAttr layers) {
   buildModule<FExtModuleOp>(builder, result, name, ports, annotations, layers);
   auto &properties = result.getOrAddProperties<Properties>();
   properties.setConvention(convention);
@@ -1219,23 +1175,18 @@ void FExtModuleOp::build(OpBuilder &builder, OperationState &result,
   if (!parameters)
     parameters = builder.getArrayAttr({});
   properties.setParameters(parameters);
-  if (internalPaths && !internalPaths.empty())
-    properties.setInternalPaths(internalPaths);
 }
 
 void FIntModuleOp::build(OpBuilder &builder, OperationState &result,
                          StringAttr name, ArrayRef<PortInfo> ports,
                          StringRef intrinsicNameStr, ArrayAttr annotations,
-                         ArrayAttr parameters, ArrayAttr internalPaths,
-                         ArrayAttr layers) {
+                         ArrayAttr parameters, ArrayAttr layers) {
   buildModule<FIntModuleOp>(builder, result, name, ports, annotations, layers);
   auto &properties = result.getOrAddProperties<Properties>();
   properties.setIntrinsic(builder.getStringAttr(intrinsicNameStr));
   if (!parameters)
     parameters = builder.getArrayAttr({});
   properties.setParameters(parameters);
-  if (internalPaths && !internalPaths.empty())
-    properties.setInternalPaths(internalPaths);
 }
 
 void FMemModuleOp::build(OpBuilder &builder, OperationState &result,
@@ -1287,10 +1238,34 @@ printModulePorts(OpAsmPrinter &p, Block *block, ArrayRef<bool> portDirections,
 
   mlir::OpPrintingFlags flags;
 
+  // Return an SSA name for an argument.
+  DenseMap<unsigned, std::string> ssaNames;
+  auto getSsaName = [&](unsigned idx) -> StringRef {
+    // We already computed this name.  Return it.
+    auto itr = ssaNames.find(idx);
+    if (itr != ssaNames.end())
+      return itr->getSecond();
+
+    // Compute the name, insert it, and return it.
+    if (block) {
+      SmallString<32> resultNameStr;
+      // Get the printed format for the argument name.
+      llvm::raw_svector_ostream tmpStream(resultNameStr);
+      p.printOperand(block->getArgument(idx), tmpStream);
+      // If the name wasn't printable in a way that agreed with portName, make
+      // sure to print out an explicit portNames attribute.
+      auto portName = cast<StringAttr>(portNames[idx]).getValue();
+      if (tmpStream.str().drop_front() != portName)
+        printedNamesDontMatch = true;
+      return ssaNames.insert({idx, tmpStream.str().str()}).first->getSecond();
+    }
+
+    auto name = cast<StringAttr>(portNames[idx]).getValue();
+    return ssaNames.insert({idx, name.str()}).first->getSecond();
+  };
+
   // If we are printing the ports as block arguments the op must have a first
   // block.
-  SmallString<32> resultNameStr;
-  DenseMap<unsigned, std::string> domainPortNames;
   p << '(';
   for (unsigned i = 0, e = portTypes.size(); i < e; ++i) {
     if (i > 0)
@@ -1303,23 +1278,9 @@ printModulePorts(OpAsmPrinter &p, Block *block, ArrayRef<bool> portDirections,
     // argument.
     auto portType = cast<TypeAttr>(portTypes[i]).getValue();
     if (block) {
-      // Get the printed format for the argument name.
-      resultNameStr.clear();
-      llvm::raw_svector_ostream tmpStream(resultNameStr);
-      p.printOperand(block->getArgument(i), tmpStream);
-      // If the name wasn't printable in a way that agreed with portName, make
-      // sure to print out an explicit portNames attribute.
-      auto portName = cast<StringAttr>(portNames[i]).getValue();
-      if (tmpStream.str().drop_front() != portName)
-        printedNamesDontMatch = true;
-      p << tmpStream.str();
-      if (isa<DomainType>(portType))
-        domainPortNames[i] = tmpStream.str();
+      p << getSsaName(i);
     } else {
-      auto name = cast<StringAttr>(portNames[i]).getValue();
-      p.printKeywordOrString(name);
-      if (isa<DomainType>(portType))
-        domainPortNames[i] = name.str();
+      p.printKeywordOrString(getSsaName(i));
     }
 
     // Print the port type.
@@ -1337,13 +1298,13 @@ printModulePorts(OpAsmPrinter &p, Block *block, ArrayRef<bool> portDirections,
     // Print domain information.
     if (!domainInfo.empty()) {
       if (auto domainKind = dyn_cast<FlatSymbolRefAttr>(domainInfo[i])) {
-        p << " of " << domainKind;
+        printDomainKind(p, domainKind);
       } else {
         auto domains = cast<ArrayAttr>(domainInfo[i]);
         if (!domains.empty()) {
           p << " domains [";
           llvm::interleaveComma(domains, p, [&](Attribute attr) {
-            p << domainPortNames[cast<IntegerAttr>(attr).getUInt()];
+            p << getSsaName(cast<IntegerAttr>(attr).getUInt());
           });
           p << "]";
         }
@@ -1386,6 +1347,10 @@ static ParseResult parseModulePorts(
   // Mapping of domain name to port index.
   DenseMap<Attribute, size_t> domainIndex;
 
+  // Mapping of port index to domain names and source locators.
+  using DomainAndLoc = std::pair<Attribute, llvm::SMLoc>;
+  DenseMap<size_t, SmallVector<DomainAndLoc>> domainStrings;
+
   auto parseArgument = [&]() -> ParseResult {
     // Parse port direction.
     if (succeeded(parser.parseOptionalKeyword("out")))
@@ -1398,6 +1363,7 @@ static ParseResult parseModulePorts(
     // This is the location or the port declaration in the IR.  If there is no
     // other location information, we use this to point to the MLIR.
     llvm::SMLoc irLoc;
+    auto portIdx = portNames.size();
 
     if (hasSSAIdentifiers) {
       OpAsmParser::Argument arg;
@@ -1433,7 +1399,7 @@ static ParseResult parseModulePorts(
       return failure();
     portTypes.push_back(TypeAttr::get(portType));
     if (isa<DomainType>(portType))
-      domainIndex[portNames.back()] = portNames.size() - 1;
+      domainIndex[portNames.back()] = portIdx;
 
     if (hasSSAIdentifiers)
       entryArgs.back().type = portType;
@@ -1452,17 +1418,18 @@ static ParseResult parseModulePorts(
       portSyms.push_back(innerSymAttr);
     }
 
-    // Parse optional port domain information if it exists.
-    Attribute domainsAttr;
-    SmallVector<Attribute> portDomains;
+    // Parse optional port domain information if it exists.  At this point, this
+    // will be something if this is a domain port or null if domain associations
+    // could exist.  We don't know how to resolve the names of the domains at
+    // this point, so this is only building up the information necessary to add
+    // the domain information later.
+    Attribute domainInfo;
     if (supportsDomains) {
       if (isa<DomainType>(portType)) {
-        if (parser.parseKeyword("of"))
+        FlatSymbolRefAttr domainKind;
+        if (parseDomainKind(parser, domainKind))
           return failure();
-        StringAttr domainKind;
-        if (parser.parseSymbolName(domainKind))
-          return failure();
-        domainsAttr = FlatSymbolRefAttr::get(context, domainKind);
+        domainInfo = domainKind;
       } else if (succeeded(parser.parseOptionalKeyword("domains"))) {
         auto result = parser.parseCommaSeparatedList(
             OpAsmParser::Delimiter::Square, [&]() -> ParseResult {
@@ -1479,26 +1446,14 @@ static ParseResult parseModulePorts(
                   return failure();
                 argName = StringAttr::get(context, portName);
               }
-
-              auto index = domainIndex.find(argName);
-              if (index == domainIndex.end()) {
-                parser.emitError(irLoc)
-                    << "domain name '" << argName << "' not found";
-                return failure();
-              }
-              portDomains.push_back(IntegerAttr::get(
-                  IntegerType::get(context, 32, IntegerType::Unsigned),
-                  index->second));
+              domainStrings[portIdx].push_back({argName, irLoc});
               return success();
             });
         if (failed(result))
           return failure();
-        domainsAttr = parser.getBuilder().getArrayAttr(portDomains);
       }
     }
-    if (!domainsAttr)
-      domainsAttr = parser.getBuilder().getArrayAttr({});
-    domains.push_back(domainsAttr);
+    domains.push_back(domainInfo);
 
     // Parse the port annotations.
     ArrayAttr annos;
@@ -1521,9 +1476,35 @@ static ParseResult parseModulePorts(
     return success();
   };
 
-  // Parse all ports.
-  return parser.parseCommaSeparatedList(OpAsmParser::Delimiter::Paren,
-                                        parseArgument);
+  // Parse all ports, in two phases.  First, parse all the ports and build up
+  // the information about what domains exist and the _names_ of domains
+  // associated with ports.  After this, the domain information is only
+  // populated for domain ports.  All associations are null.
+  if (failed(parser.parseCommaSeparatedList(OpAsmParser::Delimiter::Paren,
+                                            parseArgument)))
+    return failure();
+
+  // Second, for non-domain ports, convert the domain names to domain indices
+  // and update the domain information.
+  for (auto [portIdx, domainInfo] : llvm::enumerate(domains)) {
+    // Domain ports _already_ have domain info.  Skip them.
+    if (domainInfo)
+      continue;
+    // Convert domain names to domain indices for non-domain ports.
+    SmallVector<Attribute> portDomains;
+    for (auto [domainName, loc] : domainStrings[portIdx]) {
+      auto index = domainIndex.find(domainName);
+      if (index == domainIndex.end()) {
+        parser.emitError(loc) << "domain name '" << domainName << "' not found";
+        return failure();
+      }
+      portDomains.push_back(IntegerAttr::get(
+          IntegerType::get(context, 32, IntegerType::Unsigned), index->second));
+    }
+    domains[portIdx] = parser.getBuilder().getArrayAttr(portDomains);
+  }
+
+  return success();
 }
 
 /// Print a paramter list for a module or instance.
@@ -1750,8 +1731,14 @@ static ParseResult parseFModuleLikeOp(OpAsmParser &parser,
   // The annotations attribute is always present, but not printed when empty.
   properties.setAnnotations(builder.getArrayAttr({}));
 
-  // Add domains.
-  properties.setDomainInfo(ArrayAttr::get(context, domains));
+  // Add domains.  Use an empty array if none are set.
+  if (llvm::all_of(domains, [&](Attribute attr) {
+        auto arrayAttr = dyn_cast<ArrayAttr>(attr);
+        return arrayAttr && arrayAttr.empty();
+      }))
+    properties.setDomainInfo(ArrayAttr::get(context, {}));
+  else
+    properties.setDomainInfo(ArrayAttr::get(context, domains));
 
   // Parse the optional function body.
   auto *body = result.addRegion();
@@ -1821,37 +1808,7 @@ LogicalResult FModuleOp::verify() {
   return success();
 }
 
-static LogicalResult
-verifyInternalPaths(FModuleLike op,
-                    std::optional<::mlir::ArrayAttr> internalPaths) {
-  if (!internalPaths)
-    return success();
-
-  // If internal paths are present, should cover all ports.
-  if (internalPaths->size() != op.getNumPorts())
-    return op.emitError("module has inconsistent internal path array with ")
-           << internalPaths->size() << " entries for " << op.getNumPorts()
-           << " ports";
-
-  // No internal paths for non-ref-type ports.
-  for (auto [idx, path, typeattr] : llvm::enumerate(
-           internalPaths->getAsRange<InternalPathAttr>(), op.getPortTypes())) {
-    if (path.getPath() &&
-        !type_isa<RefType>(cast<TypeAttr>(typeattr).getValue())) {
-      auto diag =
-          op.emitError("module has internal path for non-ref-type port ")
-          << op.getPortNameAttr(idx);
-      return diag.attachNote(op.getPortLocation(idx)) << "this port";
-    }
-  }
-
-  return success();
-}
-
 LogicalResult FExtModuleOp::verify() {
-  if (failed(verifyInternalPaths(*this, getInternalPaths())))
-    return failure();
-
   auto params = getParameters();
 
   auto checkParmValue = [&](Attribute elt) -> bool {
@@ -1885,9 +1842,6 @@ LogicalResult FExtModuleOp::verify() {
 }
 
 LogicalResult FIntModuleOp::verify() {
-  if (failed(verifyInternalPaths(*this, getInternalPaths())))
-    return failure();
-
   auto params = getParameters();
   if (params.empty())
     return success();
@@ -2021,6 +1975,12 @@ void FModuleOp::getAsmBlockArgumentNames(mlir::Region &region,
 void FExtModuleOp::getAsmBlockArgumentNames(
     mlir::Region &region, mlir::OpAsmSetValueNameFn setNameFn) {
   getAsmBlockArgumentNamesImpl(getOperation(), region, setNameFn);
+}
+
+StringRef FExtModuleOp::getExtModuleName() {
+  if (auto defname = getDefname(); defname && !defname->empty())
+    return *defname;
+  return getName();
 }
 
 void FIntModuleOp::getAsmBlockArgumentNames(
@@ -2607,52 +2567,75 @@ LogicalResult InstanceOp::verify() {
   return failure();
 }
 
-/// Builds a new `InstanceOp` with the ports listed in `portIndices` erased, and
-/// updates any users of the remaining ports to point at the new instance.
-InstanceOp InstanceOp::erasePorts(OpBuilder &builder,
-                                  const llvm::BitVector &portIndices) {
-  assert(portIndices.size() >= getNumResults() &&
-         "portIndices is not at least as large as getNumResults()");
+static void replaceUsesRespectingInsertedPorts(
+    Operation *op1, Operation *op2,
+    ArrayRef<std::pair<unsigned, PortInfo>> insertions) {
+  assert(op1 != op2);
+  size_t n = insertions.size();
+  size_t inserted = 0;
+  for (size_t i = 0, e = op1->getNumResults(); i < e; ++i) {
+    while (inserted < n) {
+      auto &[index, portInfo] = insertions[inserted];
+      if (i < index)
+        break;
+      ++inserted;
+    }
+    auto r1 = op1->getResult(i);
+    auto r2 = op2->getResult(i + inserted);
+    r1.replaceAllUsesWith(r2);
+  }
+}
 
-  if (portIndices.none())
-    return *this;
+static void replaceUsesRespectingErasedPorts(Operation *op1, Operation *op2,
+                                             const llvm::BitVector &erasures) {
+  assert(op1 != op2);
+  size_t erased = 0;
+  for (size_t i = 0, e = op1->getNumResults(); i < e; ++i) {
+    auto r1 = op1->getResult(i);
+    if (erasures[i]) {
+      assert(r1.use_empty() && "removed instance port has uses");
+      ++erased;
+      continue;
+    }
+    auto r2 = op2->getResult(i - erased);
+    r1.replaceAllUsesWith(r2);
+  }
+}
+
+InstanceOp InstanceOp::cloneWithErasedPorts(const llvm::BitVector &erasures) {
+  assert(erasures.size() >= getNumResults() &&
+         "erasures is not at least as large as getNumResults()");
 
   SmallVector<Type> newResultTypes = removeElementsAtIndices<Type>(
-      SmallVector<Type>(result_type_begin(), result_type_end()), portIndices);
+      SmallVector<Type>(result_type_begin(), result_type_end()), erasures);
   SmallVector<Direction> newPortDirections = removeElementsAtIndices<Direction>(
-      direction::unpackAttribute(getPortDirectionsAttr()), portIndices);
+      direction::unpackAttribute(getPortDirectionsAttr()), erasures);
   SmallVector<Attribute> newPortNames =
-      removeElementsAtIndices(getPortNames().getValue(), portIndices);
+      removeElementsAtIndices(getPortNames().getValue(), erasures);
   SmallVector<Attribute> newPortAnnotations =
-      removeElementsAtIndices(getPortAnnotations().getValue(), portIndices);
+      removeElementsAtIndices(getPortAnnotations().getValue(), erasures);
   ArrayAttr newDomainInfo =
-      fixDomainInfoDeletions(getContext(), getDomainInfoAttr(), portIndices,
+      fixDomainInfoDeletions(getContext(), getDomainInfoAttr(), erasures,
                              /*supportsEmptyAttr=*/false);
 
-  auto newOp = InstanceOp::create(
+  OpBuilder builder(*this);
+  auto clone = InstanceOp::create(
       builder, getLoc(), newResultTypes, getModuleName(), getName(),
       getNameKind(), newPortDirections, newPortNames, newDomainInfo.getValue(),
       getAnnotations().getValue(), newPortAnnotations, getLayers(),
       getLowerToBind(), getDoNotPrint(), getInnerSymAttr());
 
-  for (unsigned oldIdx = 0, newIdx = 0, numOldPorts = getNumResults();
-       oldIdx != numOldPorts; ++oldIdx) {
-    if (portIndices.test(oldIdx)) {
-      assert(getResult(oldIdx).use_empty() && "removed instance port has uses");
-      continue;
-    }
-    getResult(oldIdx).replaceAllUsesWith(newOp.getResult(newIdx));
-    ++newIdx;
-  }
-
-  // Compy over "output_file" information so that this is not lost when ports
-  // are erased.
-  //
-  // TODO: Other attributes may need to be copied over.
   if (auto outputFile = (*this)->getAttr("output_file"))
-    newOp->setAttr("output_file", outputFile);
+    clone->setAttr("output_file", outputFile);
 
-  return newOp;
+  return clone;
+}
+
+InstanceOp InstanceOp::cloneWithErasedPortsAndReplaceUses(
+    const llvm::BitVector &erasures) {
+  auto clone = cloneWithErasedPorts(erasures);
+  replaceUsesRespectingErasedPorts(getOperation(), clone, erasures);
+  return clone;
 }
 
 ArrayAttr InstanceOp::getPortAnnotation(unsigned portIdx) {
@@ -2668,68 +2651,90 @@ void InstanceOp::setAllPortAnnotations(ArrayRef<Attribute> annotations) {
                    ArrayAttr::get(getContext(), annotations));
 }
 
-ArrayAttr InstanceOp::getPortDomain(unsigned portIdx) {
+Attribute InstanceOp::getPortDomain(unsigned portIdx) {
   assert(portIdx < getNumResults() &&
          "index should be smaller than result number");
-  return cast<ArrayAttr>(getDomainInfo()[portIdx]);
+  return getDomainInfo()[portIdx];
 }
 
-InstanceOp
-InstanceOp::cloneAndInsertPorts(ArrayRef<std::pair<unsigned, PortInfo>> ports) {
-  auto portSize = ports.size();
-  auto newPortCount = getNumResults() + portSize;
-  SmallVector<Direction> newPortDirections;
-  newPortDirections.reserve(newPortCount);
-  SmallVector<Attribute> newPortNames;
-  newPortNames.reserve(newPortCount);
-  SmallVector<Type> newPortTypes;
-  newPortTypes.reserve(newPortCount);
-  SmallVector<Attribute> newPortAnnos;
-  newPortAnnos.reserve(newPortCount);
-  SmallVector<Attribute> newDomainInfo;
-  newDomainInfo.reserve(newPortCount);
-  SmallVector<unsigned> numInserted;
-  numInserted.resize(getNumResults());
+InstanceOp InstanceOp::cloneWithInsertedPorts(
+    ArrayRef<std::pair<unsigned, PortInfo>> insertions) {
+  auto *context = getContext();
+  auto empty = ArrayAttr::get(context, {});
 
-  unsigned oldIndex = 0;
-  unsigned newIndex = 0;
-  while (oldIndex + newIndex < newPortCount) {
-    // Check if we should insert a port here.
-    if (newIndex < portSize && ports[newIndex].first == oldIndex) {
-      auto &newPort = ports[newIndex].second;
-      newPortDirections.push_back(newPort.direction);
-      newPortNames.push_back(newPort.name);
-      newPortTypes.push_back(newPort.type);
-      newPortAnnos.push_back(newPort.annotations.getArrayAttr());
-      newDomainInfo.push_back(fixDomainInfoInsertions(
-          getContext(),
-          newPort.domains ? newPort.domains : ArrayAttr::get(getContext(), {}),
-          numInserted));
-      if (oldIndex < getNumResults())
-        numInserted[oldIndex] += 1;
-      ++newIndex;
-    } else {
-      // Copy the next old port.
-      newPortDirections.push_back(getPortDirection(oldIndex));
-      newPortNames.push_back(getPortName(oldIndex));
-      newPortTypes.push_back(getType(oldIndex));
-      newPortAnnos.push_back(getPortAnnotation(oldIndex));
-      newDomainInfo.push_back(getDomainInfo()[oldIndex]);
-      if (oldIndex == 0)
-        numInserted[oldIndex] = 0;
-      else
-        numInserted[oldIndex] += numInserted[oldIndex - 1];
-      ++oldIndex;
+  auto oldPortCount = getNumResults();
+  auto numInsertions = insertions.size();
+  auto newPortCount = oldPortCount + numInsertions;
+
+  SmallVector<Direction> newPortDirections;
+  SmallVector<Attribute> newPortNames;
+  SmallVector<Type> newPortTypes;
+  SmallVector<Attribute> newPortAnnos;
+  SmallVector<Attribute> newDomainInfo;
+
+  newPortDirections.reserve(newPortCount);
+  newPortNames.reserve(newPortCount);
+  newPortTypes.reserve(newPortCount);
+  newPortAnnos.reserve(newPortCount);
+  newDomainInfo.reserve(newPortCount);
+
+  SmallVector<unsigned> indexMap(oldPortCount);
+
+  size_t inserted = 0;
+  for (size_t i = 0; i < oldPortCount; ++i) {
+    while (inserted < numInsertions) {
+      auto &[index, info] = insertions[inserted];
+      if (index > i)
+        break;
+
+      auto domains = fixDomainInfoInsertions(
+          context, info.domains ? info.domains : empty, indexMap);
+      newPortDirections.push_back(info.direction);
+      newPortNames.push_back(info.name);
+      newPortTypes.push_back(info.type);
+      newPortAnnos.push_back(info.annotations.getArrayAttr());
+      newDomainInfo.push_back(domains);
+      ++inserted;
     }
+
+    newPortDirections.push_back(getPortDirection(i));
+    newPortNames.push_back(getPortNameAttr(i));
+    newPortTypes.push_back(getType(i));
+    newPortAnnos.push_back(getPortAnnotation(i));
+    newDomainInfo.push_back(getDomainInfo()[i]);
+    indexMap[i] = i + inserted;
   }
 
-  // Create a new instance op with the reset inserted.
+  while (inserted < numInsertions) {
+    auto &[index, info] = insertions[inserted];
+    auto domains = fixDomainInfoInsertions(
+        context, info.domains ? info.domains : empty, indexMap);
+    newPortDirections.push_back(info.direction);
+    newPortNames.push_back(info.name);
+    newPortTypes.push_back(info.type);
+    newPortAnnos.push_back(info.annotations.getArrayAttr());
+    newDomainInfo.push_back(domains);
+    ++inserted;
+  }
+
   OpBuilder builder(*this);
-  return InstanceOp::create(
+  auto clone = InstanceOp::create(
       builder, getLoc(), newPortTypes, getModuleName(), getName(),
       getNameKind(), newPortDirections, newPortNames, newDomainInfo,
       getAnnotations().getValue(), newPortAnnos, getLayers(), getLowerToBind(),
       getDoNotPrint(), getInnerSymAttr());
+
+  if (auto outputFile = (*this)->getAttr("output_file"))
+    clone->setAttr("output_file", outputFile);
+
+  return clone;
+}
+
+InstanceOp InstanceOp::cloneWithInsertedPortsAndReplaceUses(
+    ArrayRef<std::pair<unsigned, PortInfo>> insertions) {
+  auto clone = cloneWithInsertedPorts(insertions);
+  replaceUsesRespectingInsertedPorts(getOperation(), clone, insertions);
+  return clone;
 }
 
 LogicalResult InstanceOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
@@ -2849,7 +2854,7 @@ void InstanceOp::getAsmResultNames(OpAsmSetValueNameFn setNameFn) {
     base = "inst";
 
   for (size_t i = 0, e = (*this)->getNumResults(); i != e; ++i) {
-    setNameFn(getResult(i), (base + "_" + getPortNameStr(i)).str());
+    setNameFn(getResult(i), (base + "_" + getPortName(i)).str());
   }
 }
 
@@ -2881,6 +2886,13 @@ void InstanceChoiceOp::build(
     portAnnotationsAttr = builder.getArrayAttr(portAnnotations);
   }
 
+  // Create the domain info attribute.
+  ArrayAttr domainInfoAttr = defaultModule.getDomainInfoAttr();
+  if (domainInfoAttr.empty()) {
+    domainInfoAttr = builder.getArrayAttr(SmallVector<Attribute, 16>(
+        resultTypes.size(), builder.getArrayAttr({})));
+  }
+
   // Gather the module & case names.
   SmallVector<Attribute> moduleNames, caseNames;
   moduleNames.push_back(SymbolRefAttr::get(defaultModule.getModuleNameAttr()));
@@ -2891,14 +2903,14 @@ void InstanceChoiceOp::build(
     moduleNames.push_back(SymbolRefAttr::get(caseModule.getModuleNameAttr()));
   }
 
-  return build(
-      builder, result, resultTypes, builder.getArrayAttr(moduleNames),
-      builder.getArrayAttr(caseNames), builder.getStringAttr(name),
-      NameKindEnumAttr::get(builder.getContext(), nameKind),
-      defaultModule.getPortDirectionsAttr(), defaultModule.getPortNamesAttr(),
-      defaultModule.getDomainInfoAttr(), builder.getArrayAttr(annotations),
-      portAnnotationsAttr, defaultModule.getLayersAttr(),
-      innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr());
+  return build(builder, result, resultTypes, builder.getArrayAttr(moduleNames),
+               builder.getArrayAttr(caseNames), builder.getStringAttr(name),
+               NameKindEnumAttr::get(builder.getContext(), nameKind),
+               defaultModule.getPortDirectionsAttr(),
+               defaultModule.getPortNamesAttr(), domainInfoAttr,
+               builder.getArrayAttr(annotations), portAnnotationsAttr,
+               defaultModule.getLayersAttr(),
+               innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr());
 }
 
 std::optional<size_t> InstanceChoiceOp::getTargetResultIndex() {
@@ -3024,7 +3036,7 @@ ParseResult InstanceChoiceOp::parse(OpAsmParser &parser,
   }
 
   if (parseModulePorts(parser, /*hasSSAIdentifiers=*/false,
-                       /*supportsSymbols=*/false, /*supportsDomains=*/false,
+                       /*supportsSymbols=*/false, /*supportsDomains=*/true,
                        entryArgs, portDirections, portNames, portTypes,
                        portAnnotations, portSyms, portLocs, domains))
     return failure();
@@ -3140,54 +3152,125 @@ InstanceChoiceOp::getTargetChoices() {
   return choices;
 }
 
-InstanceChoiceOp
-InstanceChoiceOp::erasePorts(OpBuilder &builder,
-                             const llvm::BitVector &portIndices) {
-  assert(portIndices.size() >= getNumResults() &&
-         "portIndices is not at least as large as getNumResults()");
+InstanceChoiceOp InstanceChoiceOp::cloneWithInsertedPorts(
+    ArrayRef<std::pair<unsigned, PortInfo>> insertions) {
+  auto *context = getContext();
+  auto empty = ArrayAttr::get(context, {});
 
-  if (portIndices.none())
-    return *this;
+  auto oldPortCount = getNumResults();
+  auto numInsertions = insertions.size();
+  auto newPortCount = oldPortCount + numInsertions;
+
+  SmallVector<Direction> newPortDirections;
+  SmallVector<Attribute> newPortNames;
+  SmallVector<Type> newPortTypes;
+  SmallVector<Attribute> newPortAnnos;
+  SmallVector<Attribute> newDomainInfo;
+
+  newPortDirections.reserve(newPortCount);
+  newPortNames.reserve(newPortCount);
+  newPortTypes.reserve(newPortCount);
+  newPortAnnos.reserve(newPortCount);
+  newDomainInfo.reserve(newPortCount);
+
+  SmallVector<unsigned> indexMap(oldPortCount);
+
+  size_t inserted = 0;
+  for (size_t i = 0; i < oldPortCount; ++i) {
+    while (inserted < numInsertions) {
+      auto &[index, info] = insertions[inserted];
+      if (i < index)
+        break;
+
+      auto domains = fixDomainInfoInsertions(
+          context, info.domains ? info.domains : empty, indexMap);
+      newPortDirections.push_back(info.direction);
+      newPortNames.push_back(info.name);
+      newPortTypes.push_back(info.type);
+      newPortAnnos.push_back(info.annotations.getArrayAttr());
+      newDomainInfo.push_back(domains);
+      ++inserted;
+    }
+
+    newPortDirections.push_back(getPortDirection(i));
+    newPortNames.push_back(getPortNameAttr(i));
+    newPortTypes.push_back(getType(i));
+    newPortAnnos.push_back(getPortAnnotations()[i]);
+    newDomainInfo.push_back(getDomainInfo()[i]);
+    indexMap[i] = i + inserted;
+  }
+
+  while (inserted < numInsertions) {
+    auto &[index, info] = insertions[inserted];
+    auto domains = fixDomainInfoInsertions(
+        context, info.domains ? info.domains : empty, indexMap);
+    newPortDirections.push_back(info.direction);
+    newPortNames.push_back(info.name);
+    newPortTypes.push_back(info.type);
+    newPortAnnos.push_back(info.annotations.getArrayAttr());
+    newDomainInfo.push_back(domains);
+    ++inserted;
+  }
+
+  OpBuilder builder(*this);
+  auto clone = InstanceChoiceOp::create(
+      builder, getLoc(), newPortTypes, getModuleNames(), getCaseNames(),
+      getName(), getNameKind(),
+      direction::packAttribute(context, newPortDirections),
+      ArrayAttr::get(context, newPortNames),
+      ArrayAttr::get(context, newDomainInfo), getAnnotationsAttr(),
+      ArrayAttr::get(context, newPortAnnos), getLayers(), getInnerSymAttr());
+
+  if (auto outputFile = (*this)->getAttr("output_file"))
+    clone->setAttr("output_file", outputFile);
+
+  return clone;
+}
+
+InstanceChoiceOp InstanceChoiceOp::cloneWithInsertedPortsAndReplaceUses(
+    ArrayRef<std::pair<unsigned, PortInfo>> insertions) {
+  auto clone = cloneWithInsertedPorts(insertions);
+  replaceUsesRespectingInsertedPorts(getOperation(), clone, insertions);
+  return clone;
+}
+
+InstanceChoiceOp
+InstanceChoiceOp::cloneWithErasedPorts(const llvm::BitVector &erasures) {
+  assert(erasures.size() >= getNumResults() &&
+         "erasures is not at least as large as getNumResults()");
 
   SmallVector<Type> newResultTypes = removeElementsAtIndices<Type>(
-      SmallVector<Type>(result_type_begin(), result_type_end()), portIndices);
+      SmallVector<Type>(result_type_begin(), result_type_end()), erasures);
   SmallVector<Direction> newPortDirections = removeElementsAtIndices<Direction>(
-      direction::unpackAttribute(getPortDirectionsAttr()), portIndices);
+      direction::unpackAttribute(getPortDirectionsAttr()), erasures);
   SmallVector<Attribute> newPortNames =
-      removeElementsAtIndices(getPortNames().getValue(), portIndices);
+      removeElementsAtIndices(getPortNames().getValue(), erasures);
   SmallVector<Attribute> newPortAnnotations =
-      removeElementsAtIndices(getPortAnnotations().getValue(), portIndices);
+      removeElementsAtIndices(getPortAnnotations().getValue(), erasures);
   ArrayAttr newPortDomains =
-      fixDomainInfoDeletions(getContext(), getDomainInfoAttr(), portIndices,
+      fixDomainInfoDeletions(getContext(), getDomainInfoAttr(), erasures,
                              /*supportsEmptyAttr=*/false);
 
-  auto newOp = InstanceChoiceOp::create(
+  OpBuilder builder(*this);
+  auto clone = InstanceChoiceOp::create(
       builder, getLoc(), newResultTypes, getModuleNames(), getCaseNames(),
       getName(), getNameKind(),
       direction::packAttribute(getContext(), newPortDirections),
-      ArrayAttr::get(getContext(), newPortNames),
-      ArrayAttr::get(getContext(), newPortDomains), getAnnotationsAttr(),
-      ArrayAttr::get(getContext(), newPortAnnotations), getLayers(),
-      getInnerSymAttr());
+      ArrayAttr::get(getContext(), newPortNames), newPortDomains,
+      getAnnotationsAttr(), ArrayAttr::get(getContext(), newPortAnnotations),
+      getLayers(), getInnerSymAttr());
 
-  for (unsigned oldIdx = 0, newIdx = 0, numOldPorts = getNumResults();
-       oldIdx != numOldPorts; ++oldIdx) {
-    if (portIndices.test(oldIdx)) {
-      assert(getResult(oldIdx).use_empty() && "removed instance port has uses");
-      continue;
-    }
-    getResult(oldIdx).replaceAllUsesWith(newOp.getResult(newIdx));
-    ++newIdx;
-  }
-
-  // Copy over "output_file" information so that this is not lost when ports
-  // are erased.
-  //
-  // TODO: Other attributes may need to be copied over.
   if (auto outputFile = (*this)->getAttr("output_file"))
-    newOp->setAttr("output_file", outputFile);
+    clone->setAttr("output_file", outputFile);
 
-  return newOp;
+  return clone;
+}
+
+InstanceChoiceOp InstanceChoiceOp::cloneWithErasedPortsAndReplaceUses(
+    const llvm::BitVector &erasures) {
+  auto clone = cloneWithErasedPorts(erasures);
+  replaceUsesRespectingErasedPorts(getOperation(), clone, erasures);
+  return clone;
 }
 
 //===----------------------------------------------------------------------===//
@@ -3239,7 +3322,7 @@ LogicalResult MemOp::verify() {
   FIRRTLType oldDataType;
 
   for (size_t i = 0, e = getNumResults(); i != e; ++i) {
-    auto portName = getPortName(i);
+    auto portName = getPortNameAttr(i);
 
     // Get a bundle type representing this port, stripping an outer
     // flip if it exists.  If this is not a bundle<> or
@@ -3349,10 +3432,10 @@ LogicalResult MemOp::verify() {
     // Error if the type of the current port was not the same as the
     // last port, but skip checking the first port.
     if (oldDataType && oldDataType != dataType) {
-      emitOpError() << "port " << getPortName(i)
-                    << " has a different type than port " << getPortName(i - 1)
-                    << " (expected " << oldDataType << ", but got " << dataType
-                    << ")";
+      emitOpError() << "port " << getPortNameAttr(i)
+                    << " has a different type than port "
+                    << getPortNameAttr(i - 1) << " (expected " << oldDataType
+                    << ", but got " << dataType << ")";
       return failure();
     }
 
@@ -3435,7 +3518,7 @@ SmallVector<MemOp::NamedPort> MemOp::getPorts() {
   for (size_t i = 0, e = getNumResults(); i != e; ++i) {
     // Each port is a bundle.
     auto portType = type_cast<FIRRTLType>(getResult(i).getType());
-    result.push_back({getPortName(i), getMemPortKindFromType(portType)});
+    result.push_back({getPortNameAttr(i), getMemPortKindFromType(portType)});
   }
   return result;
 }
@@ -3492,7 +3575,7 @@ FIRRTLBaseType MemOp::getDataType() {
       .getElementType(dataFieldName);
 }
 
-StringAttr MemOp::getPortName(size_t resultNo) {
+StringAttr MemOp::getPortNameAttr(size_t resultNo) {
   return cast<StringAttr>(getPortNames()[resultNo]);
 }
 
@@ -3613,7 +3696,7 @@ void MemOp::getAsmResultNames(OpAsmSetValueNameFn setNameFn) {
     base = "mem";
 
   for (size_t i = 0, e = (*this)->getNumResults(); i != e; ++i) {
-    setNameFn(getResult(i), (base + "_" + getPortNameStr(i)).str());
+    setNameFn(getResult(i), (base + "_" + getPortName(i)).str());
   }
 }
 
@@ -4052,6 +4135,29 @@ static LogicalResult checkConnectConditionality(FConnectLike connect) {
   return success();
 }
 
+/// Returns success if the given connect is the sole driver of its dest operand.
+/// Returns failure if there are other connects driving the dest.
+static LogicalResult checkSingleConnect(FConnectLike connect) {
+  // For now, refs and domains can't be in bundles so this is sufficient. This
+  // is insufficient for properties, and insufficient before
+  // lower-open-aggregates has run. In the future, need to ensure no other
+  // define's to same "fieldSource". (When aggregates can have references, we
+  // can define a reference within, but this must be unique.  Checking this here
+  // may be expensive, consider adding something to FModuleLike's to check it
+  // there instead)
+  auto dest = connect.getDest();
+  for (auto *user : dest.getUsers()) {
+    if (auto c = dyn_cast<FConnectLike>(user);
+        c && c.getDest() == dest && c != connect) {
+      auto diag = connect.emitError("destination cannot be driven by multiple "
+                                    "operations");
+      diag.attachNote(c->getLoc()) << "other driver is here";
+      return failure();
+    }
+  }
+  return success();
+}
+
 LogicalResult ConnectOp::verify() {
   auto dstType = getDest().getType();
   auto srcType = getSrc().getType();
@@ -4113,23 +4219,12 @@ LogicalResult MatchingConnectOp::verify() {
 }
 
 LogicalResult RefDefineOp::verify() {
-  // Check that the flows make sense.
   if (failed(checkConnectFlow(*this)))
     return failure();
 
-  // For now, refs can't be in bundles so this is sufficient.
-  // In the future need to ensure no other define's to same "fieldSource".
-  // (When aggregates can have references, we can define a reference within,
-  // but this must be unique.  Checking this here may be expensive,
-  // consider adding something to FModuleLike's to check it there instead)
-  for (auto *user : getDest().getUsers()) {
-    if (auto conn = dyn_cast<FConnectLike>(user);
-        conn && conn.getDest() == getDest() && conn != *this)
-      return emitError("destination reference cannot be reused by multiple "
-                       "operations, it can only capture a unique dataflow");
-  }
+  if (failed(checkSingleConnect(*this)))
+    return failure();
 
-  // Check "static" source/dest
   if (auto *op = getDest().getDefiningOp()) {
     // TODO: Make ref.sub only source flow?
     if (isa<RefSubOp>(op))
@@ -4153,16 +4248,90 @@ LogicalResult RefDefineOp::verify() {
 }
 
 LogicalResult PropAssignOp::verify() {
-  // Check that the flows make sense.
   if (failed(checkConnectFlow(*this)))
     return failure();
 
-  // Verify that there is a single value driving the destination.
-  for (auto *user : getDest().getUsers()) {
-    if (auto conn = dyn_cast<FConnectLike>(user);
-        conn && conn.getDest() == getDest() && conn != *this)
-      return emitError("destination property cannot be reused by multiple "
-                       "operations, it can only capture a unique dataflow");
+  if (failed(checkSingleConnect(*this)))
+    return failure();
+
+  return success();
+}
+
+template <typename T>
+static FlatSymbolRefAttr getDomainTypeNameOfResult(T op, size_t i) {
+  auto info = op.getDomainInfo();
+  if (info.empty())
+    return {};
+  return dyn_cast<FlatSymbolRefAttr>(info[i]);
+}
+
+static FlatSymbolRefAttr getDomainTypeName(Value value) {
+  if (!isa<DomainType>(value.getType()))
+    return {};
+
+  if (auto arg = dyn_cast<BlockArgument>(value)) {
+    auto *parent = arg.getOwner()->getParentOp();
+    if (auto module = dyn_cast<FModuleLike>(parent)) {
+      auto info = module.getDomainInfo();
+      if (info.empty())
+        return {};
+      auto attr = info[arg.getArgNumber()];
+      return dyn_cast<FlatSymbolRefAttr>(attr);
+    }
+
+    return {};
+  }
+
+  if (auto result = dyn_cast<OpResult>(value)) {
+    auto *op = result.getDefiningOp();
+    if (auto instance = dyn_cast<InstanceOp>(op))
+      return getDomainTypeNameOfResult(instance, result.getResultNumber());
+    if (auto instance = dyn_cast<InstanceChoiceOp>(op))
+      return getDomainTypeNameOfResult(instance, result.getResultNumber());
+    if (auto anonDomain = dyn_cast<DomainCreateAnonOp>(op))
+      return anonDomain.getDomainAttr();
+    return {};
+  }
+
+  return {};
+}
+
+LogicalResult DomainDefineOp::verify() {
+  if (failed(checkConnectFlow(*this)))
+    return failure();
+
+  if (failed(checkSingleConnect(*this)))
+    return failure();
+
+  auto dst = getDest();
+  auto src = getSrc();
+
+  // As wires cannot have domain information, don't do any checking when a wire
+  // is involved.  This weakens the verification.
+  //
+  // TOOD: Remove this by adding Domain Info to wires [1].
+  //
+  // [1] https://github.com/llvm/circt/issues/9398
+  if (auto *srcDefOp = src.getDefiningOp())
+    if (isa<WireOp>(srcDefOp))
+      return success();
+  if (auto *dstDefOp = dst.getDefiningOp())
+    if (isa<WireOp>(dstDefOp))
+      return success();
+
+  auto dstDomain = getDomainTypeName(dst);
+  if (!dstDomain)
+    return emitError("could not determine domain-type of destination");
+
+  auto srcDomain = getDomainTypeName(src);
+  if (!srcDomain)
+    return emitError("could not determine domain-type of source");
+
+  if (dstDomain != srcDomain) {
+    auto diag = emitError()
+                << "source domain type " << srcDomain
+                << " does not match destination domain type " << dstDomain;
+    return diag;
   }
 
   return success();
@@ -6904,6 +7073,20 @@ LogicalResult BindOp::verifyInnerRefs(hw::InnerRefNamespace &ns) {
 
   if (!instance.getDoNotPrint())
     return emitError() << "target " << ref << " is not marked doNotPrint";
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Domain operations
+//===----------------------------------------------------------------------===//
+
+LogicalResult
+DomainCreateAnonOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto circuitOp = getOperation()->getParentOfType<CircuitOp>();
+  auto domain = getDomainAttr();
+  if (!symbolTable.lookupSymbolIn<DomainOp>(circuitOp, domain))
+    return emitOpError() << "references undefined domain '" << domain << "'";
 
   return success();
 }

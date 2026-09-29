@@ -192,11 +192,6 @@ def FExtModuleOp : FIRRTLModuleLike<"extmodule"> {
   let description = [{
     The "firrtl.extmodule" operation represents an external reference to a
     Verilog module, including a given name and a list of ports.
-    LowerAnnotations can add RefType ports to it. Each RefType port
-    must have a corresponding entry in the internalPaths attribute.
-    The internalPaths attribute is used to represent opaque internal paths
-    into the external module, to be used for generating XMRs. Each RefType
-    port must be removed by LowerXMR pass.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, OptionalAttr<StrAttr>:$defname,
       ParamDeclArrayAttr:$parameters, ConventionAttr:$convention,
@@ -206,7 +201,6 @@ def FExtModuleOp : FIRRTLModuleLike<"extmodule"> {
       LayerArrayAttr:$knownLayers,
       DefaultValuedAttr<AnnotationArrayAttr, "{}">:$annotations,
       DefaultValuedAttr<LayerArrayAttr, "{}">:$layers,
-      OptionalAttr<InternalPathArrayAttr>:$internalPaths,
       DefaultValuedAttr<ArrayRefAttr, "{}">:$domainInfo);
   let results = (outs);
   let regions = (region AnyRegion:$body);
@@ -217,12 +211,12 @@ def FExtModuleOp : FIRRTLModuleLike<"extmodule"> {
       "ArrayAttr":$knownLayers, CArg<"StringRef", "StringRef()">:$defnamAttr,
       CArg<"ArrayAttr", "ArrayAttr()">:$annotations,
       CArg<"ArrayAttr", "ArrayAttr()">:$parameters,
-      CArg<"ArrayAttr", "ArrayAttr()">:$internalPaths,
       CArg<"ArrayAttr", "ArrayAttr()">:$layers)>];
 
   let extraModuleClassDeclaration = [{
     void getAsmBlockArgumentNames(mlir::Region &region,
                                   mlir::OpAsmSetValueNameFn setNameFn);
+    StringRef getExtModuleName();
   }];
 
   let hasCustomAssemblyFormat = 1;
@@ -246,7 +240,6 @@ def FIntModuleOp : FIRRTLModuleLike<"intmodule"> {
            ArrayRefAttr:$portTypes,
            DefaultValuedAttr<AnnotationArrayAttr, "ArrayAttr()">:$annotations,
            DefaultValuedAttr<LayerArrayAttr, "{}">:$layers,
-           OptionalAttr<InternalPathArrayAttr>:$internalPaths,
            DefaultValuedAttr<ArrayRefAttr, "{}">:$domainInfo
       );
   let results = (outs);
@@ -259,7 +252,6 @@ def FIntModuleOp : FIRRTLModuleLike<"intmodule"> {
                       "StringRef":$intrinsicNameStr,
                       CArg<"ArrayAttr", "ArrayAttr()">:$annotations,
                       CArg<"ArrayAttr", "ArrayAttr()">:$parameters,
-                      CArg<"ArrayAttr", "ArrayAttr()">:$internalPaths,
                       CArg<"ArrayAttr", "ArrayAttr()">:$layers)>
   ];
 
@@ -604,9 +596,7 @@ def SimulationOp : FIRRTLOp<"simulation", [
 
 def DomainOp : FIRRTLOp<"domain", [
   DeclareOpInterfaceMethods<Symbol>,
-  HasParent<"firrtl::CircuitOp">,
-  NoTerminator,
-  SingleBlock
+  HasParent<"firrtl::CircuitOp">
 ]> {
   let summary = "Define a domain type";
   let description = [{
@@ -614,11 +604,13 @@ def DomainOp : FIRRTLOp<"domain", [
     circuit.  E.g., this can be used to declare a `ClockDomain` type when
     modeling clocks in FIRRTL Dialect.
   }];
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (
+    ins SymbolNameAttr:$sym_name,
+        DefaultValuedAttr<DomainFieldArrayAttr, "{}">:$fields
+  );
   let results = (outs);
-  let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = [{
-    $sym_name attr-dict-with-keyword $body
+    $sym_name ( $fields^ )? attr-dict-with-keyword
   }];
 }
 

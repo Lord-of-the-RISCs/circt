@@ -25,9 +25,9 @@ set(LLVM_OPTIONAL_SOURCES
   Seq.cpp
   SMT.cpp
   SSP.cpp
+  Sim.cpp
   Synth.cpp
   Verif.cpp
-  Sim.cpp
 )
 
 
@@ -223,6 +223,7 @@ add_circt_public_c_api_library(CIRCTCAPIFSM
   CIRCTFSM
   CIRCTFSMTransforms
   CIRCTFSMToSV
+  CIRCTFSMToCore
 )
 
 add_circt_public_c_api_library(CIRCTCAPIHandshake

@@ -14,6 +14,7 @@
 #define CIRCT_DIALECT_FIRRTL_FIRRTLATTRIBUTES_TD
 
 include "FIRRTLDialect.td"
+include "FIRRTLTypes.td"
 include "mlir/IR/BuiltinAttributeInterfaces.td"
 include "circt/Types.td"
 
@@ -181,32 +182,25 @@ def MemoryInitAttr : AttrDef<FIRRTLDialect, "MemoryInit"> {
  let assemblyFormat = "`<` $filename `,` $isBinary `,` $isInline `>`";
 }
 
-/// An attribute holding internal path for ref-type ports.
-def InternalPathAttr : AttrDef<FIRRTLDialect, "InternalPath"> {
-  let summary = "Internal path for ref-type ports";
-  let mnemonic = "internalpath";
-  let parameters = (ins OptionalParameter<"::mlir::StringAttr">:$path);
-  let assemblyFormat = "(`<` $path^ `>`)?";
-  let builders = [
-     AttrBuilderWithInferredContext<(ins "::mlir::StringAttr":$path), [{
-       return $_get(path.getContext(), path);
-     }]>,
-     AttrBuilder<(ins "::llvm::StringRef":$path), [{
-       return $_get($_ctxt, ::mlir::StringAttr::get($_ctxt, path));
-     }]>,
-     AttrBuilder<(ins), [{
-       return $_get($_ctxt, ::mlir::StringAttr());
-     }]>
-  ];
-}
-
-def InternalPathArrayAttr
-  : TypedArrayAttrBase<InternalPathAttr, "InternalPath array attribute">;
-
 //===----------------------------------------------------------------------===//
 // Miscellaneous attributes
 //===----------------------------------------------------------------------===//
 
 def LayerArrayAttr : TypedArrayRefAttrBase<SymbolRefAttr, "an array of layers">;
+
+def DomainFieldAttr : AttrDef<FIRRTLDialect, "DomainField"> {
+  let mnemonic = "domain.field";
+  let summary = "A single field of a domain";
+  let parameters = (
+    ins "::mlir::StringAttr":$name,
+        "::circt::firrtl::PropertyType":$type
+  );
+  let assemblyFormat = [{
+    `<` $name `,` $type `>`
+  }];
+}
+
+def DomainFieldArrayAttr :
+  TypedArrayAttrBase<DomainFieldAttr, "an array of domain fields">;
 
 #endif // CIRCT_DIALECT_FIRRTL_FIRRTLATTRIBUTES_TD

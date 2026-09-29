@@ -51,20 +51,33 @@ DEFINE_C_API_STRUCT(SynthLongestPathCollection, void);
 // Create a LongestPathAnalysis for the given module
 MLIR_CAPI_EXPORTED SynthLongestPathAnalysis synthLongestPathAnalysisCreate(
     MlirOperation module, bool collectDebugInfo, bool keepOnlyMaxDelayPaths,
-    bool lazyComputation);
+    bool lazyComputation, MlirStringRef topModuleName);
 
 // Destroy a LongestPathAnalysis
 MLIR_CAPI_EXPORTED void
 synthLongestPathAnalysisDestroy(SynthLongestPathAnalysis analysis);
 
+// Get paths to a specific value and bit position
 MLIR_CAPI_EXPORTED SynthLongestPathCollection synthLongestPathAnalysisGetPaths(
     SynthLongestPathAnalysis analysis, MlirValue value, int64_t bitPos,
     bool elaboratePaths);
 
+// Get internal paths within the module (register-to-register paths).
+// Internal paths start and end at sequential elements, not ports.
 MLIR_CAPI_EXPORTED SynthLongestPathCollection
-synthLongestPathAnalysisGetAllPaths(SynthLongestPathAnalysis analysis,
-                                    MlirStringRef moduleName,
-                                    bool elaboratePaths);
+synthLongestPathAnalysisGetInternalPaths(SynthLongestPathAnalysis analysis,
+                                         MlirStringRef moduleName,
+                                         bool elaboratePaths);
+
+// Get external paths from module input ports to internal sequential elements.
+MLIR_CAPI_EXPORTED SynthLongestPathCollection
+synthLongestPathAnalysisGetPathsFromInputPortsToInternal(
+    SynthLongestPathAnalysis analysis, MlirStringRef moduleName);
+
+// Get external paths from internal sequential elements to module output ports.
+MLIR_CAPI_EXPORTED SynthLongestPathCollection
+synthLongestPathAnalysisGetPathsFromInternalToOutputPorts(
+    SynthLongestPathAnalysis analysis, MlirStringRef moduleName);
 
 //===----------------------------------------------------------------------===//
 // LongestPathCollection
@@ -91,6 +104,9 @@ MLIR_CAPI_EXPORTED void
 synthLongestPathCollectionMerge(SynthLongestPathCollection dest,
                                 SynthLongestPathCollection src);
 
+MLIR_CAPI_EXPORTED void synthLongestPathCollectionDropNonCriticalPaths(
+    SynthLongestPathCollection collection, bool perEndPoint);
+
 //===----------------------------------------------------------------------===//
 // DataflowPath API
 //===----------------------------------------------------------------------===//
@@ -99,9 +115,11 @@ MLIR_CAPI_EXPORTED int64_t
 synthLongestPathDataflowPathGetDelay(SynthLongestPathDataflowPath dataflowPath);
 
 MLIR_CAPI_EXPORTED SynthLongestPathObject
-synthLongestPathDataflowPathGetFanIn(SynthLongestPathDataflowPath dataflowPath);
+synthLongestPathDataflowPathGetStartPoint(
+    SynthLongestPathDataflowPath dataflowPath);
 
-MLIR_CAPI_EXPORTED SynthLongestPathObject synthLongestPathDataflowPathGetFanOut(
+MLIR_CAPI_EXPORTED SynthLongestPathObject
+synthLongestPathDataflowPathGetEndPoint(
     SynthLongestPathDataflowPath dataflowPath);
 
 MLIR_CAPI_EXPORTED SynthLongestPathHistory
@@ -138,6 +156,9 @@ synthLongestPathObjectName(SynthLongestPathObject object);
 
 MLIR_CAPI_EXPORTED size_t
 synthLongestPathObjectBitPos(SynthLongestPathObject object);
+
+MLIR_CAPI_EXPORTED MlirValue
+synthLongestPathObjectGetValue(SynthLongestPathObject object);
 
 #ifdef __cplusplus
 }

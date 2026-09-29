@@ -10,6 +10,7 @@
 #include "circt/Dialect/HW/HWAttributes.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Support/Naming.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "llvm/ADT/SetVector.h"
@@ -829,17 +830,19 @@ OpFoldResult AndOp::fold(FoldAdaptor adaptor) {
 
   // and(x, 01, 10) -> 00 -- annulment.
   for (auto operand : inputs) {
-    if (!operand)
+    auto attr = dyn_cast_or_null<IntegerAttr>(operand);
+    if (!attr)
       continue;
-    value &= cast<IntegerAttr>(operand).getValue();
+    value &= attr.getValue();
     if (value.isZero())
       return getIntAttr(value, getContext());
   }
 
   // and(x, -1) -> x.
-  if (inputs.size() == 2 && inputs[1] &&
-      cast<IntegerAttr>(inputs[1]).getValue().isAllOnes())
-    return getInputs()[0];
+  if (inputs.size() == 2)
+    if (auto intAttr = dyn_cast_or_null<IntegerAttr>(inputs[1]))
+      if (intAttr.getValue().isAllOnes())
+        return getInputs()[0];
 
   // and(x, x, x) -> x.  This also handles and(x) -> x.
   if (llvm::all_of(getInputs(),
@@ -1114,17 +1117,19 @@ OpFoldResult OrOp::fold(FoldAdaptor adaptor) {
   auto inputs = adaptor.getInputs();
   // or(x, 10, 01) -> 11
   for (auto operand : inputs) {
-    if (!operand)
+    auto attr = dyn_cast_or_null<IntegerAttr>(operand);
+    if (!attr)
       continue;
-    value |= cast<IntegerAttr>(operand).getValue();
+    value |= attr.getValue();
     if (value.isAllOnes())
       return getIntAttr(value, getContext());
   }
 
   // or(x, 0) -> x
-  if (inputs.size() == 2 && inputs[1] &&
-      cast<IntegerAttr>(inputs[1]).getValue().isZero())
-    return getInputs()[0];
+  if (inputs.size() == 2)
+    if (auto intAttr = dyn_cast_or_null<IntegerAttr>(inputs[1]))
+      if (intAttr.getValue().isZero())
+        return getInputs()[0];
 
   // or(x, x, x) -> x.  This also handles or(x) -> x
   if (llvm::all_of(getInputs(),
@@ -1265,9 +1270,10 @@ OpFoldResult XorOp::fold(FoldAdaptor adaptor) {
     return IntegerAttr::get(getType(), 0);
 
   // xor(x, 0) -> x
-  if (inputs.size() == 2 && inputs[1] &&
-      cast<IntegerAttr>(inputs[1]).getValue().isZero())
-    return getInputs()[0];
+  if (inputs.size() == 2)
+    if (auto intAttr = dyn_cast_or_null<IntegerAttr>(inputs[1]))
+      if (intAttr.getValue().isZero())
+        return getInputs()[0];
 
   // xor(xor(x,1),1) -> x
   // but not self loop
@@ -1572,9 +1578,10 @@ OpFoldResult MulOp::fold(FoldAdaptor adaptor) {
 
   // mul(x, 0, 1) -> 0 -- annulment
   for (auto operand : inputs) {
-    if (!operand)
+    auto attr = dyn_cast_or_null<IntegerAttr>(operand);
+    if (!attr)
       continue;
-    value *= cast<IntegerAttr>(operand).getValue();
+    value *= attr.getValue();
     if (value.isZero())
       return getIntAttr(value, getContext());
   }
@@ -1696,6 +1703,20 @@ OpFoldResult ModSOp::fold(FoldAdaptor adaptor) {
     return {};
   return foldMod<ModSOp, /*isSigned=*/true>(*this, adaptor.getOperands());
 }
+
+LogicalResult DivUOp::canonicalize(DivUOp op, PatternRewriter &rewriter) {
+  if (isOpTriviallyRecursive(op) || !op.getTwoState())
+    return failure();
+  return convertDivUByPowerOfTwo(op, rewriter);
+}
+
+LogicalResult ModUOp::canonicalize(ModUOp op, PatternRewriter &rewriter) {
+  if (isOpTriviallyRecursive(op) || !op.getTwoState())
+    return failure();
+
+  return convertModUByPowerOfTwo(op, rewriter);
+}
+
 //===----------------------------------------------------------------------===//
 // ConcatOp
 //===----------------------------------------------------------------------===//
@@ -1915,11 +1936,12 @@ OpFoldResult MuxOp::fold(FoldAdaptor adaptor) {
   }
 
   // mux(cond, 1, 0) -> cond
-  if (auto tv = dyn_cast_or_null<IntegerAttr>(adaptor.getTrueValue()))
-    if (auto fv = dyn_cast_or_null<IntegerAttr>(adaptor.getFalseValue()))
-      if (tv.getValue().isOne() && fv.getValue().isZero() &&
-          hw::getBitWidth(getType()) == 1 && getCond() != getResult())
-        return getCond();
+  if (getCond().getType() == getTrueValue().getType())
+    if (auto tv = dyn_cast_or_null<IntegerAttr>(adaptor.getTrueValue()))
+      if (auto fv = dyn_cast_or_null<IntegerAttr>(adaptor.getFalseValue()))
+        if (tv.getValue().isOne() && fv.getValue().isZero() &&
+            hw::getBitWidth(getType()) == 1 && getCond() != getResult())
+          return getCond();
 
   return {};
 }
@@ -1973,13 +1995,17 @@ getMuxChainCondConstant(Value cond, Value indexValue, bool isInverted,
 /// Given a mux, check to see if the "on true" value (or "on false" value if
 /// isFalseSide=true) is a mux tree with the same condition.  This allows us
 /// to turn things like `mux(VAL == 0, A, (mux (VAL == 1), B, C))` into
-/// `array_get (array_create(A, B, C), VAL)` which is far more compact and
-/// allows synthesis tools to do more interesting optimizations.
+/// `array_get (array_create(A, B, C), VAL)` or a balanced mux tree which is far
+/// more compact and allows synthesis tools to do more interesting
+/// optimizations.
 ///
 /// This returns false if we cannot form the mux tree (or do not want to) and
 /// returns true if the mux was replaced.
-static bool foldMuxChain(MuxOp rootMux, bool isFalseSide,
-                         PatternRewriter &rewriter) {
+bool comb::foldMuxChainWithComparison(
+    PatternRewriter &rewriter, MuxOp rootMux, bool isFalseSide,
+    llvm::function_ref<MuxChainWithComparisonFoldingStyle(size_t indexWidth,
+                                                          size_t numEntries)>
+        styleFn) {
   // Get the index value being compared.  Later we check to see if it is
   // compared to a constant with the right predicate.
   auto rootCmp = rootMux.getCond().getDefiningOp<ICmpOp>();
@@ -2039,24 +2065,16 @@ static bool foldMuxChain(MuxOp rootMux, bool isFalseSide,
     nextTreeValue = getTreeValue(nextMux);
   }
 
-  // We need to have more than three values to create an array.  This is an
-  // arbitrary threshold which is saying that one or two muxes together is ok,
-  // but three should be folded.
-  if (valuesFound.size() < 3)
-    return false;
-
-  // If the array is greater that 9 bits, it will take over 512 elements and
-  // it will be too large for a single expression.
   auto indexWidth = cast<IntegerType>(indexValue.getType()).getWidth();
-  if (indexWidth >= 9)
+
+  if (indexWidth > 20)
+    return false; // Too big to make a table.
+
+  auto foldingStyle = styleFn(indexWidth, valuesFound.size());
+  if (foldingStyle == MuxChainWithComparisonFoldingStyle::None)
     return false;
 
-  // Next we need to see if the values are dense-ish.  We don't want to have
-  // a tremendous number of replicated entries in the array.  Some sparsity is
-  // ok though, so we require the table to be at least 5/8 utilized.
   uint64_t tableSize = 1ULL << indexWidth;
-  if (valuesFound.size() < (tableSize * 5) / 8)
-    return false; // Not dense enough.
 
   // Ok, we're going to do the transformation, start by building the table
   // filled with the "otherwise" value.
@@ -2070,6 +2088,18 @@ static bool foldMuxChain(MuxOp rootMux, bool isFalseSide,
     assert(idx < table.size() && "constant should be same bitwidth as index");
     table[idx] = elt.second;
   }
+
+  if (foldingStyle == MuxChainWithComparisonFoldingStyle::BalancedMuxTree) {
+    SmallVector<Value> bits;
+    comb::extractBits(rewriter, indexValue, bits);
+    auto result = constructMuxTree(rewriter, rootMux->getLoc(), bits, table,
+                                   nextTreeValue);
+    replaceOpAndCopyNamehint(rewriter, rootMux, result);
+    return true;
+  }
+
+  assert(foldingStyle == MuxChainWithComparisonFoldingStyle::ArrayGet &&
+         "unknown folding style");
 
   // The hw.array_create operation has the operand list in unintuitive order
   // with a[0] stored as the last element, not the first.
@@ -2376,17 +2406,37 @@ struct MuxRewriter : public mlir::OpRewritePattern<MuxOp> {
                                 PatternRewriter &rewriter) const override;
 };
 
+MuxChainWithComparisonFoldingStyle
+foldToArrayCreateOnlyWhenDense(size_t indexWidth, size_t numEntries) {
+  // If the array is greater that 9 bits, it will take over 512 elements and
+  // it will be too large for a single expression.
+  if (indexWidth >= 9 || numEntries < 3)
+    return MuxChainWithComparisonFoldingStyle::None;
+
+  // Next we need to see if the values are dense-ish.  We don't want to have
+  // a tremendous number of replicated entries in the array.  Some sparsity is
+  // ok though, so we require the table to be at least 5/8 utilized.
+  uint64_t tableSize = 1ULL << indexWidth;
+  if (numEntries >= tableSize * 5 / 8)
+    return MuxChainWithComparisonFoldingStyle::ArrayGet;
+  return MuxChainWithComparisonFoldingStyle::None;
+}
+
 LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
                                            PatternRewriter &rewriter) const {
   if (isOpTriviallyRecursive(op))
     return failure();
+
+  bool isSignlessInt = false;
+  if (auto intType = dyn_cast<IntegerType>(op.getType()))
+    isSignlessInt = intType.isSignless();
 
   // If the op has a SV attribute, don't optimize it.
   if (hasSVAttributes(op))
     return failure();
   APInt value;
 
-  if (matchPattern(op.getTrueValue(), m_ConstantInt(&value))) {
+  if (matchPattern(op.getTrueValue(), m_ConstantInt(&value)) && isSignlessInt) {
     if (value.getBitWidth() == 1) {
       // mux(a, 0, b) -> and(~a, b) for single-bit values.
       if (value.isZero()) {
@@ -2454,7 +2504,7 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
   }
 
   if (matchPattern(op.getFalseValue(), m_ConstantInt(&value)) &&
-      value.getBitWidth() == 1) {
+      isSignlessInt && value.getBitWidth() == 1) {
     // mux(a, b, 0) -> and(a, b) for single-bit values.
     if (value.isZero()) {
       replaceOpWithNewOpAndCopyNamehint<AndOp>(rewriter, op, op.getCond(),
@@ -2522,7 +2572,8 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
   if (auto falseMux = op.getFalseValue().getDefiningOp<MuxOp>();
       falseMux && falseMux != op) {
     // mux(selector, x, mux(selector, y, z) = mux(selector, x, z)
-    if (op.getCond() == falseMux.getCond()) {
+    if (op.getCond() == falseMux.getCond() &&
+        falseMux.getFalseValue() != falseMux) {
       replaceOpWithNewOpAndCopyNamehint<MuxOp>(
           rewriter, op, op.getCond(), op.getTrueValue(),
           falseMux.getFalseValue(), op.getTwoStateAttr());
@@ -2530,7 +2581,8 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
     }
 
     // Check to see if we can fold a mux tree into an array_create/get pair.
-    if (foldMuxChain(op, /*isFalse*/ true, rewriter))
+    if (foldMuxChainWithComparison(rewriter, op, /*isFalse*/ true,
+                                   foldToArrayCreateOnlyWhenDense))
       return success();
   }
 
@@ -2545,7 +2597,8 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
     }
 
     // Check to see if we can fold a mux tree into an array_create/get pair.
-    if (foldMuxChain(op, /*isFalseSide*/ false, rewriter))
+    if (foldMuxChainWithComparison(rewriter, op, /*isFalseSide*/ false,
+                                   foldToArrayCreateOnlyWhenDense))
       return success();
   }
 
@@ -2619,7 +2672,7 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
   if (foldMuxOfUniformArrays(op, rewriter))
     return success();
 
-  // mux(cond, opA(cond), opB(cond)) -> mux(cond, opA(1), opB(1))
+  // mux(cond, opA(cond), opB(cond)) -> mux(cond, opA(1), opB(0))
   if (op.getTrueValue().getDefiningOp() &&
       op.getTrueValue().getDefiningOp() != op)
     if (assumeMuxCondInOperand(op.getCond(), op.getTrueValue(), true, rewriter))

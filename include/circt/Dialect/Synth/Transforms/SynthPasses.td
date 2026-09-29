@@ -78,12 +78,36 @@ def GenericLutMapper : CutRewriterPassBase<"synth-generic-lut-mapper",
 }
 
 def LowerVariadic : Pass<"synth-lower-variadic", "hw::HWModuleOp"> {
-  let summary = "Lower variadic AndInverter operations to binary AndInverter";
+  let summary = "Lower variadic operations to binary operations";
+  let description = [{
+    This pass lowers variadic operations to binary operations using a
+    delay-aware algorithm. For commutative operations, it builds a balanced
+    tree by combining values with the earliest arrival times first to minimize
+    the critical path.
+  }];
+  let options = [
+    ListOption<"opNames", "op-names", "std::string",
+               "Specify operation names to lower (empty means all)">,
+    Option<"timingAware", "timing-aware", "bool", "true",
+           "Lower operators with timing information">
+  ];
+  let dependentDialects = [
+    "circt::comb::CombDialect", "circt::hw::HWDialect",
+    "circt::synth::SynthDialect"
+  ];
 }
 
 def LowerWordToBits : Pass<"synth-lower-word-to-bits", "hw::HWModuleOp"> {
   let summary = "Lower multi-bit AndInverter to single-bit ones";
   let dependentDialects = ["comb::CombDialect"];
+  let statistics = [
+    Statistic<"numLoweredBits", "num-lowered-bits",
+              "Number of total bits lowered including constant">,
+    Statistic<"numLoweredConstants", "num-lowered-constants",
+              "Number of total constant bits lowered">,
+    Statistic<"numLoweredOps", "num-lowered-ops",
+              "Number of total operations lowered">,
+  ];
 }
 
 def PrintLongestPathAnalysis
@@ -94,7 +118,7 @@ def PrintLongestPathAnalysis
     This pass performs longest path analysis on AIG circuits and outputs detailed
     timing information including:
     - Delay distribution statistics showing timing levels and path counts
-    - Critical path details for the top N fanout points
+    - Critical path details for the top N end points
     - Path history with intermediate debug points for detailed analysis
 
     The analysis considers each AIG and-inverter operation to have unit delay and
@@ -108,7 +132,12 @@ def PrintLongestPathAnalysis
                  Option<"showTopKPercent", "show-top-k-percent", "int", "5",
                         "The size of the longest paths to show.">,
                  Option<"emitJSON", "emit-json", "bool", "false",
-                        "Output analysis results in JSON format">];
+                        "Output analysis results in JSON format">,
+                 Option<"topModuleName", "top-module-name", "std::string", "",
+                        "Name of the top module to analyze (empty for automatic "
+                        "inference from instance graph)">];
+  let dependentDialects = ["circt::comb::CombDialect", "circt::hw::HWDialect",
+                           "circt::synth::SynthDialect"];
 }
 
 class ExternalSolverPass<string name> : Pass<name, "hw::HWModuleOp"> {
@@ -152,6 +181,24 @@ def ABCRunner : ExternalSolverPass<"synth-abc-runner"> {
                           "Path to the ABC executable">,
                    ListOption<"abcCommands", "abc-commands", "std::string", "">,
   ];
+}
+
+def StructuralHash : Pass<"synth-structural-hash", "hw::HWModuleOp"> {
+  let summary = "Structural hashing (CSE) for Synth operations";
+  let description = [{
+    This pass performs aggressive structural hashing-based CSE for Synth dialect
+    operations (AIG/MIG), domain-specific to AIG/MIG operations to enable operand
+    reordering based on structural properties and inversion flag consideration
+    for canonicalization.
+  }];
+}
+
+def MaximumAndCover : Pass<"synth-maximum-and-cover", "hw::HWModuleOp"> {
+  let summary = "Maximum And Cover for And-Inverter";
+  let description = [{
+    This pass performs maximum AND-cover optimization by collapsing single-fanout
+    and-inverter ops into their users
+  }];
 }
 
 #endif // CIRCT_DIALECT_SYNTH_TRANSFORMS_PASSES_TD

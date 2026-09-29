@@ -12,6 +12,7 @@
 
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Support/Naming.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/Matchers.h"
@@ -217,6 +218,88 @@ Value comb::createInject(OpBuilder &builder, Location loc, Value value,
   return builder.createOrFold<comb::ConcatOp>(loc, fragments);
 }
 
+llvm::LogicalResult comb::convertSubToAdd(comb::SubOp subOp,
+                                          mlir::PatternRewriter &rewriter) {
+  auto lhs = subOp.getLhs();
+  auto rhs = subOp.getRhs();
+  // Since `-rhs = ~rhs + 1` holds, rewrite `sub(lhs, rhs)` to:
+  // sub(lhs, rhs) => add(lhs, -rhs) => add(lhs, add(~rhs, 1))
+  // => add(lhs, ~rhs, 1)
+  auto notRhs =
+      comb::createOrFoldNot(subOp.getLoc(), rhs, rewriter, subOp.getTwoState());
+  auto one =
+      hw::ConstantOp::create(rewriter, subOp.getLoc(), subOp.getType(), 1);
+  replaceOpWithNewOpAndCopyNamehint<comb::AddOp>(
+      rewriter, subOp, ValueRange{lhs, notRhs, one}, subOp.getTwoState());
+  return success();
+}
+
+static llvm::LogicalResult convertDivModUByPowerOfTwo(PatternRewriter &rewriter,
+                                                      Operation *op, Value lhs,
+                                                      Value rhs, bool isDiv) {
+  // Check if the divisor is a power of two constant.
+  auto rhsConstantOp = rhs.getDefiningOp<hw::ConstantOp>();
+  if (!rhsConstantOp)
+    return failure();
+
+  APInt rhsValue = rhsConstantOp.getValue();
+  if (!rhsValue.isPowerOf2())
+    return failure();
+
+  Location loc = op->getLoc();
+
+  unsigned width = lhs.getType().getIntOrFloatBitWidth();
+  unsigned bitPosition = rhsValue.ceilLogBase2();
+
+  if (isDiv) {
+    // divu(x, 2^n) -> concat(0...0, extract(x, n, width-n))
+    // This is equivalent to a right shift by n bits.
+
+    // Extract the upper bits (equivalent to right shift).
+    Value upperBits = rewriter.createOrFold<comb::ExtractOp>(
+        loc, lhs, bitPosition, width - bitPosition);
+
+    // Concatenate with zeros on the left.
+    Value zeros =
+        hw::ConstantOp::create(rewriter, loc, APInt::getZero(bitPosition));
+
+    // use replaceOpWithNewOpAndCopyNamehint?
+    replaceOpAndCopyNamehint(
+        rewriter, op,
+        comb::ConcatOp::create(rewriter, loc,
+                               ArrayRef<Value>{zeros, upperBits}));
+    return success();
+  }
+
+  // modu(x, 2^n) -> concat(0...0, extract(x, 0, n))
+  // This extracts the lower n bits (equivalent to bitwise AND with 2^n - 1).
+
+  // Extract the lower bits.
+  Value lowerBits =
+      rewriter.createOrFold<comb::ExtractOp>(loc, lhs, 0, bitPosition);
+
+  // Concatenate with zeros on the left.
+  Value zeros = hw::ConstantOp::create(rewriter, loc,
+                                       APInt::getZero(width - bitPosition));
+
+  replaceOpAndCopyNamehint(
+      rewriter, op,
+      comb::ConcatOp::create(rewriter, loc, ArrayRef<Value>{zeros, lowerBits}));
+  return success();
+}
+
+LogicalResult comb::convertDivUByPowerOfTwo(DivUOp divOp,
+                                            mlir::PatternRewriter &rewriter) {
+  return convertDivModUByPowerOfTwo(rewriter, divOp, divOp.getLhs(),
+                                    divOp.getRhs(), /*isDiv=*/true);
+}
+
+LogicalResult comb::convertModUByPowerOfTwo(ModUOp modOp,
+                                            mlir::PatternRewriter &rewriter) {
+  return convertDivModUByPowerOfTwo(rewriter, modOp, modOp.getLhs(),
+                                    modOp.getRhs(), /*isDiv=*/false);
+}
+
 //===----------------------------------------------------------------------===//
 // ICmpOp
 //===----------------------------------------------------------------------===//
@@ -418,6 +501,56 @@ LogicalResult ConcatOp::inferReturnTypes(
   unsigned resultWidth = getTotalWidth(operands);
   results.push_back(IntegerType::get(context, resultWidth));
   return success();
+}
+
+/// Parse a ConcatOp that can either follow the format:
+/// $inputs attr-dict `:` qualified(type($inputs))
+/// or have no operands, colon and typelist.
+ParseResult ConcatOp::parse(OpAsmParser &parser, OperationState &result) {
+  SmallVector<OpAsmParser::UnresolvedOperand, 4> operands;
+  SmallVector<Type, 4> types;
+
+  llvm::SMLoc allOperandLoc = parser.getCurrentLocation();
+
+  // Parse the operand list, attributes and colon
+  if (parser.parseOperandList(operands) ||
+      parser.parseOptionalAttrDict(result.attributes) || parser.parseColon())
+    return failure();
+
+  // Parse an optional list of types
+  Type parsedType;
+  auto parseResult = parser.parseOptionalType(parsedType);
+  if (parseResult.has_value()) {
+    if (failed(parseResult.value()))
+      return failure();
+    types.push_back(parsedType);
+    while (succeeded(parser.parseOptionalComma())) {
+      if (parser.parseType(parsedType))
+        return failure();
+      types.push_back(parsedType);
+    }
+  }
+
+  if (parser.resolveOperands(operands, types, allOperandLoc, result.operands))
+    return failure();
+
+  SmallVector<Type, 1> inferredTypes;
+  if (failed(ConcatOp::inferReturnTypes(
+          parser.getContext(), result.location, result.operands,
+          result.attributes.getDictionary(parser.getContext()),
+          result.getRawProperties(), {}, inferredTypes)))
+    return failure();
+
+  result.addTypes(inferredTypes);
+  return success();
+}
+
+void ConcatOp::print(OpAsmPrinter &p) {
+  p << " ";
+  p.printOperands(getOperands());
+  p.printOptionalAttrDict((*this)->getAttrs());
+  p << " : ";
+  llvm::interleaveComma(getOperandTypes(), p);
 }
 
 //===----------------------------------------------------------------------===//

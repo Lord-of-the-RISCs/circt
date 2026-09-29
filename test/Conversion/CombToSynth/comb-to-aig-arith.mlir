@@ -25,8 +25,105 @@ hw.module @add(in %lhs: i2, in %rhs: i2, out out: i2) {
   // CHECK-NEXT: %[[sum1:.*]] = comb.xor bin %[[lhs1]], %[[rhs1]], %[[carry0]] : i1
   // CHECK-NEXT: %[[concat:.*]] = comb.concat %[[sum1]], %[[sum0]] : i1, i1
   // CHECK-NEXT: hw.output %[[concat]] : i2
-  %0 = comb.add %lhs, %rhs : i2
+  %0 = comb.add %lhs, %rhs {synth.test.arch = "RIPPLE-CARRY"} : i2
   hw.output %0 : i2
+}
+
+// CHECK-LABEL: @add_sklanskey
+hw.module @add_sklanskey(in %lhs: i3, in %rhs: i3, out out: i3) {
+  // CHECK-NEXT: %[[LHS0:.+]] = comb.extract %lhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS1:.+]] = comb.extract %lhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS2:.+]] = comb.extract %lhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS0:.+]] = comb.extract %rhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS1:.+]] = comb.extract %rhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS2:.+]] = comb.extract %rhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[P0:.+]] = comb.xor %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[G0:.+]] = comb.and %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[P1:.+]] = comb.xor %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[G1:.+]] = comb.and %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[P2:.+]] = comb.xor %[[LHS2]], %[[RHS2]] : i1
+  // CHECK-NEXT: %[[G2:.+]] = comb.and %[[LHS2]], %[[RHS2]] : i1
+  // Reduction Tree
+  // CHECK-NEXT: %[[G10PRE:.+]] = comb.and %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[G10:.+]] = comb.or %[[G1]], %[[G10PRE]] : i1
+  // CHECK-NEXT: comb.and %[[P1]], %[[P0]] : i1
+  // CHECK-NEXT: comb.and %[[P2]], %[[G10]] : i1
+  // Sum Completion
+  // CHECK-NEXT: %[[S1:.+]] = comb.xor %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[S2:.+]] = comb.xor %[[P2]], %[[G10]] : i1
+  // CHECK-NEXT: %[[RES:.+]] = comb.concat %[[S2]], %[[S1]], %[[P0]] : i1, i1, i1
+  // CHECK-NEXT: hw.output %[[RES]] : i3
+  %0 = comb.add %lhs, %rhs {synth.test.arch = "SKLANSKEY"} : i3
+  hw.output %0 : i3
+}
+
+// CHECK-LABEL: @add_kogge_stone
+hw.module @add_kogge_stone(in %lhs: i3, in %rhs: i3, out out: i3) {
+  // CHECK-NEXT: %[[LHS0:.+]] = comb.extract %lhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS1:.+]] = comb.extract %lhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS2:.+]] = comb.extract %lhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS0:.+]] = comb.extract %rhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS1:.+]] = comb.extract %rhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS2:.+]] = comb.extract %rhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[P0:.+]] = comb.xor %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[G0:.+]] = comb.and %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[P1:.+]] = comb.xor %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[G1:.+]] = comb.and %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[P2:.+]] = comb.xor %[[LHS2]], %[[RHS2]] : i1
+  // CHECK-NEXT: %[[G2:.+]] = comb.and %[[LHS2]], %[[RHS2]] : i1
+  // Reduction Tree
+  // CHECK-NEXT: %[[G10PRE:.+]] = comb.and %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[G10:.+]] = comb.or %[[G1]], %[[G10PRE]] : i1
+  // CHECK-NEXT: %[[G21PRE:.+]] = comb.and %[[P2]], %[[G1]] : i1
+  // CHECK-NEXT: comb.or %[[G2]], %[[G21PRE]] : i1
+  // CHECK-NEXT: %[[P21:.+]] = comb.and %[[P2]], %[[P1]] : i1
+  // CHECK-NEXT: comb.and %[[P21]], %[[G0]] : i1
+  // Sum Completion
+  // CHECK-NEXT: %[[S1:.+]] = comb.xor %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[S2:.+]] = comb.xor %[[P2]], %[[G10]] : i1
+  // CHECK-NEXT: %[[RES:.+]] = comb.concat %[[S2]], %[[S1]], %[[P0]] : i1, i1, i1
+  // CHECK-NEXT: hw.output %[[RES]] : i3
+  %0 = comb.add %lhs, %rhs {synth.test.arch = "KOGGE-STONE"} : i3
+  hw.output %0 : i3
+}
+
+// CHECK-LABEL: @add_brent_kung
+hw.module @add_brent_kung(in %lhs: i4, in %rhs: i4, out out: i4) {
+  // CHECK-NEXT: %[[LHS0:.+]] = comb.extract %lhs from 0 : (i4) -> i1
+  // CHECK-NEXT: %[[LHS1:.+]] = comb.extract %lhs from 1 : (i4) -> i1
+  // CHECK-NEXT: %[[LHS2:.+]] = comb.extract %lhs from 2 : (i4) -> i1
+  // CHECK-NEXT: %[[LHS3:.+]] = comb.extract %lhs from 3 : (i4) -> i1
+  // CHECK-NEXT: %[[RHS0:.+]] = comb.extract %rhs from 0 : (i4) -> i1
+  // CHECK-NEXT: %[[RHS1:.+]] = comb.extract %rhs from 1 : (i4) -> i1
+  // CHECK-NEXT: %[[RHS2:.+]] = comb.extract %rhs from 2 : (i4) -> i1
+  // CHECK-NEXT: %[[RHS3:.+]] = comb.extract %rhs from 3 : (i4) -> i1
+  //
+  // CHECK-NEXT: %[[P0:.+]] = comb.xor %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[G0:.+]] = comb.and %[[LHS0]], %[[RHS0]] : i1
+  // CHECK-NEXT: %[[P1:.+]] = comb.xor %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[G1:.+]] = comb.and %[[LHS1]], %[[RHS1]] : i1
+  // CHECK-NEXT: %[[P2:.+]] = comb.xor %[[LHS2]], %[[RHS2]] : i1
+  // CHECK-NEXT: %[[G2:.+]] = comb.and %[[LHS2]], %[[RHS2]] : i1
+  // CHECK-NEXT: %[[P3:.+]] = comb.xor %[[LHS3]], %[[RHS3]] : i1
+  // CHECK-NEXT: %[[G3:.+]] = comb.and %[[LHS3]], %[[RHS3]] : i1
+  // Reduction Tree
+  // CHECK-NEXT: %[[G10PRE:.+]] = comb.and %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[G10:.+]] = comb.or %[[G1]], %[[G10PRE]] : i1
+  // CHECK-NEXT: comb.and %[[P1]], %[[P0]] : i1
+  // CHECK-NEXT: %[[G32PRE:.+]] = comb.and %[[P3]], %[[G2]] : i1
+  // CHECK-NEXT: comb.or %[[G3]], %[[G32PRE]] : i1
+  // CHECK-NEXT: %[[P32:.+]] = comb.and %[[P3]], %[[P2]] : i1
+  // CHECK-NEXT: comb.and %[[P32]], %[[G10]] : i1
+  // CHECK-NEXT: %[[G20PRE:.+]] = comb.and %[[P2]], %[[G10]] : i1
+  // CHECK-NEXT: %[[G20:.+]] = comb.or %[[G2]], %[[G20PRE]] : i1
+  // Sum Completion
+  // CHECK-NEXT: %[[S1:.+]] = comb.xor %[[P1]], %[[G0]] : i1
+  // CHECK-NEXT: %[[S2:.+]] = comb.xor %[[P2]], %[[G10]] : i1
+  // CHECK-NEXT: %[[S3:.+]] = comb.xor %[[P3]], %[[G20]] : i1
+  // CHECK-NEXT: %[[RES:.+]] = comb.concat %[[S3]], %[[S2]], %[[S1]], %[[P0]] : i1, i1, i1, i1
+  // CHECK-NEXT: hw.output %[[RES]] : i4
+  %0 = comb.add %lhs, %rhs {synth.test.arch = "BRENT-KUNG"} : i4
+  hw.output %0 : i4
 }
 
 // CHECK-LABEL: @add_17
@@ -49,9 +146,10 @@ hw.module @add_64(in %lhs: i64, in %rhs: i64, out out: i64) {
 
 // CHECK-LABEL: @sub
 // ALLOW_ADD-LABEL: @sub
-// ALLOW_ADD-NEXT: %[[NOT_RHS:.+]] = synth.aig.and_inv not %rhs
+// ALLOW_ADD-NEXT: %[[C_NEG1:.+]] = hw.constant -1 : i4
+// ALLOW_ADD-NEXT: %[[NOT_RHS:.+]] = comb.xor %rhs, %[[C_NEG1]] : i4
 // ALLOW_ADD-NEXT: %[[CONST:.+]] = hw.constant 1 : i4
-// ALLOW_ADD-NEXT: %[[ADD:.+]] = comb.add bin %lhs, %[[NOT_RHS]], %[[CONST]] {sv.namehint = "sub"}
+// ALLOW_ADD-NEXT: %[[ADD:.+]] = comb.add %lhs, %[[NOT_RHS]], %[[CONST]] {sv.namehint = "sub"}
 // ALLOW_ADD-NEXT: hw.output %[[ADD]]
 hw.module @sub(in %lhs: i4, in %rhs: i4, out out: i4) {
   %0 = comb.sub %lhs, %rhs {sv.namehint = "sub"} : i4
@@ -130,31 +228,61 @@ hw.module @icmp_unsigned_compare(in %lhs: i2, in %rhs: i2, out out_ugt: i1, out 
   %uge = comb.icmp uge %lhs, %rhs : i2
   %ult = comb.icmp ult %lhs, %rhs : i2
   %ule = comb.icmp ule %lhs, %rhs : i2
-  // CHECK-NEXT:   %[[LHS_0:.+]] = comb.extract %lhs from 0 : (i2) -> i1
-  // CHECK-NEXT:   %[[LHS_1:.+]] = comb.extract %lhs from 1 : (i2) -> i1
   // CHECK-NEXT:   %[[RHS_0:.+]] = comb.extract %rhs from 0 : (i2) -> i1
   // CHECK-NEXT:   %[[RHS_1:.+]] = comb.extract %rhs from 1 : (i2) -> i1
-  // CHECK-NEXT:   %[[LSB_NEQ:.+]] = comb.xor bin %[[LHS_0]], %[[RHS_0]]
-  // CHECK-NEXT:   %[[LSB_GT:.+]] = synth.aig.and_inv %[[LHS_0]], not %[[RHS_0]]
-  // CHECK-NEXT:   %[[MSB_NEQ:.+]] = comb.xor bin %[[LHS_1]], %[[RHS_1]]
-  // CHECK-NEXT:   %[[MSB_EQ:.+]] = synth.aig.and_inv not %[[MSB_NEQ]]
-  // CHECK-NEXT:   %[[MSB_GT:.+]] = synth.aig.and_inv %[[LHS_1]], not %[[RHS_1]]
-  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_GT:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_GT]]
-  // CHECK-NEXT:   %[[UGT:.+]] = comb.or bin %[[MSB_GT]], %[[MSB_EQ_AND_LSB_GT]]
-  // CHECK-NEXT:   %[[LSB_EQ:.+]] = synth.aig.and_inv not %[[LSB_NEQ]]
-  // CHECK-NEXT:   %[[LSB_UGE:.+]] = comb.or bin %[[LSB_GT]], %[[LSB_EQ]]
-  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_UGE:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_UGE]]
-  // CHECK-NEXT:   %[[UGE:.+]] = comb.or bin %[[MSB_GT]], %[[MSB_EQ_AND_LSB_UGE]]
-  // CHECK-NEXT:   %[[LSB_LT:.+]] = synth.aig.and_inv not %[[LHS_0]], %[[RHS_0]]
-  // CHECK-NEXT:   %[[MSB_LT:.+]] = synth.aig.and_inv not %[[LHS_1]], %[[RHS_1]]
-  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_LT:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_LT]]
-  // CHECK-NEXT:   %[[ULT:.+]] = comb.or bin %[[MSB_LT]], %[[MSB_EQ_AND_LSB_LT]]
-  // CHECK-NEXT:   %[[LSB_LE:.+]] = comb.or bin %[[LSB_LT]], %[[LSB_EQ]]
-  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_LE:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_LE]]
-  // CHECK-NEXT:   %[[ULE:.+]] = comb.or bin %[[MSB_LT]], %[[MSB_EQ_AND_LSB_LE]]
-  // CHECK-NEXT:   hw.output %[[UGT]], %[[UGE]], %[[ULT]], %[[ULE]]
+  // CHECK-NEXT:   %[[LHS_0:.+]] = comb.extract %lhs from 0 : (i2) -> i1
+  // CHECK-NEXT:   %[[LHS_1:.+]] = comb.extract %lhs from 1 : (i2) -> i1
+  // CHECK-NEXT:   %[[LSB_NEQ:.+]] = comb.xor bin %[[RHS_0]], %[[LHS_0]] : i1
+  // CHECK-NEXT:   %[[LSB_GT:.+]] = synth.aig.and_inv not %[[RHS_0]], %[[LHS_0]] : i1
+  // CHECK-NEXT:   %[[MSB_NEQ:.+]] = comb.xor bin %[[RHS_1]], %[[LHS_1]] : i1
+  // CHECK-NEXT:   %[[MSB_EQ:.+]] = synth.aig.and_inv not %[[MSB_NEQ]] : i1
+  // CHECK-NEXT:   %[[MSB_GT:.+]] = synth.aig.and_inv not %[[RHS_1]], %[[LHS_1]] : i1
+  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_GT:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_GT]] : i1
+  // CHECK-NEXT:   %[[UGT:.+]] = comb.or bin %[[MSB_GT]], %[[MSB_EQ_AND_LSB_GT]] : i1
+  // CHECK-NEXT:   %[[LSB_EQ:.+]] = synth.aig.and_inv not %[[LSB_NEQ]] : i1
+  // CHECK-NEXT:   %[[LSB_UGE:.+]] = comb.or bin %[[LSB_GT]], %[[LSB_EQ]] : i1
+  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_UGE:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_UGE]] : i1
+  // CHECK-NEXT:   %[[UGE:.+]] = comb.or bin %[[MSB_GT]], %[[MSB_EQ_AND_LSB_UGE]] : i1
+  // CHECK-NEXT:   %[[LSB_LT:.+]] = synth.aig.and_inv not %[[LHS_0]], %[[RHS_0]] : i1
+  // CHECK-NEXT:   %[[MSB_LT:.+]] = synth.aig.and_inv not %[[LHS_1]], %[[RHS_1]] : i1
+  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_LT:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_LT]] : i1
+  // CHECK-NEXT:   %[[ULT:.+]] = comb.or bin %[[MSB_LT]], %[[MSB_EQ_AND_LSB_LT]] : i1
+  // CHECK-NEXT:   %[[LSB_LE:.+]] = comb.or bin %[[LSB_LT]], %[[LSB_EQ]] : i1
+  // CHECK-NEXT:   %[[MSB_EQ_AND_LSB_LE:.+]] = comb.and bin %[[MSB_EQ]], %[[LSB_LE]] : i1
+  // CHECK-NEXT:   %[[ULE:.+]] = comb.or bin %[[MSB_LT]], %[[MSB_EQ_AND_LSB_LE]] : i1
+  // CHECK-NEXT:   hw.output %[[UGT]], %[[UGE]], %[[ULT]], %[[ULE]] : i1, i1, i1, i1
   // CHECK-NEXT: }
   hw.output %ugt, %uge, %ult, %ule : i1, i1, i1, i1
+}
+
+// CHECK-LABEL: @icmp_unsigned_compare_prefix_tree
+hw.module @icmp_unsigned_compare_prefix_tree(in %lhs: i3, in %rhs: i3, out out_ult: i1) {
+  %ult = comb.icmp ult %lhs, %rhs {synth.test.arch = "SKLANSKEY"}: i3
+  // CHECK:      %[[LHS_0:.+]] = comb.extract %lhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS_1:.+]] = comb.extract %lhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[LHS_2:.+]] = comb.extract %lhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS_0:.+]] = comb.extract %rhs from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS_1:.+]] = comb.extract %rhs from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[RHS_2:.+]] = comb.extract %rhs from 2 : (i3) -> i1
+  // CHECK-NEXT: %[[TRUE:.+]] = hw.constant true
+  // CHECK-NEXT: %[[LSB_NEQ:.+]] = comb.xor %[[LHS_0]], %[[RHS_0]] : i1
+  // CHECK-NEXT: %[[LSB_EQ:.+]] = comb.xor %[[LSB_NEQ]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[LHS_0_NOT:.+]] = comb.xor %[[LHS_0]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[LSB_LT:.+]] = comb.and %[[LHS_0_NOT]], %[[RHS_0]] : i1
+  // CHECK-NEXT: %[[BIT1_NEQ:.+]] = comb.xor %[[LHS_1]], %[[RHS_1]] : i1
+  // CHECK-NEXT: %[[BIT1_EQ:.+]] = comb.xor %[[BIT1_NEQ]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[LHS_1_NOT:.+]] = comb.xor %[[LHS_1]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[BIT1_LT:.+]] = comb.and %[[LHS_1_NOT]], %[[RHS_1]] : i1
+  // CHECK-NEXT: %[[MSB_NEQ:.+]] = comb.xor %[[LHS_2]], %[[RHS_2]] : i1
+  // CHECK-NEXT: %[[MSB_EQ:.+]] = comb.xor %[[MSB_NEQ]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[LHS_2_NOT:.+]] = comb.xor %[[LHS_2]], %[[TRUE]] : i1
+  // CHECK-NEXT: %[[MSB_LT:.+]] = comb.and %[[LHS_2_NOT]], %[[RHS_2]] : i1
+  // CHECK-NEXT: %[[BIT1_EQ_AND_LSB_LT:.+]] = comb.and %[[BIT1_EQ]], %[[LSB_LT]] : i1
+  // CHECK-NEXT: %[[BIT10_LT:.+]] = comb.or %[[BIT1_LT]], %[[BIT1_EQ_AND_LSB_LT]] : i1
+  // CHECK:      %[[MSB_EQ_AND_BIT10_LT:.+]] = comb.and %[[MSB_EQ]], %[[BIT10_LT]] : i1
+  // CHECK-NEXT: %[[ULT:.+]] = comb.or %[[MSB_LT]], %[[MSB_EQ_AND_BIT10_LT]] : i1
+  // CHECK-NEXT: hw.output %[[ULT]] : i1
+  hw.output %ult : i1
 }
 
 // CHECK-LABEL: @icmp_signed_compare
@@ -163,12 +291,12 @@ hw.module @icmp_signed_compare(in %lhs: i2, in %rhs: i2, out out_sgt: i1, out ou
   %sge = comb.icmp sge %lhs, %rhs : i2
   %slt = comb.icmp slt %lhs, %rhs : i2
   %sle = comb.icmp sle %lhs, %rhs : i2
-  // CHECK-NEXT:   %[[LHS_0:.+]] = comb.extract %lhs from 0 : (i2) -> i1
   // CHECK-NEXT:   %[[LHS_1:.+]] = comb.extract %lhs from 1 : (i2) -> i1
-  // CHECK-NEXT:   %[[RHS_0:.+]] = comb.extract %rhs from 0 : (i2) -> i1
   // CHECK-NEXT:   %[[RHS_1:.+]] = comb.extract %rhs from 1 : (i2) -> i1
-  // CHECK-NEXT:   %[[LSB_NEQ:.+]] = comb.xor bin %[[LHS_0]], %[[RHS_0]]
-  // CHECK-NEXT:   %[[LSB_GT:.+]] = synth.aig.and_inv %[[LHS_0]], not %[[RHS_0]]
+  // CHECK-NEXT:   %[[LHS_0:.+]] = comb.extract %lhs from 0 : (i2) -> i1
+  // CHECK-NEXT:   %[[RHS_0:.+]] = comb.extract %rhs from 0 : (i2) -> i1
+  // CHECK-NEXT:   %[[LSB_NEQ:.+]] = comb.xor bin %[[RHS_0]], %[[LHS_0]]
+  // CHECK-NEXT:   %[[LSB_GT:.+]] = synth.aig.and_inv not %[[RHS_0]], %[[LHS_0]]
   // CHECK-NEXT:   %[[SIGN_NEQ:.+]] = comb.xor %[[LHS_1]], %[[RHS_1]]
   // CHECK-NEXT:   %[[SGT:.+]] = comb.mux %[[SIGN_NEQ]], %[[RHS_1]], %[[LSB_GT]]
   // CHECK-NEXT:   %[[LSB_EQ:.+]] = synth.aig.and_inv not %[[LSB_NEQ]]
@@ -335,4 +463,3 @@ hw.module @divmodu_power_of_two(in %lhs: i8, out out_divu: i8, out out_modu: i8)
   // ALLOW_ICMP-NEXT: hw.output %[[DIVU]], %[[MODU]] : i8, i8
   hw.output %0, %1 : i8, i8
 }
-

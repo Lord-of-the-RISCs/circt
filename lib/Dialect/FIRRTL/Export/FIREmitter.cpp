@@ -102,6 +102,7 @@ struct Emitter {
   void emitStatement(MemoryPortOp op);
   void emitStatement(MemoryDebugPortOp op);
   void emitStatement(MemoryPortAccessOp op);
+  void emitStatement(DomainDefineOp op);
   void emitStatement(RefDefineOp op);
   void emitStatement(RefForceOp op);
   void emitStatement(RefForceInitialOp op);
@@ -109,6 +110,7 @@ struct Emitter {
   void emitStatement(RefReleaseInitialOp op);
   void emitStatement(LayerBlockOp op);
   void emitStatement(GenericIntrinsicOp op);
+  void emitStatement(DomainCreateAnonOp op);
 
   template <class T>
   void emitVerifStatement(T op, StringRef mnemonic);
@@ -205,8 +207,7 @@ struct Emitter {
   }
 
   // Domains
-  void emitDomains(Attribute domains,
-                   const DenseMap<size_t, StringRef> &domainMap);
+  void emitDomains(Attribute attr, ArrayRef<PortInfo> ports);
 
   // Locations
   void emitLocation(Location loc);
@@ -614,19 +615,17 @@ void Emitter::emitModule(FIntModuleOp op) {
 /// during expression emission.
 void Emitter::emitModulePorts(ArrayRef<PortInfo> ports,
                               Block::BlockArgListType arguments) {
-  DenseMap<size_t, StringRef> domainMap;
+  // Emit the ports.
   for (unsigned i = 0, e = ports.size(); i < e; ++i) {
     startStatement();
     const auto &port = ports[i];
     ps << (port.direction == Direction::In ? "input " : "output ");
     auto legalName = legalize(port.name);
-    if (isa<DomainType>(port.type))
-      domainMap.insert({i, port.name});
     if (!arguments.empty())
       addValueName(arguments[i], legalName);
     ps << PPExtString(legalName) << " : ";
     emitType(port.type);
-    emitDomains(port.domains, domainMap);
+    emitDomains(port.domains, ports);
     emitLocation(ports[i].loc);
     setPendingNewline();
   }
@@ -644,6 +643,13 @@ void Emitter::emitDeclaration(DomainOp op) {
   startStatement();
   ps << "domain " << PPExtString(op.getSymName()) << " :";
   emitLocationAndNewLine(op);
+  ps.scopedBox(PP::bbox2, [&]() {
+    for (auto attr : op.getFields()) {
+      auto fieldAttr = cast<DomainFieldAttr>(attr);
+      ps << PP::newline << PPExtString(fieldAttr.getName()) << " : ";
+      emitType(fieldAttr.getType());
+    }
+  });
 }
 
 /// Emit a layer definition.
@@ -745,8 +751,9 @@ void Emitter::emitStatementsInBlock(Block &block) {
               ConnectOp, MatchingConnectOp, PropAssignOp, InstanceOp,
               InstanceChoiceOp, AttachOp, MemOp, InvalidValueOp, SeqMemOp,
               CombMemOp, MemoryPortOp, MemoryDebugPortOp, MemoryPortAccessOp,
-              RefDefineOp, RefForceOp, RefForceInitialOp, RefReleaseOp,
-              RefReleaseInitialOp, LayerBlockOp, GenericIntrinsicOp>(
+              DomainDefineOp, RefDefineOp, RefForceOp, RefForceInitialOp,
+              RefReleaseOp, RefReleaseInitialOp, LayerBlockOp,
+              GenericIntrinsicOp, DomainCreateAnonOp>(
             [&](auto op) { emitStatement(op); })
         .Default([&](auto op) {
           startStatement();
@@ -1118,7 +1125,7 @@ void Emitter::emitStatement(InstanceOp op) {
   portName.push_back('.');
   unsigned baseLen = portName.size();
   for (unsigned i = 0, e = op.getNumResults(); i < e; ++i) {
-    portName.append(legalize(op.getPortName(i)));
+    portName.append(legalize(op.getPortNameAttr(i)));
     addValueName(op.getResult(i), portName);
     portName.resize(baseLen);
   }
@@ -1145,7 +1152,7 @@ void Emitter::emitStatement(InstanceChoiceOp op) {
   portName.push_back('.');
   unsigned baseLen = portName.size();
   for (unsigned i = 0, e = op.getNumResults(); i < e; ++i) {
-    portName.append(legalize(op.getPortName(i)));
+    portName.append(legalize(op.getPortNameAttr(i)));
     addValueName(op.getResult(i), portName);
     portName.resize(baseLen);
   }
@@ -1276,6 +1283,18 @@ void Emitter::emitStatement(MemoryPortAccessOp op) {
   emitLocationAndNewLine(op);
 }
 
+void Emitter::emitStatement(DomainDefineOp op) {
+  // If the source is an anonymous domain, then we can skip emitting this op.
+  if (isa_and_nonnull<DomainCreateAnonOp>(op.getSrc().getDefiningOp()))
+    return;
+
+  startStatement();
+  emitAssignLike([&]() { emitExpression(op.getDest()); },
+                 [&]() { emitExpression(op.getSrc()); }, PPExtString("="),
+                 PPExtString("domain_define"));
+  emitLocationAndNewLine(op);
+}
+
 void Emitter::emitStatement(RefDefineOp op) {
   startStatement();
   emitAssignLike([&]() { emitExpression(op.getDest()); },
@@ -1374,6 +1393,10 @@ void Emitter::emitStatement(GenericIntrinsicOp op) {
                    [&]() { emitGenericIntrinsic(op); });
   }
   emitLocationAndNewLine(op);
+}
+
+void Emitter::emitStatement(DomainCreateAnonOp op) {
+  // These ops are not emitted.
 }
 
 void Emitter::emitExpression(Value value) {
@@ -1770,8 +1793,7 @@ void Emitter::emitType(Type type, bool includeConst) {
       });
 }
 
-void Emitter::emitDomains(Attribute attr,
-                          const DenseMap<size_t, StringRef> &domainMap) {
+void Emitter::emitDomains(Attribute attr, ArrayRef<PortInfo> ports) {
   if (!attr)
     return;
   if (auto domains = dyn_cast<ArrayAttr>(attr)) {
@@ -1780,9 +1802,8 @@ void Emitter::emitDomains(Attribute attr,
     ps << " domains [";
     ps.scopedBox(PP::ibox0, [&]() {
       interleaveComma(domains, [&](Attribute attr) {
-        auto itr = domainMap.find(cast<IntegerAttr>(attr).getUInt());
-        assert(itr != domainMap.end() && "Unable to find domain");
-        ps.addAsString(itr->second);
+        ps.addAsString(
+            ports[cast<IntegerAttr>(attr).getUInt()].name.getValue());
       });
       ps << "]";
     });

@@ -39,8 +39,6 @@ def LowerFIRRTLAnnotations : Pass<"firrtl-lower-annotations", "firrtl::CircuitOp
       "Ignore unknown annotations.">,
     Option<"noRefTypePorts", "no-ref-type-ports", "bool", "false",
       "Create normal ports, not ref type ports.">,
-    Option<"allowAddingPortsOnPublic", "allow-adding-ports-on-public-modules", "bool", "false",
-      "Allow public modules to gain additional ports as a result of wiring.">,
   ];
   let dependentDialects = ["hw::HWDialect"];
   let statistics = [
@@ -54,8 +52,6 @@ def LowerFIRRTLAnnotations : Pass<"firrtl-lower-annotations", "firrtl::CircuitOp
       "Number of unhandled annotations">,
     Statistic<"numReusedHierPathOps", "num-reused-hierpath",
       "Number of reused HierPathOp's">,
-    Statistic<"numPublicPortsWired", "num-public-ports-wired",
-      "Number of ports on public modules added due to wiring">,
   ];
 }
 
@@ -257,6 +253,10 @@ def Dedup : Pass<"firrtl-dedup", "firrtl::CircuitOp"> {
     Statistic<"erasedModules", "num-erased-modules",
       "Number of modules which were erased by deduplication">
   ];
+  let options = [
+    Option<"dedupClasses", "dedup-classes", "bool", "true",
+      "Deduplicate classes, violating their nominal typing.">
+  ];
 }
 
 def EliminateWires : Pass<"firrtl-eliminate-wires", "firrtl::FModuleOp"> {
@@ -454,7 +454,8 @@ def GrandCentral : Pass<"firrtl-grand-central", "CircuitOp"> {
                 "Instantiate companions in the design"),
               clEnumValN(CompanionMode::Drop, "drop",
                 "Remove companions from the design"))
-           }]>
+           }]>,
+    Option<"noViews", "no-views", "bool", "false", "Delete FIRRTL view intrinsics">,
   ];
   let statistics = [
     Statistic<"numViews", "num-views-created",
@@ -479,7 +480,7 @@ def SFCCompat : Pass<"firrtl-sfc-compat", "firrtl::FModuleOp"> {
   let summary = "Perform SFC Compatibility fixes";
 }
 
-def MergeConnections : Pass<"merge-connections", "firrtl::FModuleOp"> {
+def MergeConnections : Pass<"firrtl-merge-connections", "firrtl::FModuleOp"> {
   let summary = "Merge field-level connections into full bundle connections";
   let options = [
     Option<"enableAggressiveMerging", "aggressive-merging", "bool", "false",
@@ -487,7 +488,7 @@ def MergeConnections : Pass<"merge-connections", "firrtl::FModuleOp"> {
   ];
 }
 
-def Vectorization : Pass<"vectorization", "firrtl::FModuleOp"> {
+def Vectorization : Pass<"firrtl-vectorization", "firrtl::FModuleOp"> {
   let summary = "Transform firrtl primitive operations into vector operations";
 }
 
@@ -904,5 +905,34 @@ def CheckLayers : Pass<"firrtl-check-layers", "firrtl::CircuitOp"> {
     underneath another layer.
   }];
 }
+
+def LowerDomains : Pass<"firrtl-lower-domains", "firrtl::CircuitOp"> {
+  let summary = "lower domain information to properties";
+  let description = [{
+    Lower all domain information into FIRRTL properties.  This has the effect of
+    erasing all domain information.
+  }];
+  let statistics = [
+    Statistic<"numDomains", "num-domains",
+      "Number of domains lowered">
+  ];
+}
+
+def AnnotateInputOnlyModules : Pass<"firrtl-annotate-input-only-modules",
+                                    "firrtl::CircuitOp"> {
+  let summary = "Annotate input-only modules with InlineAnnotation";
+  let description = [{
+    This pass identifies modules that have only input ports (no output or inout
+    ports) and annotates them with `firrtl.passes.InlineAnnotation`. These
+    modules don't produce any hardware outputs.
+
+    Inlining these modules is necessary because some synthesis tools treat
+    modules without outputs as blackboxes, which can cause synthesis errors.
+  }];
+  let statistics = [
+    Statistic<"numAnnotated", "num-annotated", "Number of modules annotated">
+  ];
+}
+
 
 #endif // CIRCT_DIALECT_FIRRTL_PASSES_TD

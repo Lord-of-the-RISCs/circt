@@ -33,14 +33,15 @@ void circt::python::populateDialectSynthSubmodule(nb::module_ &m) {
           "__init__",
           [](SynthLongestPathAnalysis *self, MlirOperation module,
              bool collectDebugInfo, bool keepOnlyMaxDelayPaths,
-             bool lazyComputation) {
+             bool lazyComputation, const std::string &topModuleName) {
             new (self) SynthLongestPathAnalysis(synthLongestPathAnalysisCreate(
                 module, collectDebugInfo, keepOnlyMaxDelayPaths,
-                lazyComputation));
+                lazyComputation,
+                mlirStringRefCreateFromCString(topModuleName.c_str())));
           },
           nb::arg("module"), nb::arg("collect_debug_info") = false,
           nb::arg("keep_only_max_delay_paths") = false,
-          nb::arg("lazy_computation") = false)
+          nb::arg("lazy_computation") = false, nb::arg("top_module_name") = "")
       .def("__del__",
            [](SynthLongestPathAnalysis &self) {
              synthLongestPathAnalysisDestroy(self);
@@ -58,19 +59,57 @@ void circt::python::populateDialectSynthSubmodule(nb::module_ &m) {
 
              return collection;
            })
-      .def("get_all_paths",
+      .def("get_internal_paths",
            [](SynthLongestPathAnalysis *self, const std::string &moduleName,
               bool elaboratePaths) -> SynthLongestPathCollection {
              MlirStringRef moduleNameRef =
                  mlirStringRefCreateFromCString(moduleName.c_str());
 
-             auto collection =
-                 SynthLongestPathCollection(synthLongestPathAnalysisGetAllPaths(
-                     *self, moduleNameRef, elaboratePaths));
+             auto collection = SynthLongestPathCollection(
+                 synthLongestPathAnalysisGetInternalPaths(*self, moduleNameRef,
+                                                          elaboratePaths));
 
              if (synthLongestPathCollectionIsNull(collection))
                throw nb::value_error(
                    "Failed to get all paths, see previous error(s).");
+
+             return collection;
+           })
+      // Get external paths from module input ports to internal sequential
+      // elements.
+      .def("get_paths_from_input_ports_to_internal",
+           [](SynthLongestPathAnalysis *self,
+              const std::string &moduleName) -> SynthLongestPathCollection {
+             MlirStringRef moduleNameRef =
+                 mlirStringRefCreateFromCString(moduleName.c_str());
+
+             auto collection = SynthLongestPathCollection(
+                 synthLongestPathAnalysisGetPathsFromInputPortsToInternal(
+                     *self, moduleNameRef));
+
+             if (synthLongestPathCollectionIsNull(collection))
+               throw nb::value_error(
+                   "Failed to get paths from input ports to internal, see "
+                   "previous error(s).");
+
+             return collection;
+           })
+      // Get external paths from internal sequential elements to module output
+      // ports.
+      .def("get_paths_from_internal_to_output_ports",
+           [](SynthLongestPathAnalysis *self,
+              const std::string &moduleName) -> SynthLongestPathCollection {
+             MlirStringRef moduleNameRef =
+                 mlirStringRefCreateFromCString(moduleName.c_str());
+
+             auto collection = SynthLongestPathCollection(
+                 synthLongestPathAnalysisGetPathsFromInternalToOutputPorts(
+                     *self, moduleNameRef));
+
+             if (synthLongestPathCollectionIsNull(collection))
+               throw nb::value_error(
+                   "Failed to get paths from internal to output ports, see "
+                   "previous error(s).");
 
              return collection;
            });
@@ -89,23 +128,28 @@ void circt::python::populateDialectSynthSubmodule(nb::module_ &m) {
               int pathIndex) -> SynthLongestPathDataflowPath {
              return synthLongestPathCollectionGetDataflowPath(self, pathIndex);
            })
-      .def("merge", [](SynthLongestPathCollection &self,
-                       SynthLongestPathCollection &src) {
-        synthLongestPathCollectionMerge(self, src);
-      });
+      .def("merge",
+           [](SynthLongestPathCollection &self,
+              SynthLongestPathCollection &src) {
+             synthLongestPathCollectionMerge(self, src);
+           })
+      .def("drop_non_critical_paths",
+           [](SynthLongestPathCollection &self, bool perEndPoint) {
+             synthLongestPathCollectionDropNonCriticalPaths(self, perEndPoint);
+           });
 
   nb::class_<SynthLongestPathDataflowPath>(m, "_LongestPathDataflowPath")
       .def_prop_ro("delay",
                    [](SynthLongestPathDataflowPath &self) {
                      return synthLongestPathDataflowPathGetDelay(self);
                    })
-      .def_prop_ro("fan_in",
+      .def_prop_ro("start_point",
                    [](SynthLongestPathDataflowPath &self) {
-                     return synthLongestPathDataflowPathGetFanIn(self);
+                     return synthLongestPathDataflowPathGetStartPoint(self);
                    })
-      .def_prop_ro("fan_out",
+      .def_prop_ro("end_point",
                    [](SynthLongestPathDataflowPath &self) {
-                     return synthLongestPathDataflowPathGetFanOut(self);
+                     return synthLongestPathDataflowPathGetEndPoint(self);
                    })
       .def_prop_ro("history",
                    [](SynthLongestPathDataflowPath &self) {
@@ -149,7 +193,14 @@ void circt::python::populateDialectSynthSubmodule(nb::module_ &m) {
                    [](SynthLongestPathObject &self) {
                      return synthLongestPathObjectName(self);
                    })
-      .def_prop_ro("bit_pos", [](SynthLongestPathObject &self) {
-        return synthLongestPathObjectBitPos(self);
+      .def_prop_ro("bit_pos",
+                   [](SynthLongestPathObject &self) {
+                     return synthLongestPathObjectBitPos(self);
+                   })
+      .def_prop_ro("value", [](SynthLongestPathObject &self) -> nb::object {
+        MlirValue value = synthLongestPathObjectGetValue(self);
+        if (!value.ptr)
+          return nb::none();
+        return nb::cast(value);
       });
 }

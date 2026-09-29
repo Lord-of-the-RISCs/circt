@@ -10,16 +10,19 @@ set(libs
   CIRCTMooreTransforms
   CIRCTSeq
   CIRCTSeqTransforms
+  CIRCTSim
   CIRCTSupport
   CIRCTTransforms
   CIRCTVerif
+  MLIRArithDialect
   MLIRBytecodeReader
   MLIRControlFlowDialect
   MLIRFuncDialect
   MLIRFuncInlinerExtension
   MLIRIR
+  MLIRLLVMDialect
+  MLIRLLVMIRTransforms
   MLIRParser
-  MLIRSCFDialect
   MLIRSCFDialect
   MLIRSupport
 )

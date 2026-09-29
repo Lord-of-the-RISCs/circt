@@ -306,7 +306,7 @@ LogicalResult Visitor::visit(FModuleLike mod) {
           auto orientation =
               (Direction)((unsigned)port.direction ^ field.isFlip);
           PortInfo pi(name, field.type, orientation, /*symName=*/StringAttr{},
-                      port.loc, std::nullopt);
+                      port.loc, std::nullopt, port.domains);
           newPorts.emplace_back(idxOfInsertPoint, pi);
         }
         return success();
@@ -547,7 +547,7 @@ LogicalResult Visitor::visitDecl(InstanceOp op) {
         // If not identity, mark this port for eventual removal.
         portsToErase.set(newIndex);
 
-        auto portName = op.getPortName(index);
+        auto portName = op.getPortNameAttr(index);
         auto portDirection = op.getPortDirection(index);
         auto portDomain = op.getPortDomain(index);
         auto loc = op.getLoc();
@@ -595,10 +595,9 @@ LogicalResult Visitor::visitDecl(InstanceOp op) {
   // Create new instance op with desired ports.
 
   // TODO: add and erase ports without intermediate + various array attributes.
-  auto tempOp = op.cloneAndInsertPorts(newPorts);
+  auto tempOp = op.cloneWithInsertedPorts(newPorts);
   opsToErase.push_back(tempOp);
-  ImplicitLocOpBuilder builder(op.getLoc(), op);
-  auto newInst = tempOp.erasePorts(builder, portsToErase);
+  auto newInst = tempOp.cloneWithErasedPorts(portsToErase);
 
   auto mappingResult = walkMappings(
       portMappings, /*includeErased=*/false,
@@ -835,7 +834,8 @@ struct LowerOpenAggsPass
 
 // This is the main entrypoint for the lowering pass.
 void LowerOpenAggsPass::runOnOperation() {
-  LLVM_DEBUG(debugPassHeader(this) << "\n");
+  CIRCT_DEBUG_SCOPED_PASS_LOGGER(this);
+
   SmallVector<Operation *, 0> ops(getOperation().getOps<FModuleLike>());
 
   LLVM_DEBUG(llvm::dbgs() << "Visiting modules:\n");

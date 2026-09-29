@@ -80,17 +80,19 @@ SynthLongestPathObject wrap(const DataflowPath::OutputPort *object) {
 
 SynthLongestPathAnalysis
 synthLongestPathAnalysisCreate(MlirOperation module, bool collectDebugInfo,
-                               bool keepOnlyMaxDelayPaths,
-                               bool lazyComputation) {
+                               bool keepOnlyMaxDelayPaths, bool lazyComputation,
+                               MlirStringRef topModuleName) {
   auto *op = unwrap(module);
   auto *wrapper = new LongestPathAnalysisWrapper();
   wrapper->analysisManager =
       std::make_unique<mlir::ModuleAnalysisManager>(op, nullptr);
   mlir::AnalysisManager am = *wrapper->analysisManager;
+  auto topModuleNameAttr =
+      StringAttr::get(op->getContext(), unwrap(topModuleName));
   wrapper->analysis = std::make_unique<LongestPathAnalysis>(
       op, am,
       LongestPathAnalysisOptions(collectDebugInfo, lazyComputation,
-                                 keepOnlyMaxDelayPaths));
+                                 keepOnlyMaxDelayPaths, topModuleNameAttr));
   return wrap(wrapper);
 }
 
@@ -114,17 +116,53 @@ synthLongestPathAnalysisGetPaths(SynthLongestPathAnalysis analysis,
 }
 
 SynthLongestPathCollection
-synthLongestPathAnalysisGetAllPaths(SynthLongestPathAnalysis analysis,
-                                    MlirStringRef moduleName,
-                                    bool elaboratePaths) {
+synthLongestPathAnalysisGetInternalPaths(SynthLongestPathAnalysis analysis,
+                                         MlirStringRef moduleName,
+                                         bool elaboratePaths) {
   auto *wrapper = unwrap(analysis);
   auto *lpa = wrapper->analysis.get();
   auto moduleNameAttr = StringAttr::get(lpa->getContext(), unwrap(moduleName));
 
   auto *collection = new LongestPathCollection(lpa->getContext());
   if (!lpa->isAnalysisAvailable(moduleNameAttr) ||
-      failed(
-          lpa->getAllPaths(moduleNameAttr, collection->paths, elaboratePaths)))
+      failed(lpa->getInternalPaths(moduleNameAttr, collection->paths,
+                                   elaboratePaths)))
+    return {nullptr};
+
+  collection->sortInDescendingOrder();
+  return wrap(collection);
+}
+
+// Get external paths from module input ports to internal sequential elements.
+SynthLongestPathCollection
+synthLongestPathAnalysisGetPathsFromInputPortsToInternal(
+    SynthLongestPathAnalysis analysis, MlirStringRef moduleName) {
+  auto *wrapper = unwrap(analysis);
+  auto *lpa = wrapper->analysis.get();
+  auto moduleNameAttr = StringAttr::get(lpa->getContext(), unwrap(moduleName));
+
+  auto *collection = new LongestPathCollection(lpa->getContext());
+  if (!lpa->isAnalysisAvailable(moduleNameAttr) ||
+      failed(lpa->getOpenPathsFromInputPortsToInternal(moduleNameAttr,
+                                                       collection->paths)))
+    return {nullptr};
+
+  collection->sortInDescendingOrder();
+  return wrap(collection);
+}
+
+// Get external paths from internal sequential elements to module output ports.
+SynthLongestPathCollection
+synthLongestPathAnalysisGetPathsFromInternalToOutputPorts(
+    SynthLongestPathAnalysis analysis, MlirStringRef moduleName) {
+  auto *wrapper = unwrap(analysis);
+  auto *lpa = wrapper->analysis.get();
+  auto moduleNameAttr = StringAttr::get(lpa->getContext(), unwrap(moduleName));
+
+  auto *collection = new LongestPathCollection(lpa->getContext());
+  if (!lpa->isAnalysisAvailable(moduleNameAttr) ||
+      failed(lpa->getOpenPathsFromInternalToOutputPorts(moduleNameAttr,
+                                                        collection->paths)))
     return {nullptr};
 
   collection->sortInDescendingOrder();
@@ -165,6 +203,12 @@ void synthLongestPathCollectionMerge(SynthLongestPathCollection dest,
   destWrapper->merge(*srcWrapper);
 }
 
+void synthLongestPathCollectionDropNonCriticalPaths(
+    SynthLongestPathCollection collection, bool perEndPoint) {
+  auto *wrapper = unwrap(collection);
+  wrapper->dropNonCriticalPaths(perEndPoint);
+}
+
 //===----------------------------------------------------------------------===//
 // DataflowPath
 //===----------------------------------------------------------------------===//
@@ -176,19 +220,19 @@ synthLongestPathDataflowPathGetDelay(SynthLongestPathDataflowPath path) {
 }
 
 SynthLongestPathObject
-synthLongestPathDataflowPathGetFanIn(SynthLongestPathDataflowPath path) {
+synthLongestPathDataflowPathGetStartPoint(SynthLongestPathDataflowPath path) {
   auto *wrapper = unwrap(path);
-  auto &fanIn = wrapper->getFanIn();
-  return wrap(const_cast<Object *>(&fanIn));
+  auto &startPoint = wrapper->getStartPoint();
+  return wrap(const_cast<Object *>(&startPoint));
 }
 
 SynthLongestPathObject
-synthLongestPathDataflowPathGetFanOut(SynthLongestPathDataflowPath path) {
+synthLongestPathDataflowPathGetEndPoint(SynthLongestPathDataflowPath path) {
   auto *wrapper = unwrap(path);
-  if (auto *object = std::get_if<Object>(&wrapper->getFanOut())) {
+  if (auto *object = std::get_if<Object>(&wrapper->getEndPoint())) {
     return wrap(object);
   }
-  auto *ptr = std::get_if<DataflowPath::OutputPort>(&wrapper->getFanOut());
+  auto *ptr = std::get_if<DataflowPath::OutputPort>(&wrapper->getEndPoint());
   return wrap(ptr);
 }
 
@@ -269,4 +313,12 @@ size_t synthLongestPathObjectBitPos(SynthLongestPathObject rawObject) {
   if (auto *object = dyn_cast<Object *>(ptr))
     return object->bitPos;
   return std::get<2>(*dyn_cast<DataflowPath::OutputPort *>(ptr));
+}
+
+MlirValue synthLongestPathObjectGetValue(SynthLongestPathObject rawObject) {
+  auto ptr = unwrap(rawObject);
+  if (auto *object = dyn_cast<Object *>(ptr))
+    return wrap(object->value);
+  // Output ports don't have an associated value
+  return {nullptr};
 }

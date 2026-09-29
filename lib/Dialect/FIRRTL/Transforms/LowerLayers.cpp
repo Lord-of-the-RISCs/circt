@@ -257,10 +257,6 @@ class LowerLayersPass
   void preprocessModule(CircuitNamespace &ns, InstanceGraphNode *node,
                         FModuleOp module);
 
-  /// Get the verilog name of an extmodule, which could be recorded in its
-  /// defname property.
-  StringRef getExtModuleName(FExtModuleOp extModule);
-
   /// Record the supposed bindfiles for any known layers of the ext module.
   void preprocessExtModule(CircuitNamespace &ns, InstanceGraphNode *node,
                            FExtModuleOp extModule);
@@ -393,7 +389,7 @@ void LowerLayersPass::lowerInlineLayerBlock(LayerOp layer,
   if (!layerBlock.getBody()->empty()) {
     OpBuilder builder(layerBlock);
     auto macroName = macroNames[layer];
-    auto ifDef = builder.create<sv::IfDefOp>(layerBlock.getLoc(), macroName);
+    auto ifDef = sv::IfDefOp::create(builder, layerBlock.getLoc(), macroName);
     ifDef.getBodyRegion().takeBody(layerBlock.getBodyRegion());
   }
   layerBlock.erase();
@@ -743,6 +739,18 @@ LogicalResult LowerLayersPass::runOnModuleBody(FModuleOp moduleOp,
     if (layerBlockWalkResult.wasInterrupted())
       return WalkResult::interrupt();
 
+    // If the layer block is empty, erase it instead of creating an empty
+    // module.  Note: empty leaf layer blocks will be erased by canonicalizers.
+    // We don't expect to see these here.  However, this handles the case of
+    // empty intermediary layer blocks which are important in the layer block
+    // representation, but can disappear when lowered to modules.
+    if (llvm::all_of(layerBlock.getRegion().getBlocks(),
+                     [](auto &a) { return a.empty(); })) {
+      assert(verbatims.empty());
+      layerBlock.erase();
+      return WalkResult::advance();
+    }
+
     // Create the new module.  This grabs a lock to modify the circuit.
     FModuleOp newModule = buildNewModule(builder, layerBlock);
     SymbolTable::setSymbolVisibility(newModule,
@@ -1004,12 +1012,6 @@ void LowerLayersPass::preprocessModule(CircuitNamespace &ns,
       buildBindFile(ns, node, b, sym, layer);
 }
 
-StringRef LowerLayersPass::getExtModuleName(FExtModuleOp extModule) {
-  if (auto name = extModule.getDefnameAttr())
-    return name.getValue();
-  return extModule.getName();
-}
-
 void LowerLayersPass::preprocessExtModule(CircuitNamespace &ns,
                                           InstanceGraphNode *node,
                                           FExtModuleOp extModule) {
@@ -1022,7 +1024,7 @@ void LowerLayersPass::preprocessExtModule(CircuitNamespace &ns,
   if (known.empty())
     return;
 
-  auto moduleName = getExtModuleName(extModule);
+  auto moduleName = extModule.getExtModuleName();
   auto &files = bindFiles[extModule];
   SmallPtrSet<Operation *, 8> seen;
 
@@ -1062,10 +1064,7 @@ void LowerLayersPass::preprocessModuleLike(CircuitNamespace &ns,
 /// Create the bind file skeleton for each layer, for each module.
 void LowerLayersPass::preprocessModules(CircuitNamespace &ns,
                                         InstanceGraph &ig) {
-  DenseSet<InstanceGraphNode *> visited;
-  for (auto *root : ig)
-    for (auto *node : llvm::post_order_ext(root, visited))
-      preprocessModuleLike(ns, node);
+  ig.walkPostOrder([&](auto &node) { preprocessModuleLike(ns, &node); });
 }
 
 /// Process a circuit to remove all layer blocks in each module and top-level

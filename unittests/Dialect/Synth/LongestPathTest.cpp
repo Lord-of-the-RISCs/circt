@@ -89,7 +89,7 @@ TEST(LongestPathTest, BasicTest) {
                                     LongestPathAnalysisOptions(true, false));
     llvm::SmallVector<DataflowPath> results;
     auto closedPath =
-        longestPath.getClosedPaths(basicModule.getModuleNameAttr(), results);
+        longestPath.getInternalPaths(basicModule.getModuleNameAttr(), results);
 
     ASSERT_TRUE(succeeded(closedPath));
     auto p = cast<seq::FirRegOp>(*basicModule.getBodyBlock()->begin());
@@ -107,10 +107,10 @@ TEST(LongestPathTest, BasicTest) {
 
     EXPECT_EQ(results.size(), 4u);
     for (auto path : results)
-      EXPECT_TRUE(
-          answerSet.erase({path.getFanIn().value, path.getFanIn().bitPos,
-                           path.getFanOutAsObject().value,
-                           path.getFanOutAsObject().bitPos, path.getDelay()}));
+      EXPECT_TRUE(answerSet.erase(
+          {path.getStartPoint().value, path.getStartPoint().bitPos,
+           path.getEndPointAsObject().value, path.getEndPointAsObject().bitPos,
+           path.getDelay()}));
 
     // Check other API.
     EXPECT_EQ(longestPath.getMaxDelay(concat), 3); // max([3, 3, 0, 0]) = 3
@@ -130,7 +130,7 @@ TEST(LongestPathTest, BasicTest) {
 
     LongestPathAnalysis longestPathWithoutDebug(module.get(), am);
     results.clear();
-    EXPECT_TRUE(succeeded(longestPathWithoutDebug.getClosedPaths(
+    EXPECT_TRUE(succeeded(longestPathWithoutDebug.getInternalPaths(
         basicModule.getModuleNameAttr(), results)));
     EXPECT_EQ(results.size(), 4u);
     // No history must be recorded.
@@ -145,10 +145,10 @@ TEST(LongestPathTest, BasicTest) {
                                     LongestPathAnalysisOptions(true, false));
     llvm::SmallVector<DataflowPath> results;
     auto closedPath =
-        longestPath.getClosedPaths(basicModule.getModuleNameAttr(), results);
+        longestPath.getInternalPaths(basicModule.getModuleNameAttr(), results);
 
     ASSERT_TRUE(succeeded(closedPath));
-    // In local analysis, instance results are treated as fanIn.
+    // In local analysis, instance results are treated as start point.
     // There are 6 closed paths:
     // {p[0] -> q[0], p[1] -> q[1], q[0] -> q[0], q[1] -> q[1], inst.r[0] ->
     // q[0], inst.r[1] -> q[1]}
@@ -163,10 +163,10 @@ TEST(LongestPathTest, BasicTest) {
 
     EXPECT_EQ(results.size(), 6u);
     for (auto path : results)
-      EXPECT_TRUE(
-          answerSet.erase({path.getFanIn().value, path.getFanIn().bitPos,
-                           path.getFanOutAsObject().value,
-                           path.getFanOutAsObject().bitPos, path.getDelay()}));
+      EXPECT_TRUE(answerSet.erase(
+          {path.getStartPoint().value, path.getStartPoint().bitPos,
+           path.getEndPointAsObject().value, path.getEndPointAsObject().bitPos,
+           path.getDelay()}));
 
     EXPECT_EQ(longestPath.getMaxDelay(concat), 2); // max([2, 2, 0, 0]) = 3
     EXPECT_EQ(longestPath.getAverageMaxDelay(concat),
@@ -196,9 +196,9 @@ TEST(LongestPathTest, ElaborationTest) {
                                   LongestPathAnalysisOptions(true, false));
   llvm::SmallVector<DataflowPath> elaboratedPaths, unelaboratedPaths;
   auto elaborated =
-      longestPath.getClosedPaths(basicModule.getModuleNameAttr(),
-                                 elaboratedPaths, /*elaboratePaths=*/true);
-  auto unelaborated = longestPath.getClosedPaths(
+      longestPath.getInternalPaths(basicModule.getModuleNameAttr(),
+                                   elaboratedPaths, /*elaboratePaths=*/true);
+  auto unelaborated = longestPath.getInternalPaths(
       basicModule.getModuleNameAttr(), unelaboratedPaths,
       /*elaboratePaths=*/false);
 
@@ -210,20 +210,25 @@ TEST(LongestPathTest, ElaborationTest) {
   EXPECT_TRUE(succeeded(elaborated));
   EXPECT_EQ(elaboratedPaths.size(), 2u);
 
-  EXPECT_EQ(unelaboratedPaths[0].getFanIn().instancePath.size(), 0u);
+  EXPECT_EQ(unelaboratedPaths[0].getStartPoint().instancePath.size(), 0u);
   EXPECT_EQ(unelaboratedPaths[0].getRoot().getModuleName().compare("nest"), 0);
 
   for (auto &path : elaboratedPaths) {
-    EXPECT_EQ(path.getFanIn().instancePath.size(), 1u);
+    EXPECT_EQ(path.getStartPoint().instancePath.size(), 1u);
     EXPECT_EQ(path.getRoot().getModuleName().compare("top"), 0);
     EXPECT_TRUE(
-        path.getFanIn().instancePath.leaf().getInstanceName().starts_with(
+        path.getStartPoint().instancePath.leaf().getInstanceName().starts_with(
             "inst"));
   }
 
-  EXPECT_NE(
-      elaboratedPaths[0].getFanIn().instancePath.leaf().getInstanceNameAttr(),
-      elaboratedPaths[1].getFanIn().instancePath.leaf().getInstanceNameAttr());
+  EXPECT_NE(elaboratedPaths[0]
+                .getStartPoint()
+                .instancePath.leaf()
+                .getInstanceNameAttr(),
+            elaboratedPaths[1]
+                .getStartPoint()
+                .instancePath.leaf()
+                .getInstanceNameAttr());
 }
 
 TEST(LongestPathTest, Incremental) {
@@ -267,6 +272,63 @@ TEST(LongestPathTest, Incremental) {
   ASSERT_EQ(*delayMul, 8);
   // After analysis, mul can no longer be safely mutated
   ASSERT_TRUE(!longestPath.isOperationValidToMutate(mul));
+}
+
+TEST(LongestPathTest, OpenPaths) {
+  MLIRContext context;
+  context.loadDialect<SynthDialect>();
+  context.loadDialect<hw::HWDialect>();
+  context.loadDialect<seq::SeqDialect>();
+  context.loadDialect<comb::CombDialect>();
+
+  // Parse the IR string into a module
+  OwningOpRef<ModuleOp> module = parseSourceString<ModuleOp>(ir, &context);
+  ASSERT_TRUE(module);
+
+  // Find the 'basic' module
+  SymbolTable symbolTable(module.get());
+  auto basicModule = symbolTable.lookup<hw::HWModuleOp>("basic");
+  ASSERT_TRUE(basicModule);
+  ModuleAnalysisManager mam(module.get(), nullptr);
+  AnalysisManager am(mam);
+
+  LongestPathAnalysis longestPath(module.get(), am,
+                                  LongestPathAnalysisOptions(true, false));
+
+  // Test getOpenPathsFromInputPortsToInternal (input-to-register paths)
+  llvm::SmallVector<DataflowPath> inputToInternalPaths;
+  auto inputToInternalResult = longestPath.getOpenPathsFromInputPortsToInternal(
+      basicModule.getModuleNameAttr(), inputToInternalPaths);
+  ASSERT_TRUE(succeeded(inputToInternalResult));
+
+  // There should be paths from input ports (a, b) to registers (p, q)
+  // a[0] -> p[0], a[1] -> p[1], b[0] -> q[0], b[1] -> q[1]
+  EXPECT_GT(inputToInternalPaths.size(), 0u);
+
+  // Verify that these are input-to-register paths
+  for (auto &path : inputToInternalPaths) {
+    // Start point should be an input port (block argument)
+    EXPECT_TRUE(isa<BlockArgument>(path.getStartPoint().value));
+    // End point should be a register (Object, not OutputPort)
+    EXPECT_TRUE(std::holds_alternative<Object>(path.getEndPoint()));
+  }
+
+  // Test getOpenPathsFromInternalToOutputPorts (register-to-output paths)
+  llvm::SmallVector<DataflowPath> internalToOutputPaths;
+  auto internalToOutputResult =
+      longestPath.getOpenPathsFromInternalToOutputPorts(
+          basicModule.getModuleNameAttr(), internalToOutputPaths);
+  ASSERT_TRUE(succeeded(internalToOutputResult));
+
+  // There should be paths from registers to output ports
+  EXPECT_GT(internalToOutputPaths.size(), 0u);
+
+  // Verify that these are register-to-output paths
+  for (auto &path : internalToOutputPaths) {
+    // End point should be an output port
+    EXPECT_TRUE(
+        std::holds_alternative<DataflowPath::OutputPort>(path.getEndPoint()));
+  }
 }
 
 } // namespace

@@ -55,20 +55,20 @@ void testInstancePath(void) {
   // for testing purposes without needing to expose additional InstancePathCache
   // APIs.
 
-  SynthLongestPathAnalysis analysis =
-      synthLongestPathAnalysisCreate(moduleOp, true, false, false);
-
   MlirStringRef moduleName = mlirStringRefCreateFromCString("top");
+  SynthLongestPathAnalysis analysis =
+      synthLongestPathAnalysisCreate(moduleOp, true, false, false, moduleName);
+
   SynthLongestPathCollection collection =
-      synthLongestPathAnalysisGetAllPaths(analysis, moduleName, true);
+      synthLongestPathAnalysisGetInternalPaths(analysis, moduleName, true);
 
   if (synthLongestPathCollectionIsNull(collection) ||
       synthLongestPathCollectionGetSize(collection) < 1)
     return;
 
-  // Get instance path of fanin object.
+  // Get instance path of start point object.
   IgraphInstancePath instancePath = synthLongestPathObjectGetInstancePath(
-      synthLongestPathDataflowPathGetFanIn(
+      synthLongestPathDataflowPathGetStartPoint(
           synthLongestPathCollectionGetDataflowPath(collection, 0)));
 
   if (instancePath.size != 2) {

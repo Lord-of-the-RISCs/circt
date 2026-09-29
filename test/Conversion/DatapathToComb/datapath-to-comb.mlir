@@ -56,6 +56,76 @@ hw.module @partial_product(in %a : i3, in %b : i3, out pp0 : i3, out pp1 : i3, o
   hw.output %0#0, %0#1, %0#2 : i3, i3, i3
 }
 
+// CHECK-LABEL: @partial_product_square
+hw.module @partial_product_square(in %a : i3, out pp0 : i3, out pp1 : i3, out pp2 : i3) {
+  // CHECK-NEXT: %c0_i3 = hw.constant 0 : i3
+  // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
+  // CHECK-NEXT: %false = hw.constant false
+  // CHECK-NEXT: %[[A0:.+]] = comb.extract %a from 0 : (i3) -> i1
+  // CHECK-NEXT: %[[A1:.+]] = comb.extract %a from 1 : (i3) -> i1
+  // CHECK-NEXT: %[[A01:.+]] = comb.and %[[A0]], %[[A1]] : i1
+  // CHECK-NEXT: %[[PP0:.+]] = comb.concat %[[A01]], %false, %[[A0]] : i1, i1, i1
+  // CHECK-NEXT: %[[PP1:.+]] = comb.concat %[[A1]], %c0_i2 : i1, i2
+  // CHECK-NEXT: hw.output %[[PP0]], %[[PP1]], %c0_i3 : i3, i3, i3
+  %0:3 = datapath.partial_product %a, %a : (i3, i3) -> (i3, i3, i3)
+  hw.output %0#0, %0#1, %0#2 : i3, i3, i3
+}
+
+// CHECK-LABEL: @partial_product_zext
+hw.module @partial_product_zext(in %a : i3, in %b : i3, out pp0 : i6, out pp1 : i6, out pp2 : i6) {
+  // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
+  // CHECK-NEXT: %false = hw.constant false
+  // CHECK-NEXT: %c0_i3 = hw.constant 0 : i3
+  // CHECK-NEXT: %[[AEXT:.+]] = comb.concat %c0_i3, %a : i3, i3
+  // CHECK-NEXT: %[[BEXT:.+]] = comb.concat %c0_i3, %b : i3, i3
+  // CHECK-NEXT: %[[B0:.+]] = comb.extract %[[BEXT]] from 0 : (i6) -> i1
+  // CHECK-NEXT: %[[B1:.+]] = comb.extract %[[BEXT]] from 1 : (i6) -> i1
+  // CHECK-NEXT: %[[B2:.+]] = comb.extract %[[BEXT]] from 2 : (i6) -> i1
+  // CHECK-NEXT: %[[A:.+]] = comb.extract %[[AEXT]] from 0 : (i6) -> i3
+  // CHECK-NEXT: %[[B03:.+]] = comb.replicate %[[B0]] : (i1) -> i3
+  // CHECK-NEXT: %[[B0A:.+]] = comb.and %[[B03]], %[[A]] : i3
+  // CHECK-NEXT: %[[PP0:.+]] = comb.concat %c0_i3, %[[B0A]] : i3, i3
+  // CHECK-NEXT: %[[B13:.+]] = comb.replicate %[[B1]] : (i1) -> i3
+  // CHECK-NEXT: %[[B1A:.+]] = comb.and %[[B13]], %[[A]] : i3
+  // CHECK-NEXT: %[[B1A6:.+]] = comb.concat %c0_i3, %[[B1A]] : i3, i3
+  // CHECK-NEXT: %[[PP17:.+]] = comb.concat %[[B1A6]], %false : i6, i1
+  // CHECK-NEXT: %[[PP1:.+]] = comb.extract %[[PP17]] from 0 : (i7) -> i6
+  // CHECK-NEXT: %[[B23:.+]] = comb.replicate %[[B2]] : (i1) -> i3
+  // CHECK-NEXT: %[[B2A:.+]] = comb.and %[[B23]], %[[A]] : i3
+  // CHECK-NEXT: %[[B2A8:.+]] = comb.concat %c0_i3, %[[B2A]] : i3, i3
+  // CHECK-NEXT: %[[PP28:.+]] = comb.concat %[[B2A8]], %c0_i2 : i6, i2
+  // CHECK-NEXT: %[[PP2:.+]] = comb.extract %[[PP28]] from 0 : (i8) -> i6
+  // CHECK-NEXT: hw.output %[[PP0]], %[[PP1]], %[[PP2]] : i6, i6, i6
+  %c0_i3 = hw.constant 0 : i3
+  %0 = comb.concat %c0_i3, %a : i3, i3
+  %1 = comb.concat %c0_i3, %b : i3, i3
+  %2:3 = datapath.partial_product %0, %1 : (i6, i6) -> (i6, i6, i6)
+  hw.output %2#0, %2#1, %2#2 : i6, i6, i6
+}
+
+// CHECK-LABEL: @partial_product_square_zext
+hw.module @partial_product_square_zext(in %a : i3, out pp0 : i6, out pp1 : i6, out pp2 : i6) {
+  // CHECK-NEXT: %c0_i4 = hw.constant 0 : i4
+  // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
+  // CHECK-NEXT: %false = hw.constant false
+  // CHECK-NEXT: %c0_i3 = hw.constant 0 : i3
+  // CHECK-NEXT: %[[AEXT:.+]] = comb.concat %c0_i3, %a : i3, i3
+  // CHECK-NEXT: %[[A0:.+]] = comb.extract %[[AEXT]] from 0 : (i6) -> i1
+  // CHECK-NEXT: %[[A1:.+]] = comb.extract %[[AEXT]] from 1 : (i6) -> i1
+  // CHECK-NEXT: %[[A2:.+]] = comb.extract %[[AEXT]] from 2 : (i6) -> i1
+  // CHECK-NEXT: %[[A01:.+]] = comb.and %[[A0]], %[[A1]] : i1
+  // CHECK-NEXT: %[[A02:.+]] = comb.and %[[A0]], %[[A2]] : i1
+  // CHECK-NEXT: %[[PP0:.+]] = comb.concat %false, %false, %[[A02]], %[[A01]], %false, %[[A0]] : i1, i1, i1, i1, i1, i1
+  // CHECK-NEXT: %[[A12:.+]] = comb.and %[[A1]], %[[A2]] : i1
+  // CHECK-NEXT: %[[PP1:.+]] = comb.concat %false, %[[A12]], %false, %[[A1]], %c0_i2 : i1, i1, i1, i1, i2
+  // CHECK-NEXT: %[[PP2:.+]] = comb.concat %false, %[[A2]], %c0_i4 : i1, i1, i4
+  // CHECK-NEXT: hw.output %[[PP0]], %[[PP1]], %[[PP2]] : i6, i6, i6
+  %c0_i3 = hw.constant 0 : i3
+  %0 = comb.concat %c0_i3, %a : i3, i3
+  %1:3 = datapath.partial_product %0, %0 : (i6, i6) -> (i6, i6, i6)
+  hw.output %1#0, %1#1, %1#2 : i6, i6, i6
+}
+
 // CHECK-LABEL: @partial_product_booth
 // FORCE-BOOTH-LABEL: @partial_product_booth
 // Constants
@@ -156,4 +226,46 @@ hw.module @timing(in %a : i1, in %b : i1, in %c : i1, out carry : i1, out save :
   // TIMING: hw.output [[XOR2]], %a : i1, i1
   %0:2 = datapath.compress %a, %b, %c, %and : i1 [4 -> 2]
   hw.output %0#0, %0#1 : i1, i1
+}
+
+// CHECK-LABEL: @pos_partial_product
+hw.module @pos_partial_product(in %a : i3, in %b : i3, in %c : i3, out pp0 : i3, out pp1 : i3, out pp2 : i3) {
+  // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
+  // CHECK-NEXT: %false = hw.constant false
+  // Apply half-adder
+  // CHECK-NEXT: [[AND:%.+]] = comb.and %a, %b : i3
+  // CHECK-NEXT: [[XOR:%.+]] = comb.xor %a, %b : i3
+  // CHECK-NEXT: [[CARRY_0:%.+]] = comb.extract [[AND]] from 0 : (i3) -> i1
+  // CHECK-NEXT: [[CARRY_1:%.+]] = comb.extract [[AND]] from 1 : (i3) -> i1
+  // CHECK-NEXT: [[CARRY_2:%.+]] = comb.extract [[AND]] from 2 : (i3) -> i1
+  // CHECK-NEXT: [[SAVE_0:%.+]] = comb.extract [[XOR]] from 0 : (i3) -> i1
+  // CHECK-NEXT: [[SAVE_1:%.+]] = comb.extract [[XOR]] from 1 : (i3) -> i1
+  // CHECK-NEXT: [[SAVE_2:%.+]] = comb.extract [[XOR]] from 2 : (i3) -> i1
+  // CHECK-NEXT: [[TWOCEXT:%.+]] = comb.concat %c, %false : i3, i1
+  // CHECK-NEXT: [[TWOC:%.+]] = comb.extract [[TWOCEXT]] from 0 : (i4) -> i3
+  // pp-row 0
+  // CHECK-NEXT: [[SEL_SAVE_0:%.+]] = comb.replicate [[SAVE_0]] : (i1) -> i3
+  // CHECK-NEXT: [[SEL_CARRY_0:%.+]] = comb.replicate [[CARRY_0]] : (i1) -> i3
+  // CHECK-NEXT: [[AND12:%.+]] = comb.and [[SEL_SAVE_0]], %c : i3
+  // CHECK-NEXT: [[AND13:%.+]] = comb.and [[SEL_CARRY_0]], [[TWOC]] : i3
+  // CHECK-NEXT: [[PP0:%.+]] = comb.or [[AND12]], [[AND13]] : i3
+  // pp-row 1
+  // CHECK-NEXT: [[SEL_SAVE_1:%.+]] = comb.replicate [[SAVE_1]] : (i1) -> i3
+  // CHECK-NEXT: [[SEL_CARRY_1:%.+]] = comb.replicate [[CARRY_1]] : (i1) -> i3
+  // CHECK-NEXT: [[AND18:%.+]] = comb.and [[SEL_SAVE_1]], %c : i3
+  // CHECK-NEXT: [[AND19:%.+]] = comb.and [[SEL_CARRY_1]], [[TWOC]] : i3
+  // CHECK-NEXT: [[OR20:%.+]] = comb.or [[AND18]], [[AND19]] : i3
+  // CHECK-NEXT: [[CONCAT21:%.+]] = comb.concat [[OR20]], %false : i3, i1
+  // CHECK-NEXT: [[PP1:%.+]] = comb.extract [[CONCAT21]] from 0 : (i4) -> i3
+  // pp-row 2
+  // CHECK-NEXT: [[SEL_SAVE_2:%.+]] = comb.replicate [[SAVE_2]] : (i1) -> i3
+  // CHECK-NEXT: [[SEL_CARRY_2:%.+]] = comb.replicate [[CARRY_2]] : (i1) -> i3
+  // CHECK-NEXT: [[AND25:%.+]] = comb.and [[SEL_SAVE_2]], %c : i3
+  // CHECK-NEXT: [[AND26:%.+]] = comb.and [[SEL_CARRY_2]], [[TWOC]] : i3
+  // CHECK-NEXT: [[OR27:%.+]] = comb.or [[AND25]], [[AND26]] : i3
+  // CHECK-NEXT: [[CONCAT28:%.+]] = comb.concat [[OR27]], %c0_i2 : i3, i2
+  // CHECK-NEXT: [[PP2:%.+]] = comb.extract [[CONCAT28]] from 0 : (i5) -> i3
+  // CHECK: hw.output [[PP0]], [[PP1]], [[PP2]] : i3, i3, i3
+  %0:3 = datapath.pos_partial_product %a, %b, %c : (i3, i3, i3) -> (i3, i3, i3)
+  hw.output %0#0, %0#1, %0#2 : i3, i3, i3
 }

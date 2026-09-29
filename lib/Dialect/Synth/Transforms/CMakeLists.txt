@@ -12,6 +12,8 @@ add_circt_dialect_library(CIRCTSynthTransforms
   GenericLUTMapper.cpp
   LowerVariadic.cpp
   LowerWordToBits.cpp
+  MaximumAndCover.cpp
+  StructuralHash.cpp
   SynthesisPipeline.cpp
   TechMapper.cpp
   TestPriorityCuts.cpp
@@ -32,7 +34,9 @@ add_circt_dialect_library(CIRCTSynthTransforms
   CIRCTSynthAnalysis
   CIRCTCombToSynth
   CIRCTCombToDatapath
+  CIRCTCombTransforms
   CIRCTDatapathToComb
+  CIRCTDatapathTransforms
   CIRCTExportAIGER
   CIRCTImportAIGER
   CIRCTHWTransforms

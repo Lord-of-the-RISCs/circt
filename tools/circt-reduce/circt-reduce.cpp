@@ -12,21 +12,26 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Dialect/Arc/ArcReductions.h"
+#include "circt/Dialect/Emit/EmitReductions.h"
 #include "circt/Dialect/FIRRTL/FIRRTLReductions.h"
 #include "circt/Dialect/HW/HWDialect.h"
 #include "circt/Dialect/HW/HWReductions.h"
+#include "circt/Dialect/RTG/Reductions/RTGReductions.h"
 #include "circt/InitAllDialects.h"
 #include "circt/Reduce/GenericReductions.h"
 #include "circt/Reduce/Tester.h"
 #include "circt/Support/Version.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Index/IR/IndexDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/FileUtilities.h"
+#include "mlir/Tools/Plugins/DialectPlugin.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/InitLLVM.h"
@@ -103,6 +108,12 @@ static cl::opt<bool> verbose("v", cl::init(true),
                              cl::desc("Print reduction progress to stderr"),
                              cl::cat(mainCategory));
 
+cl::opt<int64_t> maxNumRewrites(
+    "max-num-rewrites", cl::init(-1),
+    cl::desc("Maximum number of rewrites GreedyPatternRewriteDriver may "
+             "apply (negative value keeps the default)"),
+    cl::cat(mainCategory));
+
 static cl::opt<unsigned>
     maxChunks("max-chunks", cl::init(0),
               cl::desc("Stop increasing granularity beyond this number of "
@@ -131,6 +142,11 @@ static cl::opt<bool> testMustFail(
     "test-must-fail", cl::init(false),
     cl::desc("Consider an input to be interesting on non-zero exit status."),
     cl::cat(mainCategory));
+
+static cl::list<std::string>
+    dialectPlugins("load-dialect-plugin",
+                   cl::desc("Load dialects from plugin library"),
+                   cl::cat(mainCategory));
 
 //===----------------------------------------------------------------------===//
 // Tool Implementation
@@ -192,7 +208,10 @@ static LogicalResult execute(MLIRContext &context) {
 
   // Gather a list of reduction patterns that we should try.
   ReducePatternSet patterns;
-  populateGenericReducePatterns(&context, patterns);
+  std::optional<int64_t> maxNumRewritesOpt;
+  if (maxNumRewrites >= 0)
+    maxNumRewritesOpt = maxNumRewrites;
+  populateGenericReducePatterns(&context, patterns, maxNumRewritesOpt);
   ReducePatternInterfaceCollection reducePatternCollection(&context);
   reducePatternCollection.populateReducePatterns(patterns);
   auto reductionFilter = [&](const Reduction &reduction) {
@@ -504,6 +523,29 @@ int main(int argc, char **argv) {
   // llvm/circt and not llvm/llvm-project.
   setBugReportMsg(circtBugReportMsg);
 
+  // Register all the dialects.
+  mlir::DialectRegistry registry;
+  registerAllDialects(registry);
+  registry
+      .insert<func::FuncDialect, scf::SCFDialect, cf::ControlFlowDialect,
+              LLVM::LLVMDialect, index::IndexDialect, arith::ArithDialect>();
+  arc::registerReducePatternDialectInterface(registry);
+  emit::registerReducePatternDialectInterface(registry);
+  firrtl::registerReducePatternDialectInterface(registry);
+  hw::registerReducePatternDialectInterface(registry);
+  rtg::registerReducePatternDialectInterface(registry);
+
+  // Set up dialect plugin loading callback
+  dialectPlugins.setCallback([&](const std::string &pluginPath) {
+    auto plugin = mlir::DialectPlugin::load(pluginPath);
+    if (!plugin) {
+      llvm::errs() << "Failed to load dialect plugin from '" << pluginPath
+                   << "'. Request ignored.\n";
+      return;
+    }
+    plugin.get().registerDialectRegistryCallbacks(registry);
+  });
+
   // Register and hide default LLVM options, other than for this tool.
   registerMLIRContextCLOptions();
   registerAsmPrinterCLOptions();
@@ -511,15 +553,6 @@ int main(int argc, char **argv) {
 
   // Parse the command line options provided by the user.
   cl::ParseCommandLineOptions(argc, argv, "CIRCT test case reduction tool\n");
-
-  // Register all the dialects.
-  mlir::DialectRegistry registry;
-  registerAllDialects(registry);
-  registry.insert<func::FuncDialect, scf::SCFDialect, cf::ControlFlowDialect,
-                  LLVM::LLVMDialect>();
-  arc::registerReducePatternDialectInterface(registry);
-  firrtl::registerReducePatternDialectInterface(registry);
-  hw::registerReducePatternDialectInterface(registry);
 
   // Create a context.
   mlir::MLIRContext context(registry);
