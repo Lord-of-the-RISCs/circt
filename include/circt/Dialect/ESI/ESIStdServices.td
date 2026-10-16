@@ -6,12 +6,16 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifndef CIRCT_DIALECT_ESI_ESISTDSERVICES_TD
+#define CIRCT_DIALECT_ESI_ESISTDSERVICES_TD
+
 include "circt/Dialect/ESI/ESIServices.td"
 include "circt/Dialect/HW/HWTypes.td"
 
 def RandomAccessMemoryDeclOp: ESI_Op<"mem.ram",
           [SingleBlock, NoTerminator, HasParent<"::mlir::ModuleOp">,
-          Symbol, DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
+           SymbolName, SymbolVisibility, Symbol,
+           DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "Random access memory service";
   let description = [{
     Declares a service which is backed by a memory of some sort. Allows random
@@ -26,8 +30,11 @@ def RandomAccessMemoryDeclOp: ESI_Op<"mem.ram",
     undefined.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name,
-                       TypeAttr:$innerType, I64Attr:$depth);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    TypeAttr:$innerType,
+    I64Attr:$depth);
 
   let assemblyFormat = [{
     $sym_name $innerType `x` $depth attr-dict
@@ -41,9 +48,37 @@ def RandomAccessMemoryDeclOp: ESI_Op<"mem.ram",
   }];
 }
 
+def ChannelServiceDeclOp : ESI_Op<"service.std.channel",
+          [SingleBlock, NoTerminator, HasParent<"::mlir::ModuleOp">,
+           SymbolName, SymbolVisibility, Symbol,
+           DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
+  let summary = "Channel service";
+  let description = [{
+    Declares a service which provides a single channel connection between the
+    host and client in either direction.
+
+    ports:
+      from_host -> channel<any>
+      to_host <- channel<any>
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
+
+  let assemblyFormat = [{
+    $sym_name attr-dict
+  }];
+
+  let extraClassDeclaration = [{
+    std::optional<StringRef> getTypeName() { return "esi.service.std.channel"; }
+  }];
+}
+
 def FuncServiceDeclOp : ESI_Op<"service.std.func",
           [SingleBlock, NoTerminator, HasParent<"::mlir::ModuleOp">,
-           Symbol, DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
+           SymbolName, SymbolVisibility, Symbol,
+           DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "Function service";
   let description = [{
     Declares a service which provides a function call interface to a client.
@@ -56,7 +91,9 @@ def FuncServiceDeclOp : ESI_Op<"service.std.func",
       TODO: ports for out-of-order returns
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -69,10 +106,13 @@ def FuncServiceDeclOp : ESI_Op<"service.std.func",
 
 def CallServiceDeclOp : ESI_Op<"service.std.call",
           [SingleBlock, NoTerminator, HasParent<"::mlir::ModuleOp">,
-           Symbol, DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
+           SymbolName, SymbolVisibility, Symbol,
+           DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "Service against which hardware can call into software";
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -84,7 +124,7 @@ def CallServiceDeclOp : ESI_Op<"service.std.call",
 }
 
 def MMIOServiceDeclOp: ESI_Op<"service.std.mmio",
-          [HasParent<"::mlir::ModuleOp">, Symbol,
+          [HasParent<"::mlir::ModuleOp">, SymbolName, SymbolVisibility, Symbol,
            DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "MMIO service";
   let description = [{
@@ -92,7 +132,9 @@ def MMIOServiceDeclOp: ESI_Op<"service.std.mmio",
     dependent. Must be implemented by a BSP.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -104,7 +146,7 @@ def MMIOServiceDeclOp: ESI_Op<"service.std.mmio",
 }
 
 def HostMemServiceDeclOp: ESI_Op<"service.std.hostmem",
-          [HasParent<"::mlir::ModuleOp">, Symbol,
+          [HasParent<"::mlir::ModuleOp">, SymbolName, SymbolVisibility, Symbol,
            DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "Host memory service";
   let description = [{
@@ -112,7 +154,9 @@ def HostMemServiceDeclOp: ESI_Op<"service.std.hostmem",
     implemented by a BSP.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -121,12 +165,16 @@ def HostMemServiceDeclOp: ESI_Op<"service.std.hostmem",
   let extraClassDeclaration = [{
     ServicePortInfo readPortInfo();
     ServicePortInfo writePortInfo();
+    ServicePortInfo readListPortInfo();
     std::optional<StringRef> getTypeName() { return "esi.service.std.hostmem"; }
+    LogicalResult verifyRequest(const ServicePortInfo &portInfo,
+                                ChannelBundleType reqBundleType,
+                                Operation *reqOp);
   }];
 }
 
 def TelemetryServiceDeclOp: ESI_Op<"service.std.telemetry",
-          [HasParent<"::mlir::ModuleOp">, Symbol,
+          [HasParent<"::mlir::ModuleOp">, SymbolName, SymbolVisibility, Symbol,
            DeclareOpInterfaceMethods<ServiceDeclOpInterface>]> {
   let summary = "Telemetry service";
   let description = [{
@@ -135,7 +183,9 @@ def TelemetryServiceDeclOp: ESI_Op<"service.std.telemetry",
     'data' channel for the return value).
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
 
   let assemblyFormat = [{
     $sym_name attr-dict
@@ -145,3 +195,5 @@ def TelemetryServiceDeclOp: ESI_Op<"service.std.telemetry",
     std::optional<StringRef> getTypeName() { return "esi.service.std.telemetry"; }
   }];
 }
+
+#endif // CIRCT_DIALECT_ESI_ESISTDSERVICES_TD

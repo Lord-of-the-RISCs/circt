@@ -67,6 +67,8 @@ struct ExtractionInfo {
   StringRef prefix;
   /// Optional name of the wrapper module that will hold the moved instance.
   StringRef wrapperModule;
+  /// Optional name of the instance of the wrapper module.
+  StringRef wrapperInstanceName;
   /// Whether the extraction should stop at the root of the DUT instead of going
   /// past that and extracting into the test harness.
   bool stopAtDUT;
@@ -101,8 +103,8 @@ struct ExtractInstancesPass
                                          ArrayRef<Attribute> newPath) {
     OpBuilder builder(pathOp);
     auto newPathOp = builder.cloneWithoutRegions(pathOp);
-    newPathOp.setSymNameAttr(builder.getStringAttr(
-        circuitNamespace.newName(newPathOp.getSymName())));
+    newPathOp.setSymNameAttr(
+        builder.getStringAttr(circuitNamespace.newName(newPathOp.getName())));
     newPathOp.setNamepathAttr(builder.getArrayAttr(newPath));
     return newPathOp;
   }
@@ -259,13 +261,15 @@ void ExtractInstancesPass::collectAnnos() {
   // Grab the clock gate extraction annotation on the circuit.
   StringRef clkgateFileName;
   StringRef clkgateWrapperModule;
+  StringRef clkgateWrapperInstanceName;
   AnnotationSet::removeAnnotations(circuit, [&](Annotation anno) {
-    if (!anno.isClass(extractClockGatesAnnoClass))
+    if (!anno.isClass(extractClockGatesFileAnnoClass))
       return false;
     LLVM_DEBUG(llvm::dbgs()
                << "Clock gate extraction config: " << anno.getDict() << "\n");
     auto filenameAttr = anno.getMember<StringAttr>("filename");
     auto groupAttr = anno.getMember<StringAttr>("group");
+    auto instanceNameAttr = anno.getMember<StringAttr>("instanceName");
     if (!filenameAttr) {
       circuit.emitError("missing `filename` attribute in `")
           << anno.getClass() << "` annotation";
@@ -283,19 +287,23 @@ void ExtractInstancesPass::collectAnnos() {
     clkgateFileName = filenameAttr.getValue();
     if (groupAttr)
       clkgateWrapperModule = groupAttr.getValue();
+    if (instanceNameAttr)
+      clkgateWrapperInstanceName = instanceNameAttr.getValue();
     return true;
   });
 
   // Grab the memory extraction annotation on the circuit.
   StringRef memoryFileName;
   StringRef memoryWrapperModule;
+  StringRef memoryWrapperInstanceName;
   AnnotationSet::removeAnnotations(circuit, [&](Annotation anno) {
-    if (!anno.isClass(extractSeqMemsAnnoClass))
+    if (!anno.isClass(extractSeqMemsFileAnnoClass))
       return false;
     LLVM_DEBUG(llvm::dbgs()
                << "Memory extraction config: " << anno.getDict() << "\n");
     auto filenameAttr = anno.getMember<StringAttr>("filename");
     auto groupAttr = anno.getMember<StringAttr>("group");
+    auto instanceNameAttr = anno.getMember<StringAttr>("instanceName");
     if (!filenameAttr) {
       circuit.emitError("missing `filename` attribute in `")
           << anno.getClass() << "` annotation";
@@ -313,6 +321,8 @@ void ExtractInstancesPass::collectAnnos() {
     memoryFileName = filenameAttr.getValue();
     if (groupAttr)
       memoryWrapperModule = groupAttr.getValue();
+    if (instanceNameAttr)
+      memoryWrapperInstanceName = instanceNameAttr.getValue();
     return true;
   });
 
@@ -390,6 +400,7 @@ void ExtractInstancesPass::collectAnnos() {
       info.traceFilename = clkgateFileName;
       info.prefix = "clock_gate"; // TODO: Don't hardcode this
       info.wrapperModule = clkgateWrapperModule;
+      info.wrapperInstanceName = clkgateWrapperInstanceName;
       for (auto *instRecord : instanceGraph->lookup(module)->uses()) {
         if (auto inst = dyn_cast<InstanceOp>(*instRecord->getInstance())) {
           LLVM_DEBUG(llvm::dbgs()
@@ -397,6 +408,10 @@ void ExtractInstancesPass::collectAnnos() {
                      << inst->getParentOfType<FModuleLike>().getModuleName()
                      << "." << inst.getName() << "`\n");
           extractionWorklist.push_back({inst, info});
+        } else {
+          instRecord->getInstance()->emitError()
+              << "cannot extract clock gate instances through non-InstanceOp";
+          anyFailures = true;
         }
       }
     }
@@ -422,6 +437,7 @@ void ExtractInstancesPass::collectAnnos() {
       info.traceFilename = memoryFileName;
       info.prefix = "mem_wiring"; // TODO: Don't hardcode this
       info.wrapperModule = memoryWrapperModule;
+      info.wrapperInstanceName = memoryWrapperInstanceName;
       for (auto *instRecord : instanceGraph->lookup(module)->uses()) {
         if (auto inst = dyn_cast<InstanceOp>(*instRecord->getInstance())) {
           LLVM_DEBUG(llvm::dbgs()
@@ -429,6 +445,10 @@ void ExtractInstancesPass::collectAnnos() {
                      << inst->getParentOfType<FModuleLike>().getModuleName()
                      << "." << inst.getName() << "`\n");
           extractionWorklist.push_back({inst, info});
+        } else {
+          instRecord->getInstance()->emitError()
+              << "cannot extract memory instances through non-InstanceOp";
+          anyFailures = true;
         }
       }
     }
@@ -495,8 +515,10 @@ void ExtractInstancesPass::extractInstances() {
   // The list of ports to be added to an instance's parent module. Cleared and
   // reused across instances.
   SmallVector<std::pair<unsigned, PortInfo>> newPorts;
-  // The number of instances with the same prefix. Used to uniquify prefices.
-  DenseMap<StringRef, unsigned> prefixUniqueIDs;
+  // Track the index used to unique a given wiring prefix (e.g., "mem_wiring")
+  // in a given module.  This needs to be isolated per-module to avoid causing
+  // pollution of the namespace across the circuit.
+  DenseMap<std::pair<Operation *, StringRef>, unsigned> prefixUniqueIDs;
 
   SmallPtrSet<Operation *, 4> nlasToRemove;
 
@@ -517,18 +539,18 @@ void ExtractInstancesPass::extractInstances() {
     // Figure out the wiring prefix to use for this instance. If we are supposed
     // to use a wiring prefix (`info.prefix` is non-empty), we assemble a
     // `<prefix>_<N>` string, where `N` is an unsigned integer used to uniquifiy
-    // the prefix. This is very close to what the original Scala implementation
-    // of the pass does, which would group instances to be extracted by prefix
-    // and then iterate over them with the index in the group being used as `N`.
+    // the prefix. The prefix is recomputed at every level of the hierarchy the
+    // instance is bubbled up through, with `N` counting from zero within the
+    // module the instance is currently in. This keeps the names of the ports
+    // added to a module independent of the surrounding circuit.
     StringRef prefix;
     auto &instPrefixEntry = instPrefixNamesPair[inst];
     instPrefixEntry.second = inst.getInstanceNameAttr();
     if (!info.prefix.empty()) {
       auto &prefixSlot = instPrefixEntry.first;
-      if (prefixSlot.empty()) {
-        auto idx = prefixUniqueIDs[info.prefix]++;
-        (Twine(info.prefix) + "_" + Twine(idx)).toVector(prefixSlot);
-      }
+      prefixSlot.clear();
+      auto idx = prefixUniqueIDs[{parent, info.prefix}]++;
+      (Twine(info.prefix) + "_" + Twine(idx)).toVector(prefixSlot);
       prefix = prefixSlot;
     }
 
@@ -612,7 +634,7 @@ void ExtractInstancesPass::extractInstances() {
     SmallVector<hw::HierPathOp> sortedInstanceNLAs(instanceNLAs.begin(),
                                                    instanceNLAs.end());
     llvm::sort(sortedInstanceNLAs,
-               [](auto a, auto b) { return a.getSymName() < b.getSymName(); });
+               [](auto a, auto b) { return a.getName() < b.getName(); });
 
     // Move the original instance one level up such that it is right next to
     // the instances of the parent module, and wire the instance ports up to
@@ -620,11 +642,17 @@ void ExtractInstancesPass::extractInstances() {
     auto *instParentNode =
         instanceGraph->lookup(cast<igraph::ModuleOpInterface>(*parent));
     for (auto *instRecord : instParentNode->uses()) {
-      auto oldParentInst = cast<InstanceOp>(*instRecord->getInstance());
+      auto oldParentInst = dyn_cast<InstanceOp>(*instRecord->getInstance());
+      if (!oldParentInst) {
+        inst.emitError("cannot extract instance `")
+            << inst.getName() << "` through a non-InstanceOp parent";
+        anyFailures = true;
+        continue;
+      }
       auto newParent = oldParentInst->getParentOfType<FModuleLike>();
       LLVM_DEBUG(llvm::dbgs() << "- Updating " << oldParentInst << "\n");
-      auto newParentInst =
-          oldParentInst.cloneWithInsertedPortsAndReplaceUses(newPorts);
+      auto newParentInst = cast<InstanceOp>(
+          oldParentInst.cloneWithInsertedPortsAndReplaceUses(newPorts));
       if (newParentInst.getInnerSymAttr())
         innerRefToInstances[getInnerRefTo(newParentInst)] = newParentInst;
 
@@ -654,15 +682,14 @@ void ExtractInstancesPass::extractInstances() {
         MatchingConnectOp::create(builder, dst, src);
       }
 
-      // Move the wiring prefix from the old to the new instance. We just look
-      // up the prefix for the old instance and if it exists, we remove it and
-      // assign it to the new instance. This has the effect of making the first
-      // new instance we create inherit the wiring prefix, and all additional
-      // new instances (e.g. through multiple instantiation of the parent) will
-      // pick a new prefix.
+      // Move the wiring prefix bookkeeping from the old to the new instance.
+      // The prefix itself is recomputed once the new instance is popped off the
+      // worklist, since the numbering is local to the module the instance is
+      // being extracted out of. This mainly serves to keep the map from growing
+      // stale entries for instances that are about to be erased.
       auto oldPrefix = instPrefixNamesPair.find(inst);
       if (oldPrefix != instPrefixNamesPair.end()) {
-        LLVM_DEBUG(llvm::dbgs() << "  - Reusing prefix `"
+        LLVM_DEBUG(llvm::dbgs() << "  - Moving prefix `"
                                 << oldPrefix->second.first << "`\n");
         auto newPrefix = std::move(oldPrefix->second);
         instPrefixNamesPair.erase(oldPrefix);
@@ -754,7 +781,7 @@ void ExtractInstancesPass::extractInstances() {
             auto newNla = cloneWithNewNameAndPath(nla, nlaPath);
             for (auto anno : instNonlocalAnnos.lookup(nla)) {
               anno.setMember("circt.nonlocal",
-                             FlatSymbolRefAttr::get(newNla.getSymNameAttr()));
+                             FlatSymbolRefAttr::get(newNla.getNameAttr()));
               newInstNonlocalAnnos.push_back(anno);
             }
 
@@ -822,7 +849,7 @@ void ExtractInstancesPass::extractInstances() {
           LLVM_DEBUG(llvm::dbgs() << "    - Created " << newNla << "\n");
           for (auto anno : instNonlocalAnnos.lookup(nla)) {
             anno.setMember("circt.nonlocal",
-                           FlatSymbolRefAttr::get(newNla.getSymNameAttr()));
+                           FlatSymbolRefAttr::get(newNla.getNameAttr()));
             newInstNonlocalAnnos.push_back(anno);
           }
         } else {
@@ -870,16 +897,20 @@ void ExtractInstancesPass::extractInstances() {
 /// only occurs for instances that had the corresponding `dest` field of the
 /// annotation set.
 void ExtractInstancesPass::groupInstances() {
-  // Group the extracted instances by their wrapper module name and their parent
-  // module. Note that we cannot group instances that landed in different parent
-  // modules into the same submodule, so we use that parent module as a grouping
-  // key.
-  llvm::MapVector<std::pair<Operation *, StringRef>, SmallVector<InstanceOp>>
-      instsByWrapper;
+  // Group extracted instances by their wrapper module, requested instance name,
+  // and parent module. Instances in different parent modules cannot share a
+  // wrapper submodule.
+  using WrapperKey = std::tuple<Operation *, StringRef, StringRef>;
+  llvm::MapVector<WrapperKey, SmallVector<InstanceOp>> instsByWrapper;
   for (auto &[inst, info] : extractedInstances) {
-    if (!info.wrapperModule.empty())
-      instsByWrapper[{inst->getParentOfType<FModuleOp>(), info.wrapperModule}]
-          .push_back(inst);
+    if (info.wrapperModule.empty())
+      continue;
+    auto instanceName = info.wrapperInstanceName.empty()
+                            ? info.wrapperModule
+                            : info.wrapperInstanceName;
+    instsByWrapper[{inst->getParentOfType<FModuleOp>(), info.wrapperModule,
+                    instanceName}]
+        .push_back(inst);
   }
   if (instsByWrapper.empty())
     return;
@@ -889,8 +920,8 @@ void ExtractInstancesPass::groupInstances() {
   SmallVector<PortInfo> ports;
   auto &nlaTable = getAnalysis<NLATable>();
 
-  for (auto &[parentAndWrapperName, insts] : instsByWrapper) {
-    auto [parentOp, wrapperName] = parentAndWrapperName;
+  for (auto &[wrapperKey, insts] : instsByWrapper) {
+    auto [parentOp, wrapperName, requestedInstanceName] = wrapperKey;
     auto parent = cast<FModuleOp>(parentOp);
     LLVM_DEBUG(llvm::dbgs() << "- Wrapper `" << wrapperName << "` in `"
                             << parent.getModuleName() << "` with "
@@ -900,8 +931,8 @@ void ExtractInstancesPass::groupInstances() {
     // Uniquify the wrapper name.
     auto wrapperModuleName =
         builder.getStringAttr(circuitNamespace.newName(wrapperName));
-    auto wrapperInstName =
-        builder.getStringAttr(getModuleNamespace(parent).newName(wrapperName));
+    auto wrapperInstName = builder.getStringAttr(
+        getModuleNamespace(parent).newName(requestedInstanceName));
 
     // Assemble a list of ports for the wrapper module, which is basically just
     // a concatenation of the wrapped instance ports. Also keep track of the
@@ -983,7 +1014,7 @@ void ExtractInstancesPass::groupInstances() {
     // This will essentially disconnect the extracted instances.
     builder.setInsertionPointToStart(parent.getBodyBlock());
     auto wrapperInst = InstanceOp::create(
-        builder, wrapper.getLoc(), wrapper, wrapperName,
+        builder, wrapper.getLoc(), wrapper, requestedInstanceName,
         NameKindEnum::DroppableName, ArrayRef<Attribute>{},
         /*portAnnotations=*/ArrayRef<Attribute>{}, /*lowerToBind=*/false,
         /*doNotPrint=*/false, hw::InnerSymAttr::get(wrapperInstName));

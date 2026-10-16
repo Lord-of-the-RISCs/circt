@@ -56,6 +56,8 @@ static bool isDeletableDeclaration(Operation *op) {
 namespace {
 struct IMDeadCodeElimPass
     : public circt::firrtl::impl::IMDeadCodeElimBase<IMDeadCodeElimPass> {
+  using Base::Base;
+
   void runOnOperation() override;
 
   void rewriteModuleSignature(FModuleOp module);
@@ -92,10 +94,9 @@ struct IMDeadCodeElimPass
   }
 
   void markDeclaration(Operation *op);
-  void markInstanceOp(InstanceOp instanceOp);
-  void markObjectOp(ObjectOp objectOp);
+  void markFInstanceLikeOp(FInstanceLike instanceLike);
   void markUnknownSideEffectOp(Operation *op);
-  void visitInstanceOp(InstanceOp instance);
+  void visitFInstanceLikeOp(FInstanceLike instanceLike);
   void visitHierPathOp(hw::HierPathOp hierpath);
   void visitModuleOp(FModuleOp module);
 
@@ -107,7 +108,7 @@ private:
 
   // The type with which we associate liveness.
   using ElementType =
-      std::variant<Value, FModuleOp, InstanceOp, hw::HierPathOp>;
+      std::variant<Value, FModuleOp, FInstanceLike, hw::HierPathOp>;
 
   void markAlive(ElementType element) {
     if (!liveElements.insert(element).second)
@@ -133,7 +134,13 @@ private:
 };
 } // namespace
 
-void IMDeadCodeElimPass::visitInstanceOp(InstanceOp instance) {
+void IMDeadCodeElimPass::visitFInstanceLikeOp(FInstanceLike instanceLike) {
+  auto instance = dyn_cast<InstanceOp>(*instanceLike);
+
+  // This is already marked as alive in the initialization.
+  if (!instance)
+    return;
+
   markBlockUndeletable(instance);
 
   auto module = instance.getReferencedModule<FModuleOp>(*instanceGraph);
@@ -158,9 +165,11 @@ void IMDeadCodeElimPass::visitInstanceOp(InstanceOp instance) {
 }
 
 void IMDeadCodeElimPass::visitModuleOp(FModuleOp module) {
-  // If the module needs to be alive, so are its instances.
-  for (auto *use : instanceGraph->lookup(module)->uses())
-    markAlive(cast<InstanceOp>(*use->getInstance()));
+  // If the module needs to be alive, so are its instances and instance choices.
+  for (auto *use : instanceGraph->lookup(module)->uses()) {
+    if (auto instance = use->getInstance<FInstanceLike>())
+      markAlive(instance);
+  }
 }
 
 void IMDeadCodeElimPass::visitHierPathOp(hw::HierPathOp hierPathOp) {
@@ -193,6 +202,12 @@ void IMDeadCodeElimPass::markUnknownSideEffectOp(Operation *op) {
   for (auto operand : op->getOperands())
     markAlive(operand);
   markBlockUndeletable(op);
+
+  // Recursively mark any blocks contained within these operations as
+  // executable.
+  for (auto &region : op->getRegions())
+    for (auto &block : region.getBlocks())
+      markBlockExecutable(&block);
 }
 
 void IMDeadCodeElimPass::visitUser(Operation *op) {
@@ -203,35 +218,55 @@ void IMDeadCodeElimPass::visitUser(Operation *op) {
     return visitSubelement(op);
 }
 
-void IMDeadCodeElimPass::markInstanceOp(InstanceOp instance) {
-  // Get the module being referenced.
-  Operation *op = instance.getReferencedModule(*instanceGraph);
+void IMDeadCodeElimPass::markFInstanceLikeOp(FInstanceLike instanceLike) {
+  if (auto instance = dyn_cast<InstanceOp>(*instanceLike)) {
+    // Get the module being referenced.
+    Operation *op = instance.getReferencedModule(*instanceGraph);
 
-  // If this is an extmodule, just remember that any inputs and inouts are
-  // alive.
-  if (!isa<FModuleOp>(op)) {
-    auto module = dyn_cast<FModuleLike>(op);
-    for (auto resultNo : llvm::seq(0u, instance.getNumResults())) {
-      // If this is an output to the extmodule, we can ignore it.
-      if (module.getPortDirection(resultNo) == Direction::Out)
-        continue;
+    // If this is an extmodule, just remember that any inputs and inouts are
+    // alive.
+    if (!isa<FModuleOp>(op)) {
+      auto module = dyn_cast<FModuleLike>(op);
+      for (auto resultNo : llvm::seq(0u, instance.getNumResults())) {
+        // If this is an output to the extmodule, we can ignore it.
+        if (module.getPortDirection(resultNo) == Direction::Out)
+          continue;
 
-      // Otherwise this is an input from it or an inout, mark it as alive.
-      markAlive(instance.getResult(resultNo));
+        // Otherwise this is an input from it or an inout, mark it as alive.
+        markAlive(instance.getResult(resultNo));
+      }
+      markAlive(instance);
+
+      return;
     }
-    markAlive(instance);
 
+    // Otherwise this is a defined module.
+    auto fModule = cast<FModuleOp>(op);
+    markBlockExecutable(fModule.getBodyBlock());
     return;
   }
 
-  // Otherwise this is a defined module.
-  auto fModule = cast<FModuleOp>(op);
-  markBlockExecutable(fModule.getBodyBlock());
-}
+  // Conservatively mark everything.
 
-void IMDeadCodeElimPass::markObjectOp(ObjectOp object) {
-  // unconditionally keep all objects alive.
-  markAlive(object);
+  markAlive(instanceLike);
+  markBlockUndeletable(instanceLike);
+
+  // Mark all results (ports) as alive.
+  for (auto result : instanceLike->getResults())
+    markAlive(result);
+
+  // Mark all possible target modules as executable.
+  for (auto moduleName : instanceLike.getReferencedModuleNamesAttr()) {
+    auto *node = instanceGraph->lookup(cast<StringAttr>(moduleName));
+    if (!node)
+      continue;
+
+    if (auto fModule = dyn_cast<FModuleOp>(*node->getModule())) {
+      markBlockExecutable(fModule.getBodyBlock());
+      for (auto result : fModule.getBodyBlock()->getArguments())
+        markAlive(result);
+    }
+  }
 }
 
 void IMDeadCodeElimPass::markBlockExecutable(Block *block) {
@@ -239,7 +274,7 @@ void IMDeadCodeElimPass::markBlockExecutable(Block *block) {
     return; // Already executable.
 
   auto fmodule = dyn_cast<FModuleOp>(block->getParentOp());
-  if (fmodule && fmodule.isPublic())
+  if (fmodule && (fmodule.isPublic() || removePortsOnly))
     markAlive(fmodule);
 
   // Mark ports with don't touch as alive.
@@ -251,31 +286,36 @@ void IMDeadCodeElimPass::markBlockExecutable(Block *block) {
     }
 
   for (auto &op : *block) {
+    if (auto instance = dyn_cast<FInstanceLike>(op)) {
+      markFInstanceLikeOp(instance);
+      continue;
+    }
+
+    // Skip connects in both modes.
+    if (isa<FConnectLike>(op))
+      continue;
+
+    if (removePortsOnly) {
+      // In port-only mode, all non-instance, non-connect ops are alive.
+      markUnknownSideEffectOp(&op);
+      continue;
+    }
+
+    // Full IMDCE mode: handle declarations and side effects.
     if (isDeclaration(&op))
       markDeclaration(&op);
-    else if (auto instance = dyn_cast<InstanceOp>(op))
-      markInstanceOp(instance);
-    else if (auto object = dyn_cast<ObjectOp>(op))
-      markObjectOp(object);
-    else if (isa<FConnectLike>(op))
-      // Skip connect op.
-      continue;
-    else if (hasUnknownSideEffect(&op)) {
+    else if (hasUnknownSideEffect(&op))
       markUnknownSideEffectOp(&op);
-      // Recursively mark any blocks contained within these operations as
-      // executable.
-      for (auto &region : op.getRegions())
-        for (auto &block : region.getBlocks())
-          markBlockExecutable(&block);
-    }
 
     // TODO: Handle attach etc.
   }
 }
 
 void IMDeadCodeElimPass::forwardConstantOutputPort(FModuleOp module) {
-  // This tracks constant values of output ports.
-  SmallVector<std::pair<unsigned, APSInt>> constantPortIndicesAndValues;
+  // This tracks constant values of output ports. std::nullopt represents an
+  // invalid value.
+  SmallVector<std::pair<unsigned, std::optional<APSInt>>>
+      constantPortIndicesAndValues;
   auto ports = module.getPorts();
   auto *instanceGraphNode = instanceGraph->lookup(module);
 
@@ -289,25 +329,36 @@ void IMDeadCodeElimPass::forwardConstantOutputPort(FModuleOp module) {
       continue;
 
     // Remember the index and constant value connected to an output port.
-    if (auto connect = getSingleConnectUserOf(arg))
+    if (auto connect = getSingleConnectUserOf(arg)) {
       if (auto constant = connect.getSrc().getDefiningOp<ConstantOp>())
         constantPortIndicesAndValues.push_back({index, constant.getValue()});
+      else if (connect.getSrc().getDefiningOp<InvalidValueOp>())
+        constantPortIndicesAndValues.push_back({index, std::nullopt});
+    }
   }
 
-  // If there is no constant port, abort.
+  // If there is no constant or invalid port, abort.
   if (constantPortIndicesAndValues.empty())
     return;
 
   // Rewrite all uses.
   for (auto *use : instanceGraphNode->uses()) {
-    auto instance = cast<InstanceOp>(*use->getInstance());
+    auto instance = use->getInstance<InstanceOp>();
+    // Only constprop for instance ops.
+    if (!instance)
+      continue;
     ImplicitLocOpBuilder builder(instance.getLoc(), instance);
     for (auto [index, constant] : constantPortIndicesAndValues) {
       auto result = instance.getResult(index);
       assert(ports[index].isOutput() && "must be an output port");
 
-      // Replace the port with the constant.
-      result.replaceAllUsesWith(ConstantOp::create(builder, constant));
+      // Replace the port with the constant or invalid value.
+      Value replacement;
+      if (constant)
+        replacement = ConstantOp::create(builder, *constant);
+      else
+        replacement = InvalidValueOp::create(builder, result.getType());
+      result.replaceAllUsesWith(replacement);
     }
   }
 }
@@ -407,11 +458,13 @@ void IMDeadCodeElimPass::runOnOperation() {
     forwardConstantOutputPort(module);
 
   for (auto module : circuit.getBodyBlock()->getOps<FModuleOp>()) {
-    // Mark the ports of public modules as alive.
-    if (module.isPublic()) {
+    bool isPublic = module.isPublic();
+    if (isPublic || removePortsOnly) {
       markBlockExecutable(module.getBodyBlock());
-      for (auto port : module.getBodyBlock()->getArguments())
-        markAlive(port);
+      // Mark the ports of public modules as alive.
+      if (isPublic)
+        for (auto port : module.getBodyBlock()->getArguments())
+          markAlive(port);
     }
 
     // Walk annotations and populate a map from hierpath to attached annotation
@@ -441,8 +494,8 @@ void IMDeadCodeElimPass::runOnOperation() {
     auto v = worklist.pop_back_val();
     if (auto *value = std::get_if<Value>(&v))
       visitValue(*value);
-    else if (auto *instance = std::get_if<InstanceOp>(&v))
-      visitInstanceOp(*instance);
+    else if (auto *instance = std::get_if<FInstanceLike>(&v))
+      visitFInstanceLikeOp(*instance);
     else if (auto *hierpath = std::get_if<hw::HierPathOp>(&v))
       visitHierPathOp(*hierpath);
     else if (auto *module = std::get_if<FModuleOp>(&v))
@@ -474,8 +527,9 @@ void IMDeadCodeElimPass::runOnOperation() {
     if (!liveElements.count(op))
       op.erase();
 
-  for (auto module : modules)
-    eraseEmptyModule(module);
+  if (!removePortsOnly)
+    for (auto module : modules)
+      eraseEmptyModule(module);
 
   // Clean up data structures.
   executableBlocks.clear();
@@ -500,9 +554,11 @@ void IMDeadCodeElimPass::visitValue(Value value) {
       // output ports.
       if (portDirection == Direction::In) {
         for (auto *instRec : instanceGraph->lookup(module)->uses()) {
-          auto instance = cast<InstanceOp>(instRec->getInstance());
-          if (liveElements.contains(instance))
-            markAlive(instance.getResult(blockArg.getArgNumber()));
+          // If this is not an instance, it must be marked overdefined already.
+          if (auto instance = instRec->getInstance<InstanceOp>()) {
+            if (liveElements.contains(instance))
+              markAlive(instance.getResult(blockArg.getArgNumber()));
+          }
         }
       }
 
@@ -629,34 +685,34 @@ void IMDeadCodeElimPass::rewriteModuleSignature(FModuleOp module) {
   LLVM_DEBUG(llvm::dbgs() << "Prune ports of module: " << module.getName()
                           << "\n");
 
-  auto replaceInstanceResultWithWire = [&](ImplicitLocOpBuilder &builder,
-                                           unsigned index,
-                                           InstanceOp instance) {
-    auto result = instance.getResult(index);
-    if (isAssumedDead(result)) {
-      // If the result is dead, replace the result with an unrealized conversion
-      // cast which works as a dummy placeholder.
-      auto wire =
-          mlir::UnrealizedConversionCastOp::create(
-              builder, ArrayRef<Type>{result.getType()}, ArrayRef<Value>{})
-              ->getResult(0);
-      result.replaceAllUsesWith(wire);
-      return;
-    }
+  auto replaceInstanceResultWithWire =
+      [&](ImplicitLocOpBuilder &builder, unsigned index, InstanceOp instance) {
+        auto result = instance.getResult(index);
+        if (isAssumedDead(result)) {
+          // If the result is dead, replace the result with an unrealized
+          // conversion cast which works as a dummy placeholder.
+          auto wire =
+              mlir::UnrealizedConversionCastOp::create(
+                  builder, ArrayRef<Type>{result.getType()}, ArrayRef<Value>{})
+                  ->getResult(0);
+          result.replaceAllUsesWith(wire);
+          return;
+        }
 
-    Value wire = WireOp::create(builder, result.getType()).getResult();
-    result.replaceAllUsesWith(wire);
-    // If a module port is dead but its instance result is alive, the port
-    // is used as a temporary wire so make sure that a replaced wire is
-    // putted into `liveSet`.
-    liveElements.erase(result);
-    liveElements.insert(wire);
-  };
+        Value wire = WireOp::create(builder, result.getType()).getResult();
+        result.replaceAllUsesWith(wire);
+        // If a module port is dead but its instance result is alive, the port
+        // is used as a temporary wire so make sure that a replaced wire is
+        // putted into `liveSet`.
+        liveElements.erase(result);
+        liveElements.insert(wire);
+      };
 
   // First, delete dead instances.
   for (auto *use : llvm::make_early_inc_range(instanceGraphNode->uses())) {
-    auto instance = cast<InstanceOp>(*use->getInstance());
-    if (!liveElements.count(instance)) {
+    auto instanceLike = use->getInstance<FInstanceLike>();
+    if (instanceLike && !liveElements.count(instanceLike)) {
+      auto instance = cast<InstanceOp>(instanceLike);
       // Replace old instance results with dummy wires.
       ImplicitLocOpBuilder builder(instance.getLoc(), instance);
       for (auto index : llvm::seq(0u, instance.getNumResults()))
@@ -699,7 +755,8 @@ void IMDeadCodeElimPass::rewriteModuleSignature(FModuleOp module) {
       if (llvm::any_of(instanceGraph->lookup(module)->uses(),
                        [&](InstanceRecord *record) {
                          return isKnownAlive(
-                             record->getInstance()->getResult(index));
+                             record->getInstance().getOperation()->getResult(
+                                 index));
                        }))
         continue;
 
@@ -745,7 +802,13 @@ void IMDeadCodeElimPass::rewriteModuleSignature(FModuleOp module) {
 
   // Rewrite all uses.
   for (auto *use : llvm::make_early_inc_range(instanceGraphNode->uses())) {
-    auto instance = cast<InstanceOp>(*use->getInstance());
+    auto instance = use->getInstance<InstanceOp>();
+    if (!instance) {
+      assert(!use->getInstance<FInstanceLike>() &&
+             "if this is not an instance, it must be marked overdefined");
+      continue;
+    }
+
     ImplicitLocOpBuilder builder(instance.getLoc(), instance);
     // Replace old instance results with dummy wires.
     for (auto index : deadPortIndexes.set_bits())
@@ -761,7 +824,7 @@ void IMDeadCodeElimPass::rewriteModuleSignature(FModuleOp module) {
         instance.cloneWithErasedPortsAndReplaceUses(deadPortIndexes);
 
     // Mark new results as alive.
-    for (auto newResult : newInstance.getResults())
+    for (auto newResult : newInstance->getResults())
       liveElements.insert(newResult);
 
     instanceGraph->replaceInstance(instance, newInstance);
@@ -815,7 +878,9 @@ void IMDeadCodeElimPass::eraseEmptyModule(FModuleOp module) {
 
   SmallVector<Location> instancesWithSymbols;
   for (auto *use : llvm::make_early_inc_range(instanceGraphNode->uses())) {
-    auto instance = cast<InstanceOp>(use->getInstance());
+    auto instance = use->getInstance<InstanceOp>();
+    if (!instance)
+      continue;
     if (instance.getInnerSym()) {
       instancesWithSymbols.push_back(instance.getLoc());
       continue;

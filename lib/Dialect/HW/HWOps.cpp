@@ -39,8 +39,6 @@ ModulePort::Direction hw::flip(ModulePort::Direction direction) {
     return ModulePort::Direction::Output;
   case ModulePort::Direction::Output:
     return ModulePort::Direction::Input;
-  case ModulePort::Direction::InOut:
-    return ModulePort::Direction::InOut;
   }
   llvm_unreachable("unknown PortDirection");
 }
@@ -269,26 +267,61 @@ namespace {
 
 void ConstantOp::print(OpAsmPrinter &p) {
   p << " ";
-  p.printAttribute(getValueAttr());
+  if (getType() == getValueAttr().getType()) {
+    p.printAttribute(getValueAttr());
+  } else {
+    // The result is a type alias of the value's type.
+    p.printAttributeWithoutType(getValueAttr());
+    p << " : " << getType();
+  }
   p.printOptionalAttrDict((*this)->getAttrs(), /*elidedAttrs=*/{"value"});
 }
 
 ParseResult ConstantOp::parse(OpAsmParser &parser, OperationState &result) {
-  IntegerAttr valueAttr;
-
-  if (parser.parseAttribute(valueAttr, "value", result.attributes) ||
-      parser.parseOptionalAttrDict(result.attributes))
+  auto loc = parser.getCurrentLocation();
+  APInt value;
+  Type type;
+  // Booleans may omit their type, in which case they are `i1`.
+  bool isTrue = succeeded(parser.parseOptionalKeyword("true"));
+  if (isTrue || succeeded(parser.parseOptionalKeyword("false"))) {
+    value = APInt(1, isTrue);
+    if (failed(parser.parseOptionalColon()))
+      type = parser.getBuilder().getI1Type();
+  } else if (parser.parseInteger(value) || parser.parseColon()) {
+    return failure();
+  }
+  if (!type && parser.parseType(type))
+    return failure();
+  if (parser.parseOptionalAttrDict(result.attributes))
     return failure();
 
-  result.addTypes(valueAttr.getType());
+  // The type may be a type alias of an integer type, which determines the
+  // value's type.
+  auto intType = type_dyn_cast<IntegerType>(type);
+  if (!intType)
+    return parser.emitError(loc, "expected an integer type, but got ") << type;
+  unsigned width = intType.getWidth();
+  if (value.isNegative() ? value.getSignificantBits() > width
+                         : value.getActiveBits() > width)
+    return parser.emitError(loc, "constant out of range for type ") << type;
+
+  result.addAttribute("value",
+                      IntegerAttr::get(intType, value.sextOrTrunc(width)));
+  result.addTypes(type);
   return success();
 }
 
 LogicalResult ConstantOp::verify() {
-  // If the result type has a bitwidth, then the attribute must match its width.
-  if (getValue().getBitWidth() != cast<IntegerType>(getType()).getWidth())
-    return emitError(
-        "hw.constant attribute bitwidth doesn't match return type");
+  // The result type may be a type alias of an integer type.
+  auto intType = type_dyn_cast<IntegerType>(getType());
+  if (!intType)
+    return emitError("hw.constant must have an integer result type");
+
+  // The result type must be the same as the attribute's type.
+  if (getValueAttr().getType() != intType)
+    return emitError("hw.constant attribute type ")
+           << getValueAttr().getType() << " doesn't match the result type "
+           << intType;
 
   return success();
 }
@@ -316,25 +349,32 @@ void ConstantOp::build(OpBuilder &builder, OperationState &result,
 /// an int64_t.  Use APInt's instead.
 void ConstantOp::build(OpBuilder &builder, OperationState &result, Type type,
                        int64_t value) {
-  auto numBits = cast<IntegerType>(type).getWidth();
-  build(builder, result,
-        APInt(numBits, (uint64_t)value, /*isSigned=*/true,
-              /*implicitTrunc=*/true));
+  auto intType = type_cast<IntegerType>(type);
+  build(
+      builder, result, type,
+      builder.getIntegerAttr(intType, APInt(intType.getWidth(), (uint64_t)value,
+                                            /*isSigned=*/true,
+                                            /*implicitTrunc=*/true)));
 }
 
 void ConstantOp::getAsmResultNames(
     function_ref<void(Value, StringRef)> setNameFn) {
-  auto intTy = getType();
+  Type intTy = getType();
   auto intCst = getValue();
 
   // Sugar i1 constants with 'true' and 'false'.
-  if (cast<IntegerType>(intTy).getWidth() == 1)
+  if (type_cast<IntegerType>(intTy).getWidth() == 1)
     return setNameFn(getResult(), intCst.isZero() ? "false" : "true");
 
-  // Otherwise, build a complex name with the value and type.
+  // Otherwise, build a complex name with the value and type, using the alias
+  // name for aliased types.
   SmallVector<char, 32> specialNameBuffer;
   llvm::raw_svector_ostream specialName(specialNameBuffer);
-  specialName << 'c' << intCst << '_' << intTy;
+  specialName << 'c' << intCst << '_';
+  if (auto alias = dyn_cast<TypeAliasType>(intTy))
+    specialName << alias.getRef().getLeafReference().getValue();
+  else
+    specialName << intTy;
   setNameFn(getResult(), specialName.str());
 }
 
@@ -387,6 +427,10 @@ LogicalResult WireOp::canonicalize(WireOp wire, PatternRewriter &rewriter) {
 
   // If the wire has a symbol, then we can't delete it.
   if (wire.getInnerSymAttr())
+    return failure();
+
+  // If the wire is self-referential (its input is itself), we can't remove it.
+  if (wire.getInput() == wire.getResult())
     return failure();
 
   // If the wire has a name or an `sv.namehint` attribute, propagate it as an
@@ -528,7 +572,7 @@ bool hw::isAnyModuleOrInstance(Operation *moduleOrInstance) {
 /// or from an hw::InstanceOp.
 FunctionType hw::getModuleType(Operation *moduleOrInstance) {
   return TypeSwitch<Operation *, FunctionType>(moduleOrInstance)
-      .Case<InstanceOp, InstanceChoiceOp>([](auto instance) {
+      .Case<InstanceOp>([](auto instance) {
         SmallVector<Type> inputs(instance->getOperandTypes());
         SmallVector<Type> results(instance->getResultTypes());
         return FunctionType::get(instance->getContext(), inputs, results);
@@ -549,7 +593,9 @@ StringAttr hw::getVerilogModuleNameAttr(Operation *module) {
   if (nameAttr)
     return nameAttr;
 
-  return module->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+  if (auto symbol = dyn_cast<mlir::SymbolOpInterface>(module))
+    return symbol.getNameAttr();
+  return {};
 }
 
 template <typename ModuleTy>
@@ -560,7 +606,7 @@ buildModule(OpBuilder &builder, OperationState &result, StringAttr name,
   using namespace mlir::function_interface_impl;
 
   // Add an attribute for the name.
-  result.addAttribute(SymbolTable::getSymbolAttrName(), name);
+  result.addAttribute(ModuleTy::getSymNameAttrName(result.name), name);
 
   SmallVector<Attribute> perPortAttrs;
   SmallVector<ModulePort> portTypes;
@@ -619,7 +665,6 @@ static void modifyModuleArgs(
   newArgAttrs.reserve(newArgCount);
   newArgLocs.reserve(newArgCount);
 
-  auto exportPortAttrName = StringAttr::get(context, "hw.exportPort");
   auto emptyDictAttr = DictionaryAttr::get(context, {});
   auto unknownLoc = UnknownLoc::get(context);
 
@@ -631,17 +676,9 @@ static void modifyModuleArgs(
     // Insert new ports at this position.
     while (!insertArgs.empty() && insertArgs[0].first == argIdx) {
       auto port = insertArgs[0].second;
-      if (port.dir == ModulePort::Direction::InOut &&
-          !isa<InOutType>(port.type))
-        port.type = InOutType::get(port.type);
-      auto sym = port.getSym();
-      Attribute attr =
-          (sym && !sym.empty())
-              ? DictionaryAttr::get(context, {{exportPortAttrName, sym}})
-              : emptyDictAttr;
       newArgNames.push_back(port.name);
       newArgTypes.push_back(port.type);
-      newArgAttrs.push_back(attr);
+      newArgAttrs.push_back(port.attrs ? port.attrs : emptyDictAttr);
       insertArgs = insertArgs.drop_front();
       LocationAttr loc = port.loc ? port.loc : unknownLoc;
       newArgLocs.push_back(loc);
@@ -754,8 +791,6 @@ void HWModuleOp::build(OpBuilder &builder, OperationState &result,
   for (auto port : ports.getInputs()) {
     auto loc = port.loc ? Location(port.loc) : unknownLoc;
     auto type = port.type;
-    if (port.isInOut() && !isa<InOutType>(type))
-      type = InOutType::get(type);
     body->addArgument(type, loc);
   }
 
@@ -811,15 +846,14 @@ StringAttr HWModuleExternOp::getVerilogModuleNameAttr() {
   if (auto vName = getVerilogNameAttr())
     return vName;
 
-  return (*this)->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+  return getSymNameAttr();
 }
 
 StringAttr HWModuleGeneratedOp::getVerilogModuleNameAttr() {
   if (auto vName = getVerilogNameAttr()) {
     return vName;
   }
-  return (*this)->getAttrOfType<StringAttr>(
-      ::mlir::SymbolTable::getSymbolAttrName());
+  return getSymNameAttr();
 }
 
 void HWModuleExternOp::build(OpBuilder &builder, OperationState &result,
@@ -918,7 +952,8 @@ static ParseResult parseHWModuleOp(OpAsmParser &parser,
 
   // Parse the name as a symbol.
   StringAttr nameAttr;
-  if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(nameAttr,
+                             ModuleTy::getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -1031,13 +1066,14 @@ template <typename ModuleTy>
 static void printModuleOp(OpAsmPrinter &p, ModuleTy mod) {
   p << ' ';
   // Print the visibility of the module.
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility = mod.getOperation()->template getAttrOfType<StringAttr>(
           visibilityAttrName))
     p << visibility.getValue() << ' ';
 
   // Print the operation and the function name.
-  p.printSymbolName(SymbolTable::getSymbolName(mod.getOperation()).getValue());
+  p.printSymbolName(mod.getName());
   if (auto gen = dyn_cast<HWModuleGeneratedOp>(mod.getOperation())) {
     p << ", ";
     p.printSymbolName(gen.getGeneratorKind());
@@ -1049,6 +1085,7 @@ static void printModuleOp(OpAsmPrinter &p, ModuleTy mod) {
   module_like_impl::printModuleSignatureNew(p, mod);
 
   SmallVector<StringRef, 3> omittedAttrs;
+  omittedAttrs.push_back(mod.getSymNameAttrName());
   if (isa<HWModuleGeneratedOp>(mod.getOperation()))
     omittedAttrs.push_back("generatorKind");
   if constexpr (std::is_same_v<ModuleTy, HWModuleOp>)
@@ -1086,6 +1123,29 @@ void HWModuleOp::print(OpAsmPrinter &p) {
 static LogicalResult verifyModuleCommon(HWModuleLike module) {
   assert(isa<HWModuleLike>(module) &&
          "verifier hook should only be called on modules");
+
+  if (auto portLocs = module->getAttrOfType<ArrayAttr>("port_locs"))
+    if (!portLocs.empty() && portLocs.size() != module.getNumPorts())
+      return module->emitOpError("requires ")
+             << module.getNumPorts() << " port locations but got "
+             << portLocs.size();
+
+  for (auto port : module.getPortList()) {
+    auto result = success();
+    port.type.walk([&](Type type) {
+      if (failed(result))
+        return;
+      auto &dialect = type.getDialect();
+      auto *interface =
+          dialect.getRegisteredInterface<hw::HWModulePortTypeInterface>();
+      if (!interface)
+        return;
+      result = interface->verifyHWModulePortType(
+          [&] { return module->emitOpError(); }, port.dir, type);
+    });
+    if (failed(result))
+      return result;
+  }
 
   SmallPtrSet<Attribute, 4> paramNames;
 
@@ -1581,153 +1641,6 @@ void InstanceOp::print(OpAsmPrinter &p) {
 }
 
 //===----------------------------------------------------------------------===//
-// InstanceChoiceOp
-//===----------------------------------------------------------------------===//
-
-std::optional<size_t> InstanceChoiceOp::getTargetResultIndex() {
-  // Inner symbols on instance operations target the op not any result.
-  return std::nullopt;
-}
-
-LogicalResult
-InstanceChoiceOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
-  for (Attribute name : getModuleNamesAttr()) {
-    if (failed(instance_like_impl::verifyInstanceOfHWModule(
-            *this, cast<FlatSymbolRefAttr>(name), getInputs(), getResultTypes(),
-            getArgNames(), getResultNames(), getParameters(), symbolTable))) {
-      return failure();
-    }
-  }
-  return success();
-}
-
-LogicalResult InstanceChoiceOp::verify() {
-  auto module = (*this)->getParentOfType<HWModuleOp>();
-  if (!module)
-    return success();
-
-  auto moduleParameters = module->getAttrOfType<ArrayAttr>("parameters");
-  instance_like_impl::EmitErrorFn emitError =
-      [&](const std::function<bool(InFlightDiagnostic &)> &fn) {
-        auto diag = emitOpError();
-        if (fn(diag))
-          diag.attachNote(module->getLoc()) << "module declared here";
-      };
-  return instance_like_impl::verifyParameterStructure(
-      getParameters(), moduleParameters, emitError);
-}
-
-ParseResult InstanceChoiceOp::parse(OpAsmParser &parser,
-                                    OperationState &result) {
-  StringAttr optionNameAttr;
-  StringAttr instanceNameAttr;
-  InnerSymAttr innerSym;
-  SmallVector<Attribute> moduleNames;
-  SmallVector<Attribute> caseNames;
-  SmallVector<OpAsmParser::UnresolvedOperand, 4> inputsOperands;
-  SmallVector<Type, 1> inputsTypes, allResultTypes;
-  ArrayAttr argNames, resultNames, parameters;
-  auto noneType = parser.getBuilder().getType<NoneType>();
-
-  if (parser.parseAttribute(instanceNameAttr, noneType, "instanceName",
-                            result.attributes))
-    return failure();
-
-  if (succeeded(parser.parseOptionalKeyword("sym"))) {
-    // Parsing an optional symbol name doesn't fail, so no need to check the
-    // result.
-    if (parser.parseCustomAttributeWithFallback(innerSym))
-      return failure();
-    result.addAttribute(InnerSymbolTable::getInnerSymbolAttrName(), innerSym);
-  }
-
-  if (parser.parseKeyword("option") ||
-      parser.parseAttribute(optionNameAttr, noneType, "optionName",
-                            result.attributes))
-    return failure();
-
-  FlatSymbolRefAttr defaultModuleName;
-  if (parser.parseAttribute(defaultModuleName))
-    return failure();
-  moduleNames.push_back(defaultModuleName);
-
-  while (succeeded(parser.parseOptionalKeyword("or"))) {
-    FlatSymbolRefAttr moduleName;
-    StringAttr targetName;
-    if (parser.parseAttribute(moduleName) ||
-        parser.parseOptionalKeyword("if") || parser.parseAttribute(targetName))
-      return failure();
-    moduleNames.push_back(moduleName);
-    caseNames.push_back(targetName);
-  }
-
-  llvm::SMLoc parametersLoc, inputsOperandsLoc;
-  if (parser.getCurrentLocation(&parametersLoc) ||
-      parseOptionalParameterList(parser, parameters) ||
-      parseInputPortList(parser, inputsOperands, inputsTypes, argNames) ||
-      parser.resolveOperands(inputsOperands, inputsTypes, inputsOperandsLoc,
-                             result.operands) ||
-      parser.parseArrow() ||
-      parseOutputPortList(parser, allResultTypes, resultNames) ||
-      parser.parseOptionalAttrDict(result.attributes)) {
-    return failure();
-  }
-
-  result.addAttribute("moduleNames",
-                      ArrayAttr::get(parser.getContext(), moduleNames));
-  result.addAttribute("caseNames",
-                      ArrayAttr::get(parser.getContext(), caseNames));
-  result.addAttribute("argNames", argNames);
-  result.addAttribute("resultNames", resultNames);
-  result.addAttribute("parameters", parameters);
-  result.addTypes(allResultTypes);
-  return success();
-}
-
-void InstanceChoiceOp::print(OpAsmPrinter &p) {
-  p << ' ';
-  p.printAttributeWithoutType(getInstanceNameAttr());
-  if (auto attr = getInnerSymAttr()) {
-    p << " sym ";
-    attr.print(p);
-  }
-  p << " option " << getOptionNameAttr() << ' ';
-
-  auto moduleNames = getModuleNamesAttr();
-  auto caseNames = getCaseNamesAttr();
-  assert(moduleNames.size() == caseNames.size() + 1);
-
-  p.printAttributeWithoutType(moduleNames[0]);
-  for (size_t i = 0, n = caseNames.size(); i < n; ++i) {
-    p << " or ";
-    p.printAttributeWithoutType(moduleNames[i + 1]);
-    p << " if ";
-    p.printAttributeWithoutType(caseNames[i]);
-  }
-
-  printOptionalParameterList(p, *this, getParameters());
-  printInputPortList(p, *this, getInputs(), getInputs().getTypes(),
-                     getArgNames());
-  p << " -> ";
-  printOutputPortList(p, *this, getResultTypes(), getResultNames());
-
-  p.printOptionalAttrDict(
-      (*this)->getAttrs(),
-      /*elidedAttrs=*/{"instanceName",
-                       InnerSymbolTable::getInnerSymbolAttrName(),
-                       "moduleNames", "caseNames", "argNames", "resultNames",
-                       "parameters", "optionName"});
-}
-
-ArrayAttr InstanceChoiceOp::getReferencedModuleNamesAttr() {
-  SmallVector<Attribute> moduleNames;
-  for (Attribute attr : getModuleNamesAttr()) {
-    moduleNames.push_back(cast<FlatSymbolRefAttr>(attr).getAttr());
-  }
-  return ArrayAttr::get(getContext(), moduleNames);
-}
-
-//===----------------------------------------------------------------------===//
 // HWOutputOp
 //===----------------------------------------------------------------------===//
 
@@ -1799,7 +1712,16 @@ ParseResult ArrayCreateOp::parse(OpAsmParser &parser, OperationState &result) {
   if (operands.size() == 0)
     return parser.emitError(inputOperandsLoc,
                             "Cannot construct an array of length 0");
-  result.addTypes({ArrayType::get(elemType, operands.size())});
+
+  // Check for optional result type: " -> <type>"
+  Type resultType;
+  if (parser.parseOptionalArrow().succeeded()) {
+    if (parser.parseType(resultType))
+      return failure();
+    result.addTypes(resultType);
+  } else {
+    result.addTypes({ArrayType::get(elemType, operands.size())});
+  }
 
   for (auto operand : operands)
     if (parser.resolveOperand(operand, elemType, result.operands))
@@ -1812,6 +1734,12 @@ void ArrayCreateOp::print(OpAsmPrinter &p) {
   p.printOperands(getInputs());
   p.printOptionalAttrDict((*this)->getAttrs());
   p << " : " << getInputs()[0].getType();
+
+  // Print optional result type if it's not the default constructed type
+  Type expectedType =
+      ArrayType::get(getInputs()[0].getType(), getInputs().size());
+  if (getType() != expectedType)
+    p << " -> " << getType();
 }
 
 void ArrayCreateOp::build(OpBuilder &b, OperationState &state,
@@ -1826,7 +1754,7 @@ void ArrayCreateOp::build(OpBuilder &b, OperationState &state,
 }
 
 LogicalResult ArrayCreateOp::verify() {
-  unsigned returnSize = cast<ArrayType>(getType()).getNumElements();
+  unsigned returnSize = hw::type_cast<ArrayType>(getType()).getNumElements();
   if (getInputs().size() != returnSize)
     return failure();
   return success();
@@ -2387,6 +2315,32 @@ OpFoldResult StructCreateOp::fold(FoldAdaptor adaptor) {
   return ArrayAttr::get(getContext(), inputs);
 }
 
+LogicalResult StructCreateOp::canonicalize(StructCreateOp op,
+                                           PatternRewriter &rewriter) {
+  // Fold away a struct_create whose inputs are struct_extract ops that
+  // reconstruct the same struct in field order from a single source value.
+  Value foldVal;
+  for (auto [i, operand] : llvm::enumerate(op.getInput())) {
+    auto extractOp = operand.getDefiningOp<StructExtractOp>();
+    if (!extractOp || extractOp.getFieldIndex() != i ||
+        extractOp.getInput().getType() != op.getType()) {
+      foldVal = {};
+      break;
+    }
+    if (i == 0) {
+      foldVal = extractOp.getInput();
+    } else if (extractOp.getInput() != foldVal) {
+      foldVal = {};
+      break;
+    }
+  }
+  if (foldVal && foldVal != op.getResult()) {
+    rewriter.replaceOp(op, foldVal);
+    return success();
+  }
+  return failure();
+}
+
 //===----------------------------------------------------------------------===//
 // StructExplodeOp
 //===----------------------------------------------------------------------===//
@@ -2805,7 +2759,7 @@ void UnionExtractOp::print(OpAsmPrinter &printer) {
 
 LogicalResult UnionExtractOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   Adaptor adaptor(operands, attrs, properties, regions);
   auto unionElements =
@@ -2828,6 +2782,41 @@ void UnionExtractOp::build(OpBuilder &odsBuilder, OperationState &odsState,
   assert(fieldIndex.has_value() && "field name not found in aggregate type");
   auto resultType = unionType.getElements()[*fieldIndex].type;
   build(odsBuilder, odsState, resultType, input, *fieldIndex);
+}
+
+LogicalResult UnionExtractOp::canonicalize(UnionExtractOp extractOp,
+                                           PatternRewriter &rewriter) {
+  // hw.union_extract("F1", hw.union_create("F2", a)) -> a, if F1 and F2 map to
+  // the same bits
+  if (auto createOp = extractOp.getInput().getDefiningOp<UnionCreateOp>()) {
+    if (createOp.getInput().getType() == extractOp.getType() &&
+        createOp.getInput() != extractOp.getResult()) {
+      auto unionTypeElts =
+          cast<UnionType>(extractOp.getInput().getType()).getElements();
+      if (unionTypeElts[createOp.getFieldIndex()].offset ==
+          unionTypeElts[extractOp.getFieldIndex()].offset) {
+        rewriter.replaceOp(extractOp, createOp.getInput());
+        return success();
+      }
+    }
+  }
+  // Forward bitcasts if the extract covers the entire union
+  if (auto bitcastOp = extractOp.getInput().getDefiningOp<BitcastOp>()) {
+    auto inputWidth = getBitWidth(bitcastOp.getInput().getType());
+    assert(inputWidth >= 0 &&
+           inputWidth == getBitWidth(extractOp.getInput().getType()) &&
+           "bitcast does not cover entire union");
+    if (inputWidth == getBitWidth(extractOp.getType())) {
+      auto loc = FusedLoc::get(rewriter.getContext(),
+                               {bitcastOp.getLoc(), extractOp.getLoc()});
+      auto newBitcast = rewriter.createOrFold<BitcastOp>(
+          loc, extractOp.getType(), bitcastOp.getInput());
+      rewriter.replaceOp(extractOp, newBitcast);
+      return success();
+    }
+  }
+
+  return failure();
 }
 
 //===----------------------------------------------------------------------===//
@@ -3071,14 +3060,21 @@ void ArrayInjectOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 // TypedeclOp
 //===----------------------------------------------------------------------===//
 
+LogicalResult TypedeclOp::verify() {
+  if (!isa_and_nonnull<hw::TypeScopeLike>(getOperation()->getParentOp()))
+    return emitOpError("expects parent op to be a type scope, such as "
+                       "'hw.type_scope' or 'sv.package'");
+  return success();
+}
+
 StringRef TypedeclOp::getPreferredName() {
   return getVerilogName().value_or(getName());
 }
 
 Type TypedeclOp::getAliasType() {
-  auto parentScope = cast<hw::TypeScopeOp>(getOperation()->getParentOp());
+  auto parentScope = cast<hw::TypeScopeLike>(getOperation()->getParentOp());
   return hw::TypeAliasType::get(
-      SymbolRefAttr::get(parentScope.getSymNameAttr(),
+      SymbolRefAttr::get(parentScope.getNameAttr(),
                          {FlatSymbolRefAttr::get(*this)}),
       getType());
 }
@@ -3087,12 +3083,32 @@ Type TypedeclOp::getAliasType() {
 // BitcastOp
 //===----------------------------------------------------------------------===//
 
-OpFoldResult BitcastOp::fold(FoldAdaptor) {
+OpFoldResult BitcastOp::fold(FoldAdaptor adaptor) {
   // Identity.
   // bitcast(%a) : A -> A ==> %a
   if (getOperand().getType() == getType())
     return getOperand();
 
+  // bitcast(int_constant)
+  if (auto intAttr = dyn_cast_or_null<IntegerAttr>(adaptor.getInput())) {
+    ArrayAttr arrVal;
+    if (succeeded(apIntToAggregateAttr(getType(), intAttr.getValue(), arrVal)))
+      return arrVal;
+  }
+
+  // bitcast(aggregate_constant)
+  if (auto arrayAttr = dyn_cast_or_null<ArrayAttr>(adaptor.getInput())) {
+    APInt intVal;
+    if (succeeded(
+            aggregateAttrToAPInt(getInput().getType(), arrayAttr, intVal))) {
+      if (auto intType = dyn_cast<IntegerType>(getType()))
+        return IntegerAttr::get(intType, intVal);
+
+      ArrayAttr arrVal;
+      if (succeeded(apIntToAggregateAttr(getType(), intVal, arrVal)))
+        return arrVal;
+    }
+  }
   return {};
 }
 
@@ -3401,7 +3417,8 @@ void HierPathOp::print(OpAsmPrinter &p) {
   p << " ";
 
   // Print visibility if present.
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility =
           getOperation()->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
@@ -3420,7 +3437,7 @@ void HierPathOp::print(OpAsmPrinter &p) {
   p << "]";
   p.printOptionalAttrDict(
       (*this)->getAttrs(),
-      {SymbolTable::getSymbolAttrName(), "namepath", visibilityAttrName});
+      {getSymNameAttrName(), "namepath", visibilityAttrName});
 }
 
 ParseResult HierPathOp::parse(OpAsmParser &parser, OperationState &result) {
@@ -3429,7 +3446,7 @@ ParseResult HierPathOp::parse(OpAsmParser &parser, OperationState &result) {
 
   // Parse the symbol name.
   StringAttr symName;
-  if (parser.parseSymbolName(symName, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(symName, getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 

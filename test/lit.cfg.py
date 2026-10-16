@@ -19,10 +19,12 @@ from lit.llvm.subst import FindTool
 # name: The name of this test suite.
 config.name = 'CIRCT'
 
-config.test_format = lit.formats.ShTest(not llvm_config.use_lit_shell)
+config.test_format = lit.formats.ShTest()
 
 # suffixes: A list of file extensions to treat as test files.
-config.suffixes = ['.aag', '.td', '.mlir', '.ll', '.fir', '.sv', '.test']
+config.suffixes = [
+    '.aag', '.td', '.mlir', '.lib', '.ll', '.fir', '.sv', '.test'
+]
 
 # test_source_root: The root path where tests are located.
 config.test_source_root = os.path.dirname(__file__)
@@ -33,6 +35,8 @@ config.test_exec_root = os.path.join(config.circt_obj_root, 'test')
 config.substitutions.append(('%PATH%', config.environment['PATH']))
 config.substitutions.append(('%shlibext', config.llvm_shlib_ext))
 config.substitutions.append(('%shlibdir', config.circt_shlib_dir))
+if config.python_executable:
+  config.substitutions.append(('%PYTHON%', f'"{config.python_executable}"'))
 
 llvm_config.with_system_environment(['HOME', 'INCLUDE', 'LIB', 'TMP', 'TEMP'])
 
@@ -60,10 +64,10 @@ tool_dirs = [
 tools = [
     'arcilator', 'circt-as', 'circt-bmc', 'circt-capi-synth-test',
     'circt-capi-ir-test', 'circt-capi-om-test', 'circt-capi-firrtl-test',
-    'circt-capi-firtool-test', 'circt-capi-rtg-test', 'circt-capi-rtgtest-test',
-    'circt-capi-support-test', 'circt-dis', 'circt-lec', 'circt-reduce',
-    'circt-synth', 'circt-test', 'circt-translate', 'domaintool', 'firld',
-    'firtool', 'hlstool', 'om-linker', 'kanagawatool'
+    'circt-capi-firtool-test', 'circt-capi-ltl-test', 'circt-capi-rtg-test',
+    'circt-capi-rtgtest-test', 'circt-capi-support-test', 'circt-dis',
+    'circt-lec', 'circt-reduce', 'circt-synth', 'circt-test', 'circt-translate',
+    'domaintool', 'firld', 'firtool', 'hlstool', 'om-linker', 'kanagawatool'
 ]
 
 if "CIRCT_OPT_CHECK_IR_ROUNDTRIP" in os.environ:
@@ -92,5 +96,11 @@ if config.slang_frontend_enabled:
   config.available_features.add('slang')
   tools.append('circt-verilog')
   tools.append('circt-verilog-lsp-server')
+
+if config.libfst_enabled:
+  config.available_features.add('libfst')
+
+if config.mlir_expensive_pattern_api_checks:
+  config.available_features.add('mlir-expensive-checks')
 
 llvm_config.add_tool_substitutions(tools, tool_dirs)

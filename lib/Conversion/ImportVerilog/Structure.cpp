@@ -7,16 +7,56 @@
 //===----------------------------------------------------------------------===//
 
 #include "ImportVerilogInternals.h"
+#include "circt/Support/FVInt.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/ClassSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
+#include "slang/syntax/AllSyntax.h"
+#include "slang/syntax/SyntaxVisitor.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 
 using namespace circt;
 using namespace ImportVerilog;
 
+static constexpr StringLiteral dpiExportAttrName = "circt.dpi.export";
+
 //===----------------------------------------------------------------------===//
 // Utilities
 //===----------------------------------------------------------------------===//
+
+/// Record `export "DPI-C"` directives in the given scope so that callable
+/// declarations can be tagged with the exported C name. Slang resolves the
+/// directives during elaboration but does not expose them on the subroutine
+/// symbols themselves, so walk the scope's syntax to recover them.
+static void recordDPIExportDirectives(Context &context,
+                                      const slang::ast::Scope &scope,
+                                      const slang::syntax::SyntaxNode *syntax) {
+  if (!syntax)
+    return;
+
+  auto visitor = slang::syntax::makeSyntaxVisitor(
+      [&](auto &visitor, const slang::syntax::DPIExportSyntax &exportSyntax) {
+        auto svName = exportSyntax.name.valueText();
+        if (svName.empty())
+          return;
+
+        const auto *symbol = scope.find(svName);
+        const auto *subroutine =
+            symbol ? symbol->as_if<slang::ast::SubroutineSymbol>() : nullptr;
+        if (!subroutine)
+          return;
+
+        auto cName = exportSyntax.c_identifier.valueText();
+        if (cName.empty())
+          cName = svName;
+        context.dpiExportCNames[subroutine] = std::string(cName);
+      },
+      [](auto &visitor, const slang::syntax::SyntaxNode &node) {
+        visitor.visitDefault(node);
+      });
+  syntax->visit(visitor);
+}
 
 static void guessNamespacePrefix(const slang::ast::Symbol &symbol,
                                  SmallString<64> &prefix) {
@@ -57,7 +97,9 @@ struct BaseVisitor {
 
   // Handle classes without parameters or specialized generic classes
   LogicalResult visit(const slang::ast::ClassType &classdecl) {
-    return context.convertClassDeclaration(classdecl);
+    if (failed(context.buildClassProperties(classdecl)))
+      return failure();
+    return context.materializeClassMethods(classdecl);
   }
 
   // GenericClassDefSymbol represents parameterized (template) classes, which
@@ -92,6 +134,11 @@ struct BaseVisitor {
     return success();
   }
 
+  // Handle UDP declarations.
+  LogicalResult visit(const slang::ast::PrimitiveSymbol &primitive) {
+    return context.convertUserDefinedPrimitiveDef(primitive);
+  }
+
   // Handle parameters.
   LogicalResult visit(const slang::ast::ParameterSymbol &param) {
     visitParameter(param);
@@ -114,8 +161,10 @@ struct BaseVisitor {
         context.materializeConstant(param.getValue(), param.getType(), loc);
     if (!value)
       return;
-    if (builder.getInsertionBlock()->getParentOp() == context.intoModuleOp)
-      context.orderedRootOps.insert({param.location, value.getDefiningOp()});
+    if (builder.getInsertionBlock()->getParentOp() == context.intoModuleOp) {
+      auto key = LocationKey::get(param.location, context.sourceManager);
+      context.orderedRootOps.insert({key, value.getDefiningOp()});
+    }
 
     // Prefix the parameter name with the surrounding namespace to create
     // somewhat sane names in the IR.
@@ -145,7 +194,9 @@ struct RootVisitor : public BaseVisitor {
 
   // Handle functions and tasks.
   LogicalResult visit(const slang::ast::SubroutineSymbol &subroutine) {
-    return context.convertFunction(subroutine);
+    if (!context.declareFunction(subroutine))
+      return failure();
+    return success();
   }
 
   // Handle global variables.
@@ -174,7 +225,9 @@ struct PackageVisitor : public BaseVisitor {
 
   // Handle functions and tasks.
   LogicalResult visit(const slang::ast::SubroutineSymbol &subroutine) {
-    return context.convertFunction(subroutine);
+    if (!context.declareFunction(subroutine))
+      return failure();
+    return success();
   }
 
   // Handle global variables.
@@ -265,6 +318,9 @@ struct ModuleVisitor : public BaseVisitor {
   // Skip ports which are already handled by the module itself.
   LogicalResult visit(const slang::ast::PortSymbol &) { return success(); }
   LogicalResult visit(const slang::ast::MultiPortSymbol &) { return success(); }
+  LogicalResult visit(const slang::ast::InterfacePortSymbol &) {
+    return success();
+  }
 
   // Skip genvars.
   LogicalResult visit(const slang::ast::GenvarSymbol &genvarNode) {
@@ -280,6 +336,115 @@ struct ModuleVisitor : public BaseVisitor {
     return success();
   }
 
+  // Expand an interface instance into individual variable/net ops
+  // in the enclosing module. Each signal declared in the interface body becomes
+  // a separate op, named with the instance name as a prefix.
+  LogicalResult
+  expandInterfaceInstance(const slang::ast::InstanceSymbol &instNode) {
+    auto prefix = (Twine(blockNamePrefix) + instNode.name + "_").str();
+    auto lowering = std::make_unique<InterfaceLowering>();
+    Context::ValueSymbolScope scope(context.valueSymbols);
+
+    auto recordMember = [&](const slang::ast::Symbol &sym,
+                            Value value) -> void {
+      lowering->expandedMembers[&sym] = value;
+      auto nameAttr = builder.getStringAttr(sym.name);
+      lowering->expandedMembersByName[nameAttr] = value;
+      if (auto *valueSym = sym.as_if<slang::ast::ValueSymbol>())
+        context.valueSymbols.insert(valueSym, value);
+    };
+
+    for (const auto &member : instNode.body.members()) {
+      // Error on nested interface instances.
+      if (const auto *nestedInst = member.as_if<slang::ast::InstanceSymbol>()) {
+        if (nestedInst->body.getDefinition().definitionKind ==
+            slang::ast::DefinitionKind::Interface)
+          return mlir::emitError(loc)
+                 << "nested interface instances are not supported: `"
+                 << nestedInst->name << "` inside `" << instNode.name << "`";
+      }
+      // Expand variables.
+      if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+        auto loweredType = context.convertType(*var->getDeclaredType());
+        if (!loweredType)
+          return failure();
+        auto varOp = moore::VariableOp::create(
+            builder, loc,
+            moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
+            builder.getStringAttr(Twine(prefix) + StringRef(var->name)),
+            Value());
+        recordMember(*var, varOp);
+        continue;
+      }
+      // Expand nets
+      if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
+        auto loweredType = context.convertType(*net->getDeclaredType());
+        if (!loweredType)
+          return failure();
+        auto netKind = convertNetKind(net->netType.netKind);
+        if (netKind == moore::NetKind::Interconnect ||
+            netKind == moore::NetKind::UserDefined ||
+            netKind == moore::NetKind::Unknown)
+          return mlir::emitError(loc, "unsupported net kind `")
+                 << net->netType.name << "`";
+        auto netOp = moore::NetOp::create(
+            builder, loc,
+            moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
+            builder.getStringAttr(Twine(prefix) + StringRef(net->name)),
+            netKind, Value());
+        recordMember(*net, netOp);
+        continue;
+      }
+      // Silently skip other members (modports, parameters , etc.)
+    }
+
+    // Record interface ports by mapping them to their connected expressions.
+    // This is required for virtual interface usage (e.g. `vif.clk`) and for
+    // modports that reference interface ports.
+    for (const auto *con : instNode.getPortConnections()) {
+      const auto *expr = con->getExpression();
+      const auto *port = con->port.as_if<slang::ast::PortSymbol>();
+      if (!port)
+        continue;
+      if (!expr) {
+        // Leave unconnected interface ports unresolved for now.
+        continue;
+      }
+
+      Value lvalue = context.convertLvalueExpression(*expr);
+      if (!lvalue)
+        return failure();
+
+      recordMember(*port, lvalue);
+      if (port->internalSymbol) {
+        recordMember(*port->internalSymbol, lvalue);
+      }
+    }
+
+    // Lower executable interface body members now that all interface signals
+    // and port bindings are available in the scoped `valueSymbols` table.
+    for (const auto &member : instNode.body.members()) {
+      switch (member.kind) {
+      case slang::ast::SymbolKind::ContinuousAssign:
+      case slang::ast::SymbolKind::ProceduralBlock:
+      case slang::ast::SymbolKind::StatementBlock:
+        break;
+      default:
+        continue;
+      }
+      auto memberLoc = context.convertLocation(member.location);
+      if (failed(member.visit(ModuleVisitor(context, memberLoc, prefix))))
+        return failure();
+      if (failed(context.flushPendingMonitors()))
+        return failure();
+    }
+
+    context.interfaceInstanceStorage.push_back(std::move(lowering));
+    context.interfaceInstances.insert(
+        &instNode, context.interfaceInstanceStorage.back().get());
+    return success();
+  }
+
   // Handle instances.
   LogicalResult visit(const slang::ast::InstanceSymbol &instNode) {
     using slang::ast::ArgumentDirection;
@@ -287,7 +452,25 @@ struct ModuleVisitor : public BaseVisitor {
     using slang::ast::MultiPortSymbol;
     using slang::ast::PortSymbol;
 
-    auto *moduleLowering = context.convertModuleHeader(&instNode.body);
+    if (context.predeclaredInstances.contains(&instNode))
+      return success();
+
+    // Always operate on the canonical instance body if there is one.
+    // This means any symbols we record will be the symbols from the
+    // canonical body, which will match up with the symbols encountered
+    // by analyses which visit the canonical bodies.
+    const slang::ast::InstanceBodySymbol *body = getCanonicalBody(instNode);
+
+    // Interface instances are expanded inline into individual variable/net ops
+    // rather than creating a moore.instance op.
+    auto defKind = body->getDefinition().definitionKind;
+    if (defKind == slang::ast::DefinitionKind::Interface) {
+      if (context.interfaceInstances.lookup(&instNode))
+        return success();
+      return expandInterfaceInstance(instNode);
+    }
+
+    auto *moduleLowering = context.convertModuleHeader(body);
     if (!moduleLowering)
       return failure();
     auto module = moduleLowering->op;
@@ -302,6 +485,11 @@ struct ModuleVisitor : public BaseVisitor {
     // ports with their corresponding connection.
     SmallDenseMap<const PortSymbol *, Value> portValues;
     portValues.reserve(moduleType.getNumPorts());
+
+    // Map each InterfacePortSymbol to the connected interface instance.
+    SmallDenseMap<const slang::ast::InterfacePortSymbol *,
+                  const slang::ast::InstanceSymbol *>
+        ifaceConnMap;
 
     for (const auto *con : instNode.getPortConnections()) {
       const auto *expr = con->getExpression();
@@ -348,11 +536,32 @@ struct ModuleVisitor : public BaseVisitor {
         case ArgumentDirection::Out:
           continue;
 
-        // TODO: Mark Inout port as unsupported and it will be supported later.
-        default:
-          return mlir::emitError(loc)
-                 << "unsupported port `" << port->name << "` ("
-                 << slang::ast::toString(port->kind) << ")";
+        case ArgumentDirection::InOut:
+        case ArgumentDirection::Ref: {
+          auto refType = moore::RefType::get(
+              cast<moore::UnpackedType>(context.convertType(port->getType())));
+
+          if (const auto *net =
+                  port->internalSymbol->as_if<slang::ast::NetSymbol>()) {
+            auto netOp = moore::NetOp::create(
+                builder, loc, refType,
+                StringAttr::get(builder.getContext(), net->name),
+                convertNetKind(net->netType.netKind), nullptr);
+            portValues.insert({port, netOp});
+          } else if (const auto *var =
+                         port->internalSymbol
+                             ->as_if<slang::ast::VariableSymbol>()) {
+            auto varOp = moore::VariableOp::create(
+                builder, loc, refType,
+                StringAttr::get(builder.getContext(), var->name), nullptr);
+            portValues.insert({port, varOp});
+          } else {
+            return mlir::emitError(loc)
+                   << "unsupported internal symbol for unconnected port `"
+                   << port->name << "`";
+          }
+          continue;
+        }
         }
       }
 
@@ -374,6 +583,18 @@ struct ModuleVisitor : public BaseVisitor {
         if (auto *existingPort =
                 moduleLowering->portsBySyntaxNode.lookup(con->port.getSyntax()))
           port = existingPort;
+
+        // IEEE 1800-2017 §23.3.3 requires `inout` port connections to be direct
+        // connections, which does not allow for type conversion.
+        if (port->direction == ArgumentDirection::InOut) {
+          auto portType = moore::RefType::get(
+              cast<moore::UnpackedType>(context.convertType(port->getType())));
+          if (value.getType() != portType)
+            return mlir::emitError(loc)
+                   << "inout port `" << port->name << "` expects " << portType
+                   << " but is connected to " << value.getType();
+        }
+
         portValues.insert({port, value});
         continue;
       }
@@ -408,6 +629,18 @@ struct ModuleVisitor : public BaseVisitor {
         continue;
       }
 
+      // Interface ports: record the connected interface instance for later
+      // resolution via InterfaceLowering.
+      if (const auto *ifacePort =
+              con->port.as_if<slang::ast::InterfacePortSymbol>()) {
+        auto ifaceConn = con->getIfaceConn();
+        const auto *connInst =
+            ifaceConn.first->as_if<slang::ast::InstanceSymbol>();
+        if (connInst)
+          ifaceConnMap[ifacePort] = connInst;
+        continue;
+      }
+
       mlir::emitError(loc) << "unsupported instance port `" << con->port.name
                            << "` (" << slang::ast::toString(con->port.kind)
                            << ")";
@@ -415,46 +648,145 @@ struct ModuleVisitor : public BaseVisitor {
     }
 
     // Match the module's ports up with the port values determined above.
-    SmallVector<Value> inputValues;
-    SmallVector<Value> outputValues;
-    inputValues.reserve(moduleType.getNumInputs());
-    outputValues.reserve(moduleType.getNumOutputs());
+    // Values are placed by slot index so regular and expanded
+    // interface-modport ports interleave in declaration order.
+    SmallVector<Value> inputValues(moduleLowering->numExplicitInputs);
+    SmallVector<Value> outputValues(moduleLowering->numExplicitOutputs);
 
     for (auto &port : moduleLowering->ports) {
       auto value = portValues.lookup(&port.ast);
       if (port.ast.direction == ArgumentDirection::Out)
-        outputValues.push_back(value);
+        outputValues[*port.outputIdx] = value;
       else
-        inputValues.push_back(value);
+        inputValues[*port.inputIdx] = value;
     }
 
-    // Insert conversions for input ports.
+    // Resolve flattened interface port values. For each flattened port,
+    // look up the connected interface instance's InterfaceLowering and
+    // find the body member's expanded SSA value.
+    for (auto &fp : moduleLowering->ifacePorts) {
+      if (!fp.bodySym || !fp.origin)
+        continue;
+      // Find which interface instance is connected to this port.
+      auto it = ifaceConnMap.find(fp.origin);
+      if (it == ifaceConnMap.end()) {
+        mlir::emitError(loc)
+            << "no interface connection for port `" << fp.name << "`";
+        return failure();
+      }
+      const auto *connInst = it->second;
+      // Look up the InterfaceLowering for that instance.
+      auto *ifaceLowering = context.interfaceInstances.lookup(connInst);
+      if (!ifaceLowering) {
+        mlir::emitError(loc)
+            << "interface instance `" << connInst->name << "` was not expanded";
+        return failure();
+      }
+      // Find the expanded SSA value for this body member.
+      auto valIt = ifaceLowering->expandedMembers.find(fp.bodySym);
+      if (valIt == ifaceLowering->expandedMembers.end()) {
+        mlir::emitError(loc)
+            << "unresolved interface port signal `" << fp.name << "`";
+        return failure();
+      }
+      Value val = valIt->second;
+      if (fp.direction == hw::ModulePort::Output) {
+        outputValues[*fp.outputIdx] = val;
+      } else {
+        // For input ports, if the value is a ref (from VariableOp/NetOp),
+        // read it to get the rvalue, unless the port itself expects a ref.
+        if (isa<moore::RefType>(val.getType()) && !isa<moore::RefType>(fp.type))
+          val = moore::ReadOp::create(builder, loc, val);
+        inputValues[*fp.inputIdx] = val;
+      }
+    }
+
+    // Insert conversions for input ports. Unfilled slots (e.g. unresolved
+    // interface-modport ports) are reported by the null-check loop below.
     for (auto [value, type] :
-         llvm::zip(inputValues, moduleType.getInputTypes()))
+         llvm::zip(inputValues, moduleType.getInputTypes())) {
+      if (!value)
+        continue;
       // TODO: This should honor signedness in the conversion.
       value = context.materializeConversion(type, value, false, value.getLoc());
+      if (!value)
+        return mlir::emitError(loc) << "unsupported port";
+    }
 
     // Here we use the hierarchical value recorded in `Context::valueSymbols`.
     // Then we pass it as the input port with the ref<T> type of the instance.
-    for (const auto &hierPath : context.hierPaths[&instNode.body])
-      if (auto hierValue = context.valueSymbols.lookup(hierPath.valueSym);
-          hierPath.hierName && hierPath.direction == ArgumentDirection::In)
-        inputValues.push_back(hierValue);
+    // Note that `body` is always the canonical instance body here and in the
+    // `hierPaths` keys.
+    for (const auto &hierPath : context.hierPaths[body]) {
+      assert(!hierPath.valueSyms.empty() && "hierPath must have valueSyms");
+      if (!hierPath.hierName || hierPath.direction != ArgumentDirection::In)
+        continue;
+      // Which alias is bound in scope depends on which subtree the reference
+      // was observed in, so try them all; a null value is caught below.
+      Value hierValue;
+      for (auto &alias : hierPath.valueSyms)
+        if ((hierValue = context.valueSymbols.lookup(alias.first)))
+          break;
+      inputValues.push_back(hierValue);
+    }
+
+    // Check that all input values are non-null before creating the instance.
+    for (auto value : inputValues)
+      if (!value)
+        return mlir::emitError(loc) << "unsupported port";
+
+    // Determine the name of the instance. Slang clears the name of instance
+    // array elements during elaboration; only the outermost array symbol
+    // retains the name written in the source. Reconstruct per-element names by
+    // appending the source index of each array dimension to the array name,
+    // such that `foo u [2:0][1:0]` produces `u_0_0`, `u_0_1`, `u_1_0`, etc.
+    // This mirrors the naming scheme used for for-generate blocks.
+    SmallString<64> instName(blockNamePrefix);
+    if (instNode.arrayPath.empty()) {
+      instName += instNode.name;
+    } else {
+      instName += instNode.getArrayName();
+      slang::SmallVector<slang::ConstantRange, 4> dims;
+      instNode.getArrayDimensions(dims);
+      for (auto [dim, index] : llvm::zip(dims, instNode.arrayPath)) {
+        instName += '_';
+        Twine(dim.lower() + int32_t(index)).toVector(instName);
+      }
+    }
 
     // Create the instance op itself.
     auto inputNames = builder.getArrayAttr(moduleType.getInputNames());
     auto outputNames = builder.getArrayAttr(moduleType.getOutputNames());
     auto inst = moore::InstanceOp::create(
         builder, loc, moduleType.getOutputTypes(),
-        builder.getStringAttr(Twine(blockNamePrefix) + instNode.name),
+        builder.getStringAttr(instName),
         FlatSymbolRefAttr::get(module.getSymNameAttr()), inputValues,
         inputNames, outputNames);
 
+    // An alias belongs to this instance if the body containing its symbol is
+    // nested anywhere under the instance in the elaborated tree.
+    auto aliasReachedThroughInstance =
+        [&](const slang::ast::InstanceBodySymbol *aliasBody) {
+          for (auto *b = aliasBody; b && b->parentInstance;
+               b = b->parentInstance->getParentScope()->getContainingInstance())
+            if (b->parentInstance == &instNode)
+              return true;
+          return false;
+        };
+
     // Record instance's results generated by hierarchical names.
-    for (const auto &hierPath : context.hierPaths[&instNode.body])
-      if (hierPath.idx && hierPath.direction == ArgumentDirection::Out)
-        context.valueSymbols.insert(hierPath.valueSym,
-                                    inst->getResult(*hierPath.idx));
+    // Store in both valueSymbols (for same-scope lookups) and the persistent
+    // hierValueSymbols map (for cross-scope lookups from other modules).
+    // The hierValueSymbols key is {&instNode, hierName} to ensure
+    // instance-specific resolution (e.g., p1 vs p2 get separate entries).
+    for (const auto &hierPath : context.hierPaths[body])
+      if (hierPath.idx && hierPath.direction == ArgumentDirection::Out) {
+        auto result = inst->getResult(*hierPath.idx);
+        for (auto &alias : hierPath.valueSyms)
+          if (aliasReachedThroughInstance(alias.second))
+            context.valueSymbols.insert(alias.first, result);
+        context.hierValueSymbols[{&instNode, hierPath.hierName}] = result;
+      }
 
     // Assign output values from the instance to the connected expression.
     for (auto [lvalue, output] : llvm::zip(outputValues, inst.getOutputs())) {
@@ -464,6 +796,8 @@ struct ModuleVisitor : public BaseVisitor {
       auto dstType = cast<moore::RefType>(lvalue.getType()).getNestedType();
       // TODO: This should honor signedness in the conversion.
       rvalue = context.materializeConversion(dstType, rvalue, false, loc);
+      if (!rvalue)
+        return failure();
       moore::ContinuousAssignOp::create(builder, loc, lvalue, rvalue);
     }
 
@@ -472,51 +806,48 @@ struct ModuleVisitor : public BaseVisitor {
 
   // Handle variables.
   LogicalResult visit(const slang::ast::VariableSymbol &varNode) {
-    auto loweredType = context.convertType(*varNode.getDeclaredType());
-    if (!loweredType)
-      return failure();
+    auto ref = context.valueSymbols.lookup(&varNode);
+    if (!ref)
+      return mlir::emitError(loc)
+             << "internal error: missing predeclared variable `" << varNode.name
+             << "`";
 
-    Value initial;
+    auto varOp = ref.getDefiningOp<moore::VariableOp>();
+    if (!varOp)
+      return mlir::emitError(loc)
+             << "internal error: predeclared variable `" << varNode.name
+             << "` is not a moore.variable";
+
     if (const auto *init = varNode.getInitializer()) {
-      initial = context.convertRvalueExpression(*init, loweredType);
+      auto loweredType = cast<moore::RefType>(ref.getType()).getNestedType();
+      auto initial = context.convertRvalueExpression(*init, loweredType);
       if (!initial)
         return failure();
+      varOp.getInitialMutable().assign(initial);
     }
 
-    auto varOp = moore::VariableOp::create(
-        builder, loc,
-        moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
-        builder.getStringAttr(Twine(blockNamePrefix) + varNode.name), initial);
-    context.valueSymbols.insert(&varNode, varOp);
     return success();
   }
 
   // Handle nets.
   LogicalResult visit(const slang::ast::NetSymbol &netNode) {
-    auto loweredType = context.convertType(*netNode.getDeclaredType());
-    if (!loweredType)
-      return failure();
+    auto ref = context.valueSymbols.lookup(&netNode);
+    if (!ref)
+      return mlir::emitError(loc) << "internal error: missing predeclared net `"
+                                  << netNode.name << "`";
 
-    Value assignment;
+    auto netOp = ref.getDefiningOp<moore::NetOp>();
+    if (!netOp)
+      return mlir::emitError(loc) << "internal error: predeclared net `"
+                                  << netNode.name << "` is not a moore.net";
+
     if (const auto *init = netNode.getInitializer()) {
-      assignment = context.convertRvalueExpression(*init, loweredType);
+      auto loweredType = cast<moore::RefType>(ref.getType()).getNestedType();
+      auto assignment = context.convertRvalueExpression(*init, loweredType);
       if (!assignment)
         return failure();
+      netOp.getAssignmentMutable().assign(assignment);
     }
-
-    auto netkind = convertNetKind(netNode.netType.netKind);
-    if (netkind == moore::NetKind::Interconnect ||
-        netkind == moore::NetKind::UserDefined ||
-        netkind == moore::NetKind::Unknown)
-      return mlir::emitError(loc, "unsupported net kind `")
-             << netNode.netType.name << "`";
-
-    auto netOp = moore::NetOp::create(
-        builder, loc,
-        moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
-        builder.getStringAttr(Twine(blockNamePrefix) + netNode.name), netkind,
-        assignment);
-    context.valueSymbols.insert(&netNode, netOp);
     return success();
   }
 
@@ -535,14 +866,16 @@ struct ModuleVisitor : public BaseVisitor {
 
     // Handle delayed assignments.
     if (auto *timingCtrl = assignNode.getDelay()) {
-      auto *ctrl = timingCtrl->as_if<slang::ast::DelayControl>();
-      assert(ctrl && "slang guarantees this to be a simple delay");
-      auto delay = context.convertRvalueExpression(
-          ctrl->expr, moore::TimeType::get(builder.getContext()));
-      if (!delay)
-        return failure();
-      moore::DelayedContinuousAssignOp::create(builder, loc, lhs, rhs, delay);
-      return success();
+      if (auto *ctrl = timingCtrl->as_if<slang::ast::DelayControl>()) {
+        auto delay = context.convertRvalueExpression(
+            ctrl->expr, moore::TimeType::get(builder.getContext()));
+        if (!delay)
+          return failure();
+        moore::DelayedContinuousAssignOp::create(builder, loc, lhs, rhs, delay);
+        return success();
+      }
+      mlir::emitError(loc) << "unsupported delay with rise/fall/turn-off";
+      return failure();
     }
 
     // Otherwise this is a regular assignment.
@@ -553,10 +886,14 @@ struct ModuleVisitor : public BaseVisitor {
   // Handle procedures.
   LogicalResult convertProcedure(moore::ProcedureKind kind,
                                  const slang::ast::Statement &body) {
+    if (body.as_if<slang::ast::ConcurrentAssertionStatement>())
+      return context.convertStatement(body);
     auto procOp = moore::ProcedureOp::create(builder, loc, kind);
     OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointToEnd(&procOp.getBody().emplaceBlock());
     Context::ValueSymbolScope scope(context.valueSymbols);
+    Context::VirtualInterfaceMemberScope vifMemberScope(
+        context.virtualIfaceMembers);
     if (failed(context.convertStatement(body)))
       return failure();
     if (builder.getBlock())
@@ -565,6 +902,13 @@ struct ModuleVisitor : public BaseVisitor {
   }
 
   LogicalResult visit(const slang::ast::ProceduralBlockSymbol &procNode) {
+    // Slang wraps module-level concurrent assertions in a synthetic `always`
+    // procedure. The assertion is self-clocked, so it needs no process.
+    if (auto *syntax = procNode.getSyntax();
+        syntax &&
+        syntax->kind == slang::syntax::SyntaxKind::ConcurrentAssertionMember)
+      return context.convertStatement(procNode.getBody());
+
     // Detect `always @(*) <stmt>` and convert to `always_comb <stmt>` if
     // requested by the user.
     if (context.options.lowerAlwaysAtStarAsComb) {
@@ -649,9 +993,35 @@ struct ModuleVisitor : public BaseVisitor {
     return success();
   }
 
+  // Ignore clocking blocks. The clocking is already inferred by slang at
+  // each use.
+  LogicalResult visit(const slang::ast::ClockingBlockSymbol &) {
+    return success();
+  }
+
+  // Ignore let declarations. Slang expands uses into AssertionInstance
+  // expressions, which are lowered when the use site is imported.
+  LogicalResult visit(const slang::ast::LetDeclSymbol &) { return success(); }
+
   // Handle functions and tasks.
   LogicalResult visit(const slang::ast::SubroutineSymbol &subroutine) {
-    return context.convertFunction(subroutine);
+    if (!context.declareFunction(subroutine))
+      return failure();
+    return success();
+  }
+
+  // Handle primitive instances.
+  LogicalResult visit(const slang::ast::PrimitiveInstanceSymbol &prim) {
+    return context.convertPrimitiveInstance(prim);
+  }
+
+  // Handle instance arrays.
+  LogicalResult visit(const slang::ast::InstanceArraySymbol &arrNode) {
+    // Slang already nicely unrolls these into distinct instances for us.
+    for (const auto *element : arrNode.elements)
+      if (failed(element->visit(*this)))
+        return failure();
+    return success();
   }
 
   /// Emit an error for all other members.
@@ -660,6 +1030,247 @@ struct ModuleVisitor : public BaseVisitor {
     mlir::emitError(loc, "unsupported module member: ")
         << slang::ast::toString(node.kind);
     return failure();
+  }
+};
+
+struct ModulePredeclaration {
+  Context &context;
+  OpBuilder &builder;
+
+  ModulePredeclaration(Context &context)
+      : context(context), builder(context.builder) {}
+
+  LogicalResult declareVariable(const slang::ast::VariableSymbol &varNode,
+                                Location loc, StringRef blockNamePrefix) {
+    auto loweredType = context.convertType(*varNode.getDeclaredType());
+    if (!loweredType)
+      return failure();
+
+    auto varOp = moore::VariableOp::create(
+        builder, loc,
+        moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
+        builder.getStringAttr(Twine(blockNamePrefix) + varNode.name), Value{});
+    context.valueSymbols.insert(&varNode, varOp);
+
+    const auto &canonTy = varNode.getType().getCanonicalType();
+    if (const auto *vi = canonTy.as_if<slang::ast::VirtualInterfaceType>())
+      if (failed(context.registerVirtualInterfaceMembers(varNode, *vi, loc)))
+        return failure();
+
+    return success();
+  }
+
+  LogicalResult declareNet(const slang::ast::NetSymbol &netNode, Location loc,
+                           StringRef blockNamePrefix) {
+    auto loweredType = context.convertType(*netNode.getDeclaredType());
+    if (!loweredType)
+      return failure();
+
+    auto netkind = convertNetKind(netNode.netType.netKind);
+    if (netkind == moore::NetKind::Interconnect ||
+        netkind == moore::NetKind::UserDefined ||
+        netkind == moore::NetKind::Unknown)
+      return mlir::emitError(loc, "unsupported net kind `")
+             << netNode.netType.name << "`";
+
+    auto netOp = moore::NetOp::create(
+        builder, loc,
+        moore::RefType::get(cast<moore::UnpackedType>(loweredType)),
+        builder.getStringAttr(Twine(blockNamePrefix) + netNode.name), netkind,
+        Value{});
+    context.valueSymbols.insert(&netNode, netOp);
+    return success();
+  }
+
+  SmallString<64>
+  getGenerateBlockPrefix(const slang::ast::GenerateBlockSymbol &genNode,
+                         StringRef blockNamePrefix) {
+    SmallString<64> prefix = blockNamePrefix;
+    if (!genNode.name.empty() ||
+        genNode.getParentScope()->asSymbol().kind !=
+            slang::ast::SymbolKind::GenerateBlockArray) {
+      prefix += genNode.getExternalName();
+      prefix += '.';
+    }
+    return prefix;
+  }
+
+  LogicalResult
+  predeclareStorageGenerateBlock(const slang::ast::GenerateBlockSymbol &genNode,
+                                 StringRef blockNamePrefix) {
+    if (genNode.isUninstantiated)
+      return success();
+    return predeclareStorageScope(
+        genNode, getGenerateBlockPrefix(genNode, blockNamePrefix));
+  }
+
+  LogicalResult predeclareInterfaceGenerateBlock(
+      const slang::ast::GenerateBlockSymbol &genNode,
+      StringRef blockNamePrefix) {
+    if (genNode.isUninstantiated)
+      return success();
+    return predeclareInterfaceScope(
+        genNode, getGenerateBlockPrefix(genNode, blockNamePrefix));
+  }
+
+  LogicalResult predeclareModuleInstanceGenerateBlock(
+      const slang::ast::GenerateBlockSymbol &genNode,
+      StringRef blockNamePrefix) {
+    if (genNode.isUninstantiated)
+      return success();
+    return predeclareModuleInstanceScope(
+        genNode, getGenerateBlockPrefix(genNode, blockNamePrefix));
+  }
+
+  LogicalResult predeclareGenerateBlockArray(
+      const slang::ast::GenerateBlockArraySymbol &genArrNode,
+      StringRef blockNamePrefix,
+      llvm::function_ref<LogicalResult(const slang::ast::GenerateBlockSymbol &,
+                                       StringRef)>
+          predeclareBlock) {
+    SmallString<64> prefix = blockNamePrefix;
+    prefix += genArrNode.getExternalName();
+    prefix += '_';
+    auto prefixBaseLen = prefix.size();
+
+    for (const auto *entry : genArrNode.entries) {
+      prefix.resize(prefixBaseLen);
+      if (entry->arrayIndex)
+        prefix += entry->arrayIndex->toString();
+      else
+        Twine(entry->constructIndex).toVector(prefix);
+      prefix += '.';
+
+      if (failed(predeclareBlock(*entry, prefix)))
+        return failure();
+    }
+    return success();
+  }
+
+  LogicalResult predeclareStorageMember(const slang::ast::Symbol &member,
+                                        StringRef blockNamePrefix) {
+    auto loc = context.convertLocation(member.location);
+    if (const auto *varNode = member.as_if<slang::ast::VariableSymbol>())
+      return declareVariable(*varNode, loc, blockNamePrefix);
+
+    if (const auto *netNode = member.as_if<slang::ast::NetSymbol>())
+      return declareNet(*netNode, loc, blockNamePrefix);
+
+    if (const auto *genNode = member.as_if<slang::ast::GenerateBlockSymbol>())
+      return predeclareStorageGenerateBlock(*genNode, blockNamePrefix);
+
+    if (const auto *genArrNode =
+            member.as_if<slang::ast::GenerateBlockArraySymbol>())
+      return predeclareGenerateBlockArray(
+          *genArrNode, blockNamePrefix,
+          [&](const slang::ast::GenerateBlockSymbol &gen, StringRef prefix) {
+            return predeclareStorageGenerateBlock(gen, prefix);
+          });
+
+    return success();
+  }
+
+  LogicalResult predeclareInterfaceMember(const slang::ast::Symbol &member,
+                                          StringRef blockNamePrefix) {
+    auto loc = context.convertLocation(member.location);
+    if (const auto *instNode = member.as_if<slang::ast::InstanceSymbol>()) {
+      if (instNode->body.getDefinition().definitionKind ==
+          slang::ast::DefinitionKind::Interface)
+        return ModuleVisitor(context, loc, blockNamePrefix)
+            .expandInterfaceInstance(*instNode);
+      return success();
+    }
+
+    if (const auto *genNode = member.as_if<slang::ast::GenerateBlockSymbol>())
+      return predeclareInterfaceGenerateBlock(*genNode, blockNamePrefix);
+
+    if (const auto *genArrNode =
+            member.as_if<slang::ast::GenerateBlockArraySymbol>())
+      return predeclareGenerateBlockArray(
+          *genArrNode, blockNamePrefix,
+          [&](const slang::ast::GenerateBlockSymbol &gen, StringRef prefix) {
+            return predeclareInterfaceGenerateBlock(gen, prefix);
+          });
+
+    return success();
+  }
+
+  LogicalResult predeclareModuleInstanceMember(const slang::ast::Symbol &member,
+                                               StringRef blockNamePrefix) {
+    auto loc = context.convertLocation(member.location);
+    if (const auto *instNode = member.as_if<slang::ast::InstanceSymbol>()) {
+      if (instNode->body.getDefinition().definitionKind !=
+          slang::ast::DefinitionKind::Interface) {
+        if (failed(
+                ModuleVisitor(context, loc, blockNamePrefix).visit(*instNode)))
+          return failure();
+        context.predeclaredInstances.insert(instNode);
+      }
+      return success();
+    }
+
+    if (const auto *arrNode = member.as_if<slang::ast::InstanceArraySymbol>()) {
+      for (const auto *element : arrNode->elements)
+        if (failed(predeclareModuleInstanceMember(*element, blockNamePrefix)))
+          return failure();
+      return success();
+    }
+
+    if (const auto *genNode = member.as_if<slang::ast::GenerateBlockSymbol>())
+      return predeclareModuleInstanceGenerateBlock(*genNode, blockNamePrefix);
+
+    if (const auto *genArrNode =
+            member.as_if<slang::ast::GenerateBlockArraySymbol>())
+      return predeclareGenerateBlockArray(
+          *genArrNode, blockNamePrefix,
+          [&](const slang::ast::GenerateBlockSymbol &gen, StringRef prefix) {
+            return predeclareModuleInstanceGenerateBlock(gen, prefix);
+          });
+
+    return success();
+  }
+
+  LogicalResult predeclareStorageScope(const slang::ast::Scope &scope,
+                                       StringRef blockNamePrefix) {
+    for (auto &member : scope.members())
+      if (failed(predeclareStorageMember(member, blockNamePrefix)))
+        return failure();
+    return success();
+  }
+
+  LogicalResult predeclareInterfaceScope(const slang::ast::Scope &scope,
+                                         StringRef blockNamePrefix) {
+    for (auto &member : scope.members())
+      if (failed(predeclareInterfaceMember(member, blockNamePrefix)))
+        return failure();
+    return success();
+  }
+
+  LogicalResult predeclareModuleInstanceScope(const slang::ast::Scope &scope,
+                                              StringRef blockNamePrefix) {
+    for (auto &member : scope.members())
+      if (failed(predeclareModuleInstanceMember(member, blockNamePrefix)))
+        return failure();
+    return success();
+  }
+
+  LogicalResult predeclareScope(const slang::ast::Scope &scope,
+                                StringRef blockNamePrefix) {
+    // First create variables and nets for the whole generated scope tree so
+    // later phases can bind port connections or hierarchical references to
+    // declarations that appear later in source.
+    if (failed(predeclareStorageScope(scope, blockNamePrefix)))
+      return failure();
+
+    // Then expand interface instances. Interface expansion may lower
+    // continuous assignments or procedures from the interface body, so all
+    // storage symbols must already be available.
+    if (failed(predeclareInterfaceScope(scope, blockNamePrefix)))
+      return failure();
+
+    // Finally instantiate modules. This makes later hierarchical references
+    // to instance internals available before earlier procedural blocks lower.
+    return predeclareModuleInstanceScope(scope, blockNamePrefix);
   }
 };
 } // namespace
@@ -677,19 +1288,37 @@ LogicalResult Context::convertCompilation() {
   // through parent scopes to find the time scale effective locally.
   auto prevTimeScale = timeScale;
   timeScale = root.getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
-  // First only to visit the whole AST to collect the hierarchical names without
-  // any operation creating.
+  // Analyze function captures upfront so that function declarations can be
+  // created with the correct signature including capture parameters.
+  SmallVector<AmbiguousHierCapture> ambiguousHierCaptures;
+  functionCaptures = analyzeFunctionCaptures(root, ambiguousHierCaptures);
+  for (auto &ambiguous : ambiguousHierCaptures) {
+    auto d = mlir::emitError(convertLocation(ambiguous.function->location))
+             << "hierarchical reference to `" << ambiguous.symbol->name
+             << "` is ambiguous: this function reaches it through more than "
+                "one instance of the same module, which is not yet supported";
+    d.attachNote(convertLocation(ambiguous.symbol->location))
+        << "symbol declared here";
+  }
+  if (!ambiguousHierCaptures.empty())
+    return failure();
+
+  // Visit the whole AST to collect the hierarchical names without any operation
+  // creating.
   for (auto *inst : root.topInstances)
-    if (failed(traverseInstanceBody(inst->body)))
-      return failure();
+    traverseInstanceBody(*inst);
+
+  // Analyze the compilation to infer clocks for assertion system calls
+  // using Slang's LRM clock inference.
+  populateSampledValueClocks();
 
   // Visit all top-level declarations in all compilation units. This does not
   // include instantiable constructs like modules, interfaces, and programs,
   // which are listed separately as top instances.
   for (auto *unit : root.compilationUnits) {
+    recordDPIExportDirectives(*this, *unit, unit->getSyntax());
     for (const auto &member : unit->members()) {
       auto loc = convertLocation(member.location);
       if (failed(member.visit(RootVisitor(*this, loc))))
@@ -698,16 +1327,45 @@ LogicalResult Context::convertCompilation() {
   }
 
   // Prime the root definition worklist by adding all the top-level modules.
+  // Interfaces are not lowered as modules; they are expanded inline at each
+  // use site, so skip them here.
   SmallVector<const slang::ast::InstanceSymbol *> topInstances;
-  for (auto *inst : root.topInstances)
-    if (!convertModuleHeader(&inst->body))
-      return failure();
+  for (auto *inst : root.topInstances) {
+    const slang::ast::InstanceBodySymbol *body = getCanonicalBody(*inst);
+    if (body->getDefinition().definitionKind !=
+        slang::ast::DefinitionKind::Interface)
+      if (!convertModuleHeader(body))
+        return failure();
+  }
 
   // Convert all the root module definitions.
   while (!moduleWorklist.empty()) {
     auto *module = moduleWorklist.front();
     moduleWorklist.pop();
     if (failed(convertModuleBody(module)))
+      return failure();
+  }
+
+  // It's possible that after converting modules, we haven't converted all
+  // methods yet, especially if they are unused. Do that in this pass.
+  SmallVector<const slang::ast::ClassType *, 16> classMethodWorklist;
+  classMethodWorklist.reserve(classes.size());
+  for (auto &kv : classes)
+    classMethodWorklist.push_back(kv.first);
+
+  for (auto *inst : classMethodWorklist) {
+    if (failed(materializeClassMethods(*inst)))
+      return failure();
+  }
+
+  // Define all function bodies. Functions are declared (and pushed onto the
+  // worklist) during module body conversion and class method materialization.
+  // Defining a function body may discover additional functions through call
+  // expressions, which are declared and added to the worklist on the fly.
+  while (!functionWorklist.empty()) {
+    auto *fn = functionWorklist.front();
+    functionWorklist.pop();
+    if (failed(defineFunction(*fn)))
       return failure();
   }
 
@@ -728,10 +1386,6 @@ LogicalResult Context::convertCompilation() {
   return success();
 }
 
-/// Convert a module and its ports to an empty module op in the IR. Also adds
-/// the op to the worklist of module bodies to be lowered. This acts like a
-/// module "declaration", allowing instances to already refer to a module even
-/// before its body has been lowered.
 ModuleLowering *
 Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   using slang::ast::ArgumentDirection;
@@ -744,56 +1398,10 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   // through parent scopes to find the time scale effective locally.
   auto prevTimeScale = timeScale;
   timeScale = module->getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
-  auto parameters = module->getParameters();
-  bool hasModuleSame = false;
-  // If there is already exist a module that has the same name with this
-  // module ,has the same parent scope and has the same parameters we can
-  // define this module is a duplicate module
-  for (auto const &existingModule : modules) {
-    if (module->getDeclaringDefinition() ==
-        existingModule.getFirst()->getDeclaringDefinition()) {
-      auto moduleParameters = existingModule.getFirst()->getParameters();
-      hasModuleSame = true;
-      for (auto it1 = parameters.begin(), it2 = moduleParameters.begin();
-           it1 != parameters.end() && it2 != moduleParameters.end();
-           it1++, it2++) {
-        // Parameters size different
-        if (it1 == parameters.end() || it2 == moduleParameters.end()) {
-          hasModuleSame = false;
-          break;
-        }
-        const auto *para1 = (*it1)->symbol.as_if<ParameterSymbol>();
-        const auto *para2 = (*it2)->symbol.as_if<ParameterSymbol>();
-        // Parameters kind different
-        if ((para1 == nullptr) ^ (para2 == nullptr)) {
-          hasModuleSame = false;
-          break;
-        }
-        // Compare ParameterSymbol
-        if (para1 != nullptr) {
-          hasModuleSame = para1->getValue() == para2->getValue();
-        }
-        // Compare TypeParameterSymbol
-        if (para1 == nullptr) {
-          auto para1Type = convertType(
-              (*it1)->symbol.as<TypeParameterSymbol>().getTypeAlias());
-          auto para2Type = convertType(
-              (*it2)->symbol.as<TypeParameterSymbol>().getTypeAlias());
-          hasModuleSame = para1Type == para2Type;
-        }
-        if (!hasModuleSame)
-          break;
-      }
-      if (hasModuleSame) {
-        module = existingModule.first;
-        break;
-      }
-    }
-  }
-
+  // `module` is the canonical module body if it exists (i.e. deduplicated by
+  // slang).
   auto &slot = modules[module];
   if (slot)
     return slot.get();
@@ -803,9 +1411,9 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   auto loc = convertLocation(module->location);
   OpBuilder::InsertionGuard g(builder);
 
-  // We only support modules and programs for now. Extension to interfaces
-  // should be trivial though, since they are essentially the same thing with
-  // only minor differences in semantics.
+  // We only support modules and programs here. Interfaces are handled
+  // separately by expanding them inline at each use site (see
+  // expandInterfaceInstance in ModuleVisitor)
   auto kind = module->getDefinition().definitionKind;
   if (kind != slang::ast::DefinitionKind::Module &&
       kind != slang::ast::DefinitionKind::Program) {
@@ -828,9 +1436,11 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
         return failure();
       auto portName = builder.getStringAttr(port.name);
       BlockArgument arg;
+      std::optional<unsigned> portOutputIdx;
+      std::optional<unsigned> portInputIdx;
       if (port.direction == ArgumentDirection::Out) {
         modulePorts.push_back({portName, type, hw::ModulePort::Output});
-        outputIdx++;
+        portOutputIdx = outputIdx++;
       } else {
         // Only the ref type wrapper exists for the time being, the net type
         // wrapper for inout may be introduced later if necessary.
@@ -838,9 +1448,90 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
           type = moore::RefType::get(cast<moore::UnpackedType>(type));
         modulePorts.push_back({portName, type, hw::ModulePort::Input});
         arg = block->addArgument(type, portLoc);
-        inputIdx++;
+        portInputIdx = inputIdx++;
       }
-      lowering.ports.push_back({port, portLoc, arg});
+      lowering.ports.push_back(
+          {port, portLoc, arg, portOutputIdx, portInputIdx});
+      return success();
+    };
+
+    // Lambda to handle interface ports by flattening them into individual
+    // signal ports. Uses modport directions if a modport is specified,
+    // otherwise treats all signals as inout (ref type)
+    auto handleIfacePort = [&](const slang::ast::InterfacePortSymbol
+                                   &ifacePort) {
+      auto portLoc = convertLocation(ifacePort.location);
+      auto [connSym, modportSym] = ifacePort.getConnection();
+      const auto *ifaceInst =
+          connSym ? connSym->as_if<slang::ast::InstanceSymbol>() : nullptr;
+      auto portPrefix = (Twine(ifacePort.name) + "_").str();
+
+      if (modportSym) {
+        // Modport specified: iterate modport members for signal directions.
+        for (const auto &member : modportSym->members()) {
+          const auto *mpp = member.as_if<slang::ast::ModportPortSymbol>();
+          if (!mpp)
+            continue;
+          auto type = convertType(mpp->getType());
+          if (!type)
+            return failure();
+          auto name =
+              builder.getStringAttr(Twine(portPrefix) + StringRef(mpp->name));
+          BlockArgument arg;
+          hw::ModulePort::Direction dir;
+          std::optional<unsigned> ifaceOutputIdx;
+          std::optional<unsigned> ifaceInputIdx;
+          if (mpp->direction == ArgumentDirection::Out) {
+            dir = hw::ModulePort::Output;
+            modulePorts.push_back({name, type, dir});
+            ifaceOutputIdx = outputIdx++;
+          } else {
+            dir = hw::ModulePort::Input;
+            if (mpp->direction != ArgumentDirection::In)
+              type = moore::RefType::get(cast<moore::UnpackedType>(type));
+            modulePorts.push_back({name, type, dir});
+            arg = block->addArgument(type, portLoc);
+            ifaceInputIdx = inputIdx++;
+          }
+          lowering.ifacePorts.push_back(
+              {name, dir, type, portLoc, arg, &ifacePort, mpp->internalSymbol,
+               ifaceInst, mpp, ifaceOutputIdx, ifaceInputIdx});
+        }
+      } else {
+        // No modport: iterate interface body for all variables and nets.
+        // Treat them all as inout (input with ref type).
+        const auto *instSym = connSym->as_if<slang::ast::InstanceSymbol>();
+        if (!instSym) {
+          mlir::emitError(portLoc)
+              << "unsupported interface port connection for `" << ifacePort.name
+              << "`";
+          return failure();
+        }
+        for (const auto &member : instSym->body.members()) {
+          const slang::ast::Type *slangType = nullptr;
+          const slang::ast::Symbol *bodySym = nullptr;
+          if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+            slangType = &var->getType();
+            bodySym = var;
+          } else if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
+            slangType = &net->getType();
+            bodySym = net;
+          } else {
+            continue;
+          }
+          auto type = convertType(*slangType);
+          if (!type)
+            return failure();
+          auto name = builder.getStringAttr(Twine(portPrefix) +
+                                            StringRef(bodySym->name));
+          auto refType = moore::RefType::get(cast<moore::UnpackedType>(type));
+          modulePorts.push_back({name, refType, hw::ModulePort::Input});
+          auto arg = block->addArgument(refType, portLoc);
+          lowering.ifacePorts.push_back(
+              {name, hw::ModulePort::Input, refType, portLoc, arg, &ifacePort,
+               bodySym, instSym, nullptr, std::nullopt, inputIdx++});
+        }
+      }
       return success();
     };
 
@@ -851,6 +1542,10 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
       for (auto *port : multiPort->ports)
         if (failed(handlePort(*port)))
           return {};
+    } else if (const auto *ifacePort =
+                   symbol->as_if<slang::ast::InterfacePortSymbol>()) {
+      if (failed(handleIfacePort(*ifacePort)))
+        return {};
     } else {
       mlir::emitError(convertLocation(symbol->location))
           << "unsupported module port `" << symbol->name << "` ("
@@ -859,9 +1554,14 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
     }
   }
 
+  // Record explicit-port counts before hierarchical-name ports are appended.
+  lowering.numExplicitOutputs = outputIdx;
+  lowering.numExplicitInputs = inputIdx;
+
   // Mapping hierarchical names into the module's ports.
   for (auto &hierPath : hierPaths[module]) {
-    auto hierType = convertType(hierPath.valueSym->getType());
+    assert(!hierPath.valueSyms.empty() && "hierPath must have valueSyms");
+    auto hierType = convertType(hierPath.valueSyms.front().first->getType());
     if (!hierType)
       return {};
 
@@ -874,7 +1574,8 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
       } else {
         hierPath.idx = inputIdx++;
         modulePorts.push_back({hierName, hierType, hw::ModulePort::Input});
-        auto hierLoc = convertLocation(hierPath.valueSym->location);
+        auto hierLoc =
+            convertLocation(hierPath.valueSyms.front().first->location);
         block->addArgument(hierType, hierLoc);
       }
     }
@@ -883,7 +1584,8 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
 
   // Pick an insertion point for this module according to the source file
   // location.
-  auto it = orderedRootOps.upper_bound(module->location);
+  auto key = LocationKey::get(module->location, sourceManager);
+  auto it = orderedRootOps.upper_bound(key);
   if (it == orderedRootOps.end())
     builder.setInsertionPointToEnd(intoModuleOp.getBody());
   else
@@ -892,7 +1594,29 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   // Create an empty module that corresponds to this module.
   auto moduleOp =
       moore::SVModuleOp::create(builder, loc, module->name, moduleType);
-  orderedRootOps.insert(it, {module->location, moduleOp});
+  SmallVector<sv::SVAttributeAttr> svAttrs;
+  for (const auto *attr : compilation.getAttributes(module->getDefinition())) {
+    StringAttr exprAttr;
+    if (const auto *syntax = attr->getSyntax()) {
+      const auto &spec = syntax->as<slang::syntax::AttributeSpecSyntax>();
+      if (spec.value) {
+        if (spec.value->expr->kind ==
+            slang::syntax::SyntaxKind::StringLiteralExpression) {
+          exprAttr = builder.getStringAttr(
+              spec.value->expr->as<slang::syntax::LiteralExpressionSyntax>()
+                  .literal.rawText());
+        } else {
+          exprAttr = builder.getStringAttr(attr->getValue().toString());
+        }
+      }
+    }
+    svAttrs.push_back(sv::SVAttributeAttr::get(
+        getContext(), builder.getStringAttr(attr->name), exprAttr,
+        /*emitAsComment=*/false));
+  }
+  if (!svAttrs.empty())
+    sv::setSVAttributes(moduleOp, svAttrs);
+  orderedRootOps.insert(it, {key, moduleOp});
   moduleOp.getBodyRegion().push_back(block.release());
   lowering.op = moduleOp;
 
@@ -910,42 +1634,135 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   return &lowering;
 }
 
-/// Convert a module's body to the corresponding IR ops. The module op must have
-/// already been created earlier through a `convertModuleHeader` call.
 LogicalResult
 Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
   auto &lowering = *modules[module];
+  auto prevDefinition = currentDefinition;
+  currentDefinition = &module->getDefinition();
+  llvm::scope_exit currentDefinitionGuard(
+      [&] { currentDefinition = prevDefinition; });
+  recordDPIExportDirectives(*this, *module, module->getSyntax());
+
   OpBuilder::InsertionGuard g(builder);
   builder.setInsertionPointToEnd(lowering.op.getBody());
 
   ValueSymbolScope scope(valueSymbols);
+  InterfaceInstanceScope ifaceScope(interfaceInstances);
+  VirtualInterfaceMemberScope vifMemberScope(virtualIfaceMembers);
 
   // Keep track of the local time scale. `getTimeScale` automatically looks
   // through parent scopes to find the time scale effective locally.
   auto prevTimeScale = timeScale;
   timeScale = module->getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
   // Collect downward hierarchical names. Such as,
   // module SubA; int x = Top.y; endmodule. The "Top" module is the parent of
   // the "SubA", so "Top.y" is the downward hierarchical name.
   for (auto &hierPath : hierPaths[module])
-    if (hierPath.direction == slang::ast::ArgumentDirection::In && hierPath.idx)
-      valueSymbols.insert(hierPath.valueSym,
-                          lowering.op.getBody()->getArgument(*hierPath.idx));
+    if (hierPath.direction == slang::ast::ArgumentDirection::In &&
+        hierPath.idx) {
+      auto arg = lowering.op.getBody()->getArgument(*hierPath.idx);
+      for (auto &alias : hierPath.valueSyms)
+        valueSymbols.insert(alias.first, arg);
+    }
+
+  // Register flattened interface port members before lowering the module body
+  // so expressions can refer to them. Also build per-port interface instance
+  // lowerings, which enables materializing virtual interface values from
+  // interface ports.
+  DenseMap<const slang::ast::InstanceSymbol *, InterfaceLowering *>
+      ifacePortLowerings;
+
+  auto getIfacePortLowering =
+      [&](const slang::ast::InstanceSymbol *ifaceInst) -> InterfaceLowering * {
+    if (!ifaceInst)
+      return nullptr;
+    if (auto *existing = interfaceInstances.lookup(ifaceInst))
+      return existing;
+    if (auto it = ifacePortLowerings.find(ifaceInst);
+        it != ifacePortLowerings.end())
+      return it->second;
+
+    auto lowering = std::make_unique<InterfaceLowering>();
+    InterfaceLowering *ptr = lowering.get();
+    interfaceInstanceStorage.push_back(std::move(lowering));
+    interfaceInstances.insert(ifaceInst, ptr);
+    ifacePortLowerings.try_emplace(ifaceInst, ptr);
+    return ptr;
+  };
+
+  for (auto &fp : lowering.ifacePorts) {
+    if (!fp.bodySym)
+      continue;
+    auto *valueSym = fp.bodySym->as_if<slang::ast::ValueSymbol>();
+    if (!valueSym)
+      continue;
+
+    Value portValue;
+    if (fp.direction == hw::ModulePort::Output) {
+      // Output interface ports are not referenceable within the module body.
+      // Create internal variables for them and return their value through the
+      // module terminator.
+      portValue = moore::VariableOp::create(
+          builder, fp.loc,
+          moore::RefType::get(cast<moore::UnpackedType>(fp.type)), fp.name,
+          Value());
+    } else {
+      portValue = fp.arg;
+    }
+    valueSymbols.insert(valueSym, portValue);
+    // Slang resolves in-body accesses (e.g. `bus.r`) through the
+    // ModportPortSymbol rather than the interface body's variable. Register
+    // both so the body-level expression lookup finds this port.
+    if (fp.modportPortSym)
+      if (auto *mppSym = fp.modportPortSym->as_if<slang::ast::ValueSymbol>())
+        if (mppSym != valueSym)
+          valueSymbols.insert(mppSym, portValue);
+
+    if (!fp.ifaceInstance)
+      continue;
+    if (Value val = valueSymbols.lookup(valueSym)) {
+      auto *ifaceLowering = getIfacePortLowering(fp.ifaceInstance);
+      if (!ifaceLowering)
+        continue;
+      ifaceLowering->expandedMembers[fp.bodySym] = val;
+      ifaceLowering
+          ->expandedMembersByName[builder.getStringAttr(fp.bodySym->name)] =
+          val;
+    }
+  }
+
+  predeclaredInstances.clear();
+  llvm::scope_exit predeclaredInstancesGuard(
+      [&] { predeclaredInstances.clear(); });
+
+  // Always create module-scope storage, expanded interface members, and
+  // instance shells before the source-order body walk. Slang rejects
+  // use-before-declare before ImportVerilog runs unless the option is enabled,
+  // but once the AST is valid this predeclaration supports both source-order
+  // and forward references. Declaration initializers are still lowered when the
+  // body visitor reaches the declaration, so they see the same local context as
+  // other source-ordered expressions.
+  if (failed(ModulePredeclaration(*this).predeclareScope(*module, "")))
+    return failure();
 
   // Convert the body of the module.
   for (auto &member : module->members()) {
     auto loc = convertLocation(member.location);
     if (failed(member.visit(ModuleVisitor(*this, loc))))
       return failure();
+    // Flush any pending monitors after each member. This places the monitor
+    // procedures immediately after the code that sets them up.
+    if (failed(flushPendingMonitors()))
+      return failure();
   }
 
   // Create additional ops to drive input port values onto the corresponding
   // internal variables and nets, and to collect output port values for the
-  // terminator.
-  SmallVector<Value> outputs;
+  // terminator. Outputs are placed by slot index so regular and
+  // interface-modport outputs interleave in declaration order.
+  SmallVector<Value> outputs(lowering.numExplicitOutputs);
   for (auto &port : lowering.ports) {
     Value value;
     if (auto *expr = port.ast.getInternalExpr()) {
@@ -964,7 +1781,7 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     if (port.ast.direction == slang::ast::ArgumentDirection::Out) {
       if (isa<moore::RefType>(value.getType()))
         value = moore::ReadOp::create(builder, value.getLoc(), value);
-      outputs.push_back(value);
+      outputs[*port.outputIdx] = value;
       continue;
     }
 
@@ -976,12 +1793,60 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     moore::ContinuousAssignOp::create(builder, port.loc, value, portArg);
   }
 
+  // Collect output values for flattened interface ports. The internal
+  // references are set up before lowering the module body.
+  for (auto &fp : lowering.ifacePorts) {
+    if (fp.direction != hw::ModulePort::Output)
+      continue;
+    auto *valueSym =
+        fp.bodySym ? fp.bodySym->as_if<slang::ast::ValueSymbol>() : nullptr;
+    if (!valueSym)
+      continue;
+    Value ref = valueSymbols.lookup(valueSym);
+    if (!ref)
+      continue;
+    outputs[*fp.outputIdx] =
+        moore::ReadOp::create(builder, fp.loc, ref).getResult();
+  }
+
   // Ensure the number of operands of this module's terminator and the number of
   // its(the current module) output ports remain consistent.
-  for (auto &hierPath : hierPaths[module])
-    if (auto hierValue = valueSymbols.lookup(hierPath.valueSym))
-      if (hierPath.direction == slang::ast::ArgumentDirection::Out)
-        outputs.push_back(hierValue);
+  for (auto &hierPath : hierPaths[module]) {
+    assert(!hierPath.valueSyms.empty() && "hierPath must have valueSyms");
+    if (hierPath.direction != slang::ast::ArgumentDirection::Out)
+      continue;
+    // A Symbol lowered in this module body resolves through the scoped table.
+    Value hierValue;
+    for (auto &alias : hierPath.valueSyms)
+      if ((hierValue = valueSymbols.lookup(alias.first)))
+        break;
+    // Otherwise the value comes from an inner instance's hierarchical port:
+    // strip the leading instance name and use the instance-keyed map.
+    if (!hierValue) {
+      auto name = hierPath.hierName.getValue();
+      if (auto dot = name.find("."); dot != llvm::StringRef::npos) {
+        auto innerName = builder.getStringAttr(name.drop_front(dot + 1));
+        for (auto &member : module->members())
+          if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
+            if (llvm::StringRef(inst->name.data(), inst->name.size()) ==
+                name.take_front(dot)) {
+              hierValue = hierValueSymbols.lookup({inst, innerName});
+              break;
+            }
+      } else if (auto *sym =
+                     module->find(std::string_view(name.data(), name.size()))) {
+        // A dot-free path names a symbol declared directly in this module.
+        if (auto *valueSym = sym->as_if<slang::ast::ValueSymbol>())
+          hierValue = valueSymbols.lookup(valueSym);
+      }
+    }
+    if (!hierValue)
+      return mlir::emitError(lowering.op.getLoc())
+             << "unable to resolve hierarchical output `"
+             << hierPath.hierName.getValue() << "` in module `" << module->name
+             << "`";
+    outputs.push_back(hierValue);
+  }
 
   moore::OutputOp::create(builder, lowering.op.getLoc(), outputs);
   return success();
@@ -994,8 +1859,9 @@ Context::convertPackage(const slang::ast::PackageSymbol &package) {
   // through parent scopes to find the time scale effective locally.
   auto prevTimeScale = timeScale;
   timeScale = package.getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
+
+  recordDPIExportDirectives(*this, package, package.getSyntax());
 
   OpBuilder::InsertionGuard g(builder);
   builder.setInsertionPointToEnd(intoModuleOp.getBody());
@@ -1015,7 +1881,7 @@ Context::declareFunction(const slang::ast::SubroutineSymbol &subroutine) {
   // Check if there already is a declaration for this function.
   auto &lowering = functions[&subroutine];
   if (lowering) {
-    if (!lowering->op)
+    if (!lowering->op.getOperation())
       return {};
     return lowering.get();
   }
@@ -1065,14 +1931,13 @@ Context::declareFunction(const slang::ast::SubroutineSymbol &subroutine) {
 
 /// Helper function to generate the function signature from a SubroutineSymbol
 /// and optional extra arguments (used for %this argument)
-static FunctionType
-getFunctionSignature(Context &context,
-                     const slang::ast::SubroutineSymbol &subroutine,
-                     llvm::SmallVectorImpl<Type> &extraParams) {
+static FunctionType getFunctionSignature(
+    Context &context, const slang::ast::SubroutineSymbol &subroutine,
+    ArrayRef<Type> prefixParams, ArrayRef<Type> suffixParams = {}) {
   using slang::ast::ArgumentDirection;
 
   SmallVector<Type> inputTypes;
-  inputTypes.append(extraParams.begin(), extraParams.end());
+  inputTypes.append(prefixParams.begin(), prefixParams.end());
   SmallVector<Type, 1> outputTypes;
 
   for (const auto *arg : subroutine.getArguments()) {
@@ -1087,6 +1952,8 @@ getFunctionSignature(Context &context,
     }
   }
 
+  inputTypes.append(suffixParams.begin(), suffixParams.end());
+
   const auto &returnType = subroutine.getReturnType();
   if (!returnType.isVoid()) {
     auto type = context.convertType(returnType);
@@ -1095,11 +1962,49 @@ getFunctionSignature(Context &context,
     outputTypes.push_back(type);
   }
 
-  auto funcType =
-      FunctionType::get(context.getContext(), inputTypes, outputTypes);
+  return FunctionType::get(context.getContext(), inputTypes, outputTypes);
+}
 
-  // Create a function declaration.
-  return funcType;
+static FailureOr<SmallVector<moore::DPIArgInfo>>
+getDPISignature(Context &context,
+                const slang::ast::SubroutineSymbol &subroutine) {
+  using slang::ast::ArgumentDirection;
+
+  SmallVector<moore::DPIArgInfo> args;
+  args.reserve(subroutine.getArguments().size() +
+               (!subroutine.getReturnType().isVoid() ? 1 : 0));
+
+  for (const auto *arg : subroutine.getArguments()) {
+    auto type = context.convertType(arg->getType());
+    if (!type)
+      return failure();
+    moore::DPIArgDirection dir;
+    switch (arg->direction) {
+    case ArgumentDirection::In:
+      dir = moore::DPIArgDirection::In;
+      break;
+    case ArgumentDirection::Out:
+      dir = moore::DPIArgDirection::Out;
+      break;
+    case ArgumentDirection::InOut:
+      dir = moore::DPIArgDirection::InOut;
+      break;
+    case ArgumentDirection::Ref:
+      llvm_unreachable("'ref' is not legal for DPI functions");
+    }
+    args.push_back(
+        {StringAttr::get(context.getContext(), arg->name), type, dir});
+  }
+
+  if (!subroutine.getReturnType().isVoid()) {
+    auto type = context.convertType(subroutine.getReturnType());
+    if (!type)
+      return failure();
+    args.push_back({StringAttr::get(context.getContext(), "return"), type,
+                    moore::DPIArgDirection::Return});
+  }
+
+  return args;
 }
 
 /// Convert a function and its arguments to a function declaration in the IR.
@@ -1109,139 +2014,163 @@ Context::declareCallableImpl(const slang::ast::SubroutineSymbol &subroutine,
                              mlir::StringRef qualifiedName,
                              llvm::SmallVectorImpl<Type> &extraParams) {
   auto loc = convertLocation(subroutine.location);
-  std::unique_ptr<FunctionLowering> lowering =
-      std::make_unique<FunctionLowering>();
-
   // Pick an insertion point for this function according to the source file
   // location.
   OpBuilder::InsertionGuard g(builder);
-  auto it = orderedRootOps.upper_bound(subroutine.location);
+  auto locationKey = LocationKey::get(subroutine.location, sourceManager);
+  auto it = orderedRootOps.upper_bound(locationKey);
   if (it == orderedRootOps.end())
     builder.setInsertionPointToEnd(intoModuleOp.getBody());
   else
     builder.setInsertionPoint(it->second);
 
-  auto funcTy = getFunctionSignature(*this, subroutine, extraParams);
+  // Build the capture parameter types. These are appended after the user-
+  // defined arguments, not in the extraParams prefix, so the function type has
+  // the layout [this?] [user args] [captures].
+  SmallVector<Type> captureTypes;
+  auto capturesIt = functionCaptures.find(&subroutine);
+  if (capturesIt != functionCaptures.end()) {
+    for (auto *sym : capturesIt->second) {
+      auto type = convertType(sym->getType());
+      if (!type)
+        return nullptr;
+      captureTypes.push_back(
+          moore::RefType::get(cast<moore::UnpackedType>(type)));
+    }
+  }
+
+  auto funcTy =
+      getFunctionSignature(*this, subroutine, extraParams, captureTypes);
   if (!funcTy)
     return nullptr;
-  auto funcOp = mlir::func::FuncOp::create(builder, loc, qualifiedName, funcTy);
 
-  SymbolTable::setSymbolVisibility(funcOp, SymbolTable::Visibility::Private);
-  orderedRootOps.insert(it, {subroutine.location, funcOp});
-  lowering->op = funcOp;
+  std::unique_ptr<FunctionLowering> lowering;
+  Operation *insertedOp = nullptr;
+  auto dpiExportIt = dpiExportCNames.find(&subroutine);
+  bool isDPIExport = dpiExportIt != dpiExportCNames.end();
+  // DPI-exported subroutines must keep a public symbol tagged with the
+  // exported C name so later pipeline stages can materialize the export.
+  auto setVisibilityAndExportAttr = [&](Operation *op) {
+    if (isDPIExport) {
+      op->setAttr(dpiExportAttrName,
+                  builder.getStringAttr(dpiExportIt->second));
+      SymbolTable::setSymbolVisibility(op, SymbolTable::Visibility::Public);
+      return;
+    }
+    SymbolTable::setSymbolVisibility(op, SymbolTable::Visibility::Private);
+  };
+  if (!subroutine.thisVar &&
+      subroutine.flags.has(slang::ast::MethodFlags::DPIImport)) {
+    // DPI-imported function: create a moore.func.dpi declaration.
+    auto dpiSig = getDPISignature(*this, subroutine);
+    if (failed(dpiSig))
+      return nullptr;
 
-  // Add the function to the symbol table of the MLIR module, which uniquifies
+    auto dpiOp = moore::DPIFuncOp::create(
+        builder, loc, StringAttr::get(getContext(), qualifiedName), *dpiSig,
+        /*argumentLocs=*/ArrayAttr(),
+        StringAttr::get(getContext(), subroutine.name));
+    setVisibilityAndExportAttr(dpiOp);
+    lowering = std::make_unique<FunctionLowering>(dpiOp);
+    insertedOp = dpiOp;
+  } else if (subroutine.subroutineKind == slang::ast::SubroutineKind::Task) {
+    // Create a coroutine for tasks (which can suspend).
+    auto op = moore::CoroutineOp::create(builder, loc, qualifiedName, funcTy);
+    setVisibilityAndExportAttr(op);
+    lowering = std::make_unique<FunctionLowering>(op);
+    insertedOp = op;
+  } else {
+    // Create a function for regular functions (which cannot suspend).
+    auto funcOp =
+        mlir::func::FuncOp::create(builder, loc, qualifiedName, funcTy);
+    setVisibilityAndExportAttr(funcOp);
+    lowering = std::make_unique<FunctionLowering>(funcOp);
+    insertedOp = funcOp;
+  }
+  orderedRootOps.insert(it, {locationKey, insertedOp});
+
+  // Store the captured symbols so call sites can look them up.
+  if (capturesIt != functionCaptures.end())
+    lowering->capturedSymbols.assign(capturesIt->second.begin(),
+                                     capturesIt->second.end());
+
+  // Add the op to the symbol table of the MLIR module, which uniquifies
   // its name.
-  symbolTable.insert(funcOp);
+  symbolTable.insert(insertedOp);
   functions[&subroutine] = std::move(lowering);
+
+  // Schedule the body to be defined later.
+  functionWorklist.push(&subroutine);
 
   return functions[&subroutine].get();
 }
 
-/// Special case handling for recursive functions with captures;
-/// this function fixes the in-body call of the recursive function with
-/// the captured arguments.
-static LogicalResult rewriteCallSitesToPassCaptures(mlir::func::FuncOp callee,
-                                                    ArrayRef<Value> captures) {
-  if (captures.empty())
-    return success();
-
-  mlir::ModuleOp module = callee->getParentOfType<mlir::ModuleOp>();
-  if (!module)
-    return callee.emitError("expected callee to be nested under ModuleOp");
-
-  auto usesOpt = mlir::SymbolTable::getSymbolUses(callee, module);
-  if (!usesOpt)
-    return callee.emitError("failed to compute symbol uses");
-
-  // Snapshot the relevant users before we mutate IR.
-  SmallVector<mlir::func::CallOp, 8> callSites;
-  callSites.reserve(std::distance(usesOpt->begin(), usesOpt->end()));
-  for (const mlir::SymbolTable::SymbolUse &use : *usesOpt) {
-    if (auto call = llvm::dyn_cast<mlir::func::CallOp>(use.getUser()))
-      callSites.push_back(call);
-  }
-  if (callSites.empty())
-    return success();
-
-  Block &entry = callee.getBody().front();
-  const unsigned numCaps = captures.size();
-  const unsigned numEntryArgs = entry.getNumArguments();
-  if (numEntryArgs < numCaps)
-    return callee.emitError("entry block has fewer args than captures");
-  const unsigned capArgStart = numEntryArgs - numCaps;
-
-  // Current (finalized) function type.
-  auto fTy = callee.getFunctionType();
-
-  for (auto call : callSites) {
-    SmallVector<Value> newOperands(call.getArgOperands().begin(),
-                                   call.getArgOperands().end());
-
-    const bool inSameFunc = callee->isProperAncestor(call);
-    if (inSameFunc) {
-      // Append the function’s *capture block arguments* in order.
-      for (unsigned i = 0; i < numCaps; ++i)
-        newOperands.push_back(entry.getArgument(capArgStart + i));
-    } else {
-      // External call site: pass the captured SSA values.
-      newOperands.append(captures.begin(), captures.end());
-    }
-
-    OpBuilder b(call);
-    auto flatRef = mlir::FlatSymbolRefAttr::get(callee);
-    auto newCall = mlir::func::CallOp::create(
-        b, call.getLoc(), fTy.getResults(), flatRef, newOperands);
-    call->replaceAllUsesWith(newCall.getOperation());
-    call->erase();
-  }
-
-  return success();
-}
-
-/// Convert a function.
+/// Define a function’s body. The function must already have been declared via
+/// `declareFunction`. This is called from the function worklist after all
+/// declarations have been created, ensuring that all function prototypes are
+/// available for calls within the body.
 LogicalResult
-Context::convertFunction(const slang::ast::SubroutineSymbol &subroutine) {
+Context::defineFunction(const slang::ast::SubroutineSymbol &subroutine) {
+  auto *lowering = functions.at(&subroutine).get();
+
   // Keep track of the local time scale. `getTimeScale` automatically looks
   // through parent scopes to find the time scale effective locally.
   auto prevTimeScale = timeScale;
   timeScale = subroutine.getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
-  // First get or create the function declaration.
-  auto *lowering = declareFunction(subroutine);
-  if (!lowering)
-    return failure();
-
-  // If function already has been finalized, or is already being converted
-  // (recursive/re-entrant calls) stop here.
-  if (lowering->capturesFinalized || lowering->isConverting)
+  // DPI-C imported functions are extern declarations with no Verilog body.
+  // Leave the func.func without a body region so it survives as an external
+  // symbol and calls to it are not eliminated.
+  if (subroutine.flags.has(slang::ast::MethodFlags::DPIImport))
     return success();
 
   const bool isMethod = (subroutine.thisVar != nullptr);
 
   ValueSymbolScope scope(valueSymbols);
+  VirtualInterfaceMemberScope vifMemberScope(virtualIfaceMembers);
+  if (isMethod) {
+    if (const auto *classTy =
+            subroutine.thisVar->getType().as_if<slang::ast::ClassType>()) {
+      for (auto &member : classTy->members()) {
+        const auto *prop = member.as_if<slang::ast::ClassPropertySymbol>();
+        if (!prop)
+          continue;
+        const auto &propCanon = prop->getType().getCanonicalType();
+        if (const auto *vi =
+                propCanon.as_if<slang::ast::VirtualInterfaceType>()) {
+          auto propLoc = convertLocation(prop->location);
+          if (failed(registerVirtualInterfaceMembers(*prop, *vi, propLoc)))
+            return failure();
+        }
+      }
+    }
+  }
 
   // Create a function body block and populate it with block arguments.
   SmallVector<moore::VariableOp> argVariables;
-  auto &block = lowering->op.getBody().emplaceBlock();
+  auto &block = lowering->op.getFunctionBody().emplaceBlock();
 
   // If this is a class method, the first input is %this :
   // !moore.class<@C>
   if (isMethod) {
     auto thisLoc = convertLocation(subroutine.location);
-    auto thisType = lowering->op.getFunctionType().getInput(0);
+    auto thisType =
+        cast<FunctionType>(lowering->op.getFunctionType()).getInput(0);
     auto thisArg = block.addArgument(thisType, thisLoc);
 
     // Bind `this` so NamedValue/MemberAccess can find it.
     valueSymbols.insert(subroutine.thisVar, thisArg);
   }
 
-  // Add user-defined block arguments
-  auto inputs = lowering->op.getFunctionType().getInputs();
+  // Add user-defined block arguments. The function type has the shape
+  // [this?] [user args] [capture args], so we skip the prefix and suffix.
+  auto inputs = cast<FunctionType>(lowering->op.getFunctionType()).getInputs();
   auto astArgs = subroutine.getArguments();
-  auto valInputs = llvm::ArrayRef<Type>(inputs).drop_front(isMethod ? 1 : 0);
+  unsigned prefixCount = isMethod ? 1 : 0;
+  auto valInputs = llvm::ArrayRef<Type>(inputs)
+                       .drop_front(prefixCount)
+                       .take_front(astArgs.size());
 
   for (auto [astArg, type] : llvm::zip(astArgs, valInputs)) {
     auto loc = convertLocation(astArg->location);
@@ -1259,6 +2188,11 @@ Context::convertFunction(const slang::ast::SubroutineSymbol &subroutine) {
       valueSymbols.insert(astArg, shadowArg);
       argVariables.push_back(shadowArg);
     }
+
+    const auto &argCanon = astArg->getType().getCanonicalType();
+    if (const auto *vi = argCanon.as_if<slang::ast::VirtualInterfaceType>())
+      if (failed(registerVirtualInterfaceMembers(*astArg, *vi, loc)))
+        return failure();
   }
 
   // Convert the body of the function.
@@ -1271,111 +2205,50 @@ Context::convertFunction(const slang::ast::SubroutineSymbol &subroutine) {
     if (!type)
       return failure();
     returnVar = moore::VariableOp::create(
-        builder, lowering->op.getLoc(),
+        builder, lowering->op->getLoc(),
         moore::RefType::get(cast<moore::UnpackedType>(type)), StringAttr{},
         Value{});
     valueSymbols.insert(subroutine.returnValVar, returnVar);
   }
 
-  // Save previous callbacks
-  auto prevRCb = rvalueReadCallback;
-  auto prevWCb = variableAssignCallback;
-  auto prevRCbGuard = llvm::make_scope_exit([&] {
-    rvalueReadCallback = prevRCb;
-    variableAssignCallback = prevWCb;
-  });
-
-  // Capture this function's captured context directly
-  rvalueReadCallback = [lowering, prevRCb](moore::ReadOp rop) {
-    mlir::Value ref = rop.getInput();
-
-    // Don't capture anything that's not a reference
-    mlir::Type ty = ref.getType();
-    if (!ty || !(isa<moore::RefType>(ty)))
-      return;
-
-    // Don't capture anything that's a local reference
-    mlir::Region *defReg = ref.getParentRegion();
-    if (defReg && lowering->op.getBody().isAncestor(defReg))
-      return;
-
-    // If we've already recorded this capture, skip.
-    if (lowering->captureIndex.count(ref))
-      return;
-
-    // Only capture refs defined outside this function’s region
-    auto [it, inserted] =
-        lowering->captureIndex.try_emplace(ref, lowering->captures.size());
-    if (inserted) {
-      lowering->captures.push_back(ref);
-      // Propagate over outer scope
-      if (prevRCb)
-        prevRCb(rop); // chain previous callback
-    }
-  };
-  // Capture this function's captured context directly
-  variableAssignCallback = [lowering, prevWCb](mlir::Operation *op) {
-    mlir::Value dstRef =
-        llvm::TypeSwitch<mlir::Operation *, mlir::Value>(op)
-            .Case<moore::BlockingAssignOp, moore::NonBlockingAssignOp,
-                  moore::DelayedNonBlockingAssignOp>(
-                [](auto op) { return op.getDst(); })
-            .Default([](auto) -> mlir::Value { return {}; });
-
-    // Don't capture anything that's not a reference
-    mlir::Type ty = dstRef.getType();
-    if (!ty || !(isa<moore::RefType>(ty)))
-      return;
-
-    // Don't capture anything that's a local reference
-    mlir::Region *defReg = dstRef.getParentRegion();
-    if (defReg && lowering->op.getBody().isAncestor(defReg))
-      return;
-
-    // If we've already recorded this capture, skip.
-    if (lowering->captureIndex.count(dstRef))
-      return;
-
-    // Only capture refs defined outside this function’s region
-    auto [it, inserted] =
-        lowering->captureIndex.try_emplace(dstRef, lowering->captures.size());
-    if (inserted) {
-      lowering->captures.push_back(dstRef);
-      // Propagate over outer scope
-      if (prevWCb)
-        prevWCb(op); // chain previous callback
-    }
-  };
+  // Add block arguments for captured variables and bind them in the symbol
+  // table. The captures were already added to the function type during
+  // declaration; here we create the corresponding block arguments and map each
+  // captured AST symbol to its block argument so that references in the body
+  // resolve to the capture parameter instead of the enclosing scope’s value.
+  for (auto *sym : lowering->capturedSymbols) {
+    auto type = convertType(sym->getType());
+    if (!type)
+      return failure();
+    auto refType = moore::RefType::get(cast<moore::UnpackedType>(type));
+    auto loc = convertLocation(sym->location);
+    auto blockArg = block.addArgument(refType, loc);
+    valueSymbols.insert(sym, blockArg);
+  }
 
   auto savedThis = currentThisRef;
   currentThisRef = valueSymbols.lookup(subroutine.thisVar);
-  auto restoreThis = llvm::make_scope_exit([&] { currentThisRef = savedThis; });
+  llvm::scope_exit restoreThis([&] { currentThisRef = savedThis; });
 
-  lowering->isConverting = true;
-  auto convertingGuard =
-      llvm::make_scope_exit([&] { lowering->isConverting = false; });
+  auto *savedFunctionLowering = currentFunctionLowering;
+  currentFunctionLowering = lowering;
+  llvm::scope_exit restoreFunctionLowering(
+      [&] { currentFunctionLowering = savedFunctionLowering; });
 
   if (failed(convertStatement(subroutine.getBody())))
-    return failure();
-
-  // Plumb captures into the function as extra block arguments
-  if (failed(finalizeFunctionBodyCaptures(*lowering)))
-    return failure();
-
-  // For the special case of recursive functions, fix the call sites within the
-  // body
-  if (failed(rewriteCallSitesToPassCaptures(lowering->op, lowering->captures)))
     return failure();
 
   // If there was no explicit return statement provided by the user, insert a
   // default one.
   if (builder.getBlock()) {
-    if (returnVar && !subroutine.getReturnType().isVoid()) {
+    if (isa<moore::CoroutineOp>(lowering->op.getOperation())) {
+      moore::ReturnOp::create(builder, lowering->op->getLoc());
+    } else if (returnVar && !subroutine.getReturnType().isVoid()) {
       Value read =
           moore::ReadOp::create(builder, returnVar.getLoc(), returnVar);
-      mlir::func::ReturnOp::create(builder, lowering->op.getLoc(), read);
+      mlir::func::ReturnOp::create(builder, lowering->op->getLoc(), read);
     } else {
-      mlir::func::ReturnOp::create(builder, lowering->op.getLoc(),
+      mlir::func::ReturnOp::create(builder, lowering->op->getLoc(),
                                    ValueRange{});
     }
   }
@@ -1393,55 +2266,740 @@ Context::convertFunction(const slang::ast::SubroutineSymbol &subroutine) {
     }
   }
 
-  lowering->capturesFinalized = true;
   return success();
 }
 
 LogicalResult
-Context::finalizeFunctionBodyCaptures(FunctionLowering &lowering) {
-  if (lowering.captures.empty())
-    return success();
-
-  MLIRContext *ctx = getContext();
-
-  // Build new input type list: existing inputs + capture ref types.
-  SmallVector<Type> newInputs(lowering.op.getFunctionType().getInputs().begin(),
-                              lowering.op.getFunctionType().getInputs().end());
-
-  for (Value cap : lowering.captures) {
-    // Expect captures to be refs.
-    Type capTy = cap.getType();
-    if (!isa<moore::RefType>(capTy)) {
-      return lowering.op.emitError(
-          "expected captured value to be a ref-like type");
+Context::assignPrimOutputWithDelay(Value outputVal, Value assignment,
+                                   const slang::ast::TimingControl *delay,
+                                   Location loc) {
+  if (delay) {
+    const slang::ast::Expression *delayExpr;
+    if (const auto *delay3 = delay->as_if<slang::ast::Delay3Control>()) {
+      if (delay3->expr2 || delay3->expr3)
+        return mlir::emitError(loc) << "only primitives that specify a "
+                                       "single delay are currently supported.";
+      delayExpr = &delay3->expr1;
+    } else if (const auto *delayControl =
+                   delay->as_if<slang::ast::DelayControl>()) {
+      delayExpr = &delayControl->expr;
+    } else {
+      llvm_unreachable("unexpected delay control type in primitive instance");
     }
-    newInputs.push_back(capTy);
-  }
-
-  // Results unchanged.
-  auto newFuncTy = FunctionType::get(
-      ctx, newInputs, lowering.op.getFunctionType().getResults());
-  lowering.op.setFunctionType(newFuncTy);
-
-  // Add the new block arguments to the entry block.
-  Block &entry = lowering.op.getBody().front();
-  SmallVector<Value> capArgs;
-  capArgs.reserve(lowering.captures.size());
-  for (Type t :
-       llvm::ArrayRef<Type>(newInputs).take_back(lowering.captures.size())) {
-    capArgs.push_back(entry.addArgument(t, lowering.op.getLoc()));
-  }
-
-  // Replace uses of each captured Value *inside the function body* with the new
-  // arg. Keep uses outside untouched (e.g., in callers).
-  for (auto [cap, idx] : lowering.captureIndex) {
-    Value arg = capArgs[idx];
-    cap.replaceUsesWithIf(arg, [&](OpOperand &use) {
-      return lowering.op->isProperAncestor(use.getOwner());
-    });
+    auto delayVal = this->convertRvalueExpression(
+        *delayExpr, moore::TimeType::get(getContext()));
+    if (!delayVal)
+      return failure();
+    moore::DelayedContinuousAssignOp::create(builder, loc, outputVal,
+                                             assignment, delayVal);
+  } else {
+    moore::ContinuousAssignOp::create(builder, loc, outputVal, assignment);
   }
 
   return success();
+}
+
+/// Convert a primitive instance.
+LogicalResult Context::convertPrimitiveInstance(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  if (prim.getDriveStrength().first.has_value() ||
+      prim.getDriveStrength().second.has_value())
+    return mlir::emitError(convertLocation(prim.location))
+           << "primitive instances with explicit drive strengths are not "
+              "supported.";
+
+  switch (prim.primitiveType.primitiveKind) {
+  case slang::ast::PrimitiveSymbol::PrimitiveKind::NInput:
+    return this->convertNInputPrimitive(prim);
+    break;
+  case slang::ast::PrimitiveSymbol::PrimitiveKind::NOutput:
+    return this->convertNOutputPrimitive(prim);
+    break;
+  case slang::ast::PrimitiveSymbol::PrimitiveKind::Fixed:
+    return this->convertFixedPrimitive(prim);
+    break;
+  case slang::ast::PrimitiveSymbol::PrimitiveKind::UserDefined:
+    return this->convertUserDefinedPrimitiveInstance(prim);
+    break;
+  default:
+    return mlir::emitError(convertLocation(prim.location))
+           << "unsupported instance of primitive `" << prim.primitiveType.name
+           << "`";
+  }
+}
+
+LogicalResult Context::convertNInputPrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  auto loc = convertLocation(prim.location);
+  auto primName = prim.primitiveType.name;
+
+  auto portConns = prim.getPortConnections();
+  assert(portConns.size() >= 2 &&
+         "n-input primitives should have at least 2 ports");
+
+  // Get SSA values corresponding to operands (and unwrap where necessary)
+  auto &outputConn =
+      portConns[0]->as<slang::ast::AssignmentExpression>().left();
+
+  auto outputVal = this->convertLvalueExpression(outputConn);
+  if (!outputVal)
+    return failure();
+
+  SmallVector<Value> inputVals;
+  inputVals.reserve(portConns.size() - 1);
+  for (const auto *inputConn : portConns.subspan(1, portConns.size() - 1)) {
+    auto inputVal = convertRvalueExpression(*inputConn);
+    if (!inputVal)
+      return failure();
+    inputVals.push_back(inputVal);
+  }
+
+  Value nextInput = inputVals.front();
+  auto result =
+      llvm::StringSwitch<std::function<Value()>>(prim.primitiveType.name)
+          .Case("and", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::AndOp::create(builder, loc, nextInput, inputVal);
+                  return nextInput;
+                }))
+          .Case("or", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::OrOp::create(builder, loc, nextInput, inputVal);
+                  return nextInput;
+                }))
+          .Case("xor", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::XorOp::create(builder, loc, nextInput, inputVal);
+                  return nextInput;
+                }))
+          .Case("nand", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::AndOp::create(builder, loc, nextInput, inputVal);
+                  return moore::NotOp::create(builder, loc, nextInput);
+                }))
+          .Case("nor", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::OrOp::create(builder, loc, nextInput, inputVal);
+                  return moore::NotOp::create(builder, loc, nextInput);
+                }))
+          .Case("xnor", ([&] {
+                  for (Value inputVal : llvm::drop_begin(inputVals))
+                    nextInput =
+                        moore::XorOp::create(builder, loc, nextInput, inputVal);
+                  return moore::NotOp::create(builder, loc, nextInput);
+                }))
+          .Default([&] {
+            mlir::emitError(loc)
+                << "unsupported primitive `" << primName << "`";
+            return Value();
+          })();
+
+  if (!result)
+    return failure();
+
+  auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+  result = materializeConversion(dstType, result, false, loc);
+  if (!result)
+    return failure();
+
+  return assignPrimOutputWithDelay(outputVal, result, prim.getDelay(), loc);
+}
+
+LogicalResult Context::convertNOutputPrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  auto loc = convertLocation(prim.location);
+  auto primName = prim.primitiveType.name;
+
+  auto portConns = prim.getPortConnections();
+  assert(portConns.size() >= 2 &&
+         "n-output primitives should have at least 2 ports");
+
+  // Get SSA values corresponding to operands (and unwrap where necessary)
+  SmallVector<Value> outputVals;
+  outputVals.reserve(portConns.size() - 1);
+  for (const auto *outputConn : portConns.subspan(0, portConns.size() - 1)) {
+    auto &output = outputConn->as<slang::ast::AssignmentExpression>().left();
+    auto outputVal = this->convertLvalueExpression(output);
+    if (!outputVal)
+      return failure();
+    outputVals.push_back(outputVal);
+  }
+
+  auto inputVal = this->convertRvalueExpression(*portConns.back());
+  if (!inputVal)
+    return failure();
+
+  auto result =
+      llvm::StringSwitch<std::function<Value()>>(prim.primitiveType.name)
+          .Case("not",
+                ([&] { return moore::NotOp::create(builder, loc, inputVal); }))
+          .Case("buf", ([&] {
+                  return moore::BoolCastOp::create(builder, loc, inputVal);
+                }))
+          .Default([&] {
+            mlir::emitError(loc)
+                << "unsupported primitive `" << primName << "`";
+            return Value();
+          })();
+
+  if (!result)
+    return failure();
+
+  for (auto outputVal : outputVals) {
+    auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+    Value converted = materializeConversion(dstType, result, false, loc);
+    if (!converted)
+      return failure();
+    if (failed(assignPrimOutputWithDelay(outputVal, converted, prim.getDelay(),
+                                         loc)))
+      return failure();
+  }
+
+  return success();
+}
+
+LogicalResult Context::convertFixedPrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  auto primName = prim.primitiveType.name;
+  auto loc = convertLocation(prim.location);
+
+  // Fixed primitives cover a few different cases, so dispatch those separately
+
+  if (primName == "pullup" || primName == "pulldown")
+    return convertPullGatePrimitive(prim);
+
+  if (primName == "bufif0" || primName == "bufif1" || primName == "notif0" ||
+      primName == "notif1")
+    return convertThreeStateGatePrimitive(prim);
+
+  if (primName == "nmos" || primName == "pmos" || primName == "rnmos" ||
+      primName == "rpmos") {
+    return convertMOSSwitchPrimitive(prim);
+  }
+
+  if (primName == "cmos" || primName == "rcmos")
+    return convertCMOSSwitchPrimitive(prim);
+
+  // Remaining fixed primitives still need handling
+  mlir::emitError(loc) << "unsupported primitive `" << primName << "`";
+  return failure();
+}
+
+LogicalResult Context::convertPullGatePrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  assert((prim.primitiveType.name == "pullup" ||
+          prim.primitiveType.name == "pulldown") &&
+         "expected pullup or pulldown primitive");
+  // Slang should catch this
+  assert(!prim.getDelay() &&
+         "SystemVerilog does not allow pull gate primitives with delays");
+  auto loc = convertLocation(prim.location);
+  auto primName = prim.primitiveType.name;
+
+  auto portConns = prim.getPortConnections();
+  // Slang should ensure this for us
+  assert(portConns.size() == 1 &&
+         "pullup/pulldown primitives should have exactly one port");
+
+  Value portVal = this->convertLvalueExpression(
+      portConns.front()->as<slang::ast::AssignmentExpression>().left());
+
+  auto dstType = cast<moore::RefType>(portVal.getType()).getNestedType();
+  auto dstTypeWidth = dstType.getBitSize();
+  // This should be caught elsewhere
+  assert(dstTypeWidth &&
+         "expected fixed-width type for pullup/pulldown primitive");
+  auto constVal = primName == "pullup" ? -1 : 0;
+  auto c = moore::ConstantOp::create(
+      builder, loc,
+      moore::IntType::getInt(this->getContext(), dstTypeWidth.value()),
+      constVal);
+
+  Value converted = materializeConversion(dstType, c, false, loc);
+  if (!converted)
+    return failure();
+  moore::ContinuousAssignOp::create(builder, loc, portVal, converted);
+  return success();
+}
+
+/// Yields `data` unless it is exactly Z, in which case yields X instead.
+/// Per IEEE 1800-2023 Section 28.6's table 28-5 for three-state gates, a Z
+/// data input yields X on either the actively-driven or ambiguous-enable path.
+/// Known 0/1 data values pass through unchanged. For three-state gates this
+/// depends on the assumption that we collapse L to 0 and H to 1.
+static Value collapseZToX(OpBuilder &builder, Location loc, Value data,
+                          Type dstType) {
+  auto dstIntType = cast<moore::IntType>(dstType);
+  Value xVal =
+      moore::ConstantOp::create(builder, loc, dstIntType, FVInt::getAllX(1));
+  Value zVal =
+      moore::ConstantOp::create(builder, loc, dstIntType, FVInt::getAllZ(1));
+
+  auto isZ = moore::CaseEqOp::create(builder, loc, data, zVal);
+  auto condOp = moore::ConditionalOp::create(builder, loc, dstType, isZ);
+  auto &trueBlk = condOp.getTrueRegion().emplaceBlock();
+  auto &falseBlk = condOp.getFalseRegion().emplaceBlock();
+  {
+    OpBuilder::InsertionGuard g(builder);
+    builder.setInsertionPointToStart(&trueBlk);
+    moore::YieldOp::create(builder, loc, xVal);
+    builder.setInsertionPointToStart(&falseBlk);
+    moore::YieldOp::create(builder, loc, data);
+  }
+  return condOp.getResult();
+}
+
+LogicalResult Context::convertThreeStateGatePrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  auto loc = convertLocation(prim.location);
+  auto primName = prim.primitiveType.name;
+
+  auto portConns = prim.getPortConnections();
+  assert(portConns.size() == 3 &&
+         "Expected exactly 3 ports in three-state gate primitives");
+
+  auto &outputConn =
+      portConns[0]->as<slang::ast::AssignmentExpression>().left();
+  auto outputVal = convertLvalueExpression(outputConn);
+  if (!outputVal)
+    return failure();
+
+  auto inVal = convertRvalueExpression(*portConns[1]);
+  auto enVal = convertRvalueExpression(*portConns[2]);
+  if (!inVal || !enVal)
+    return failure();
+
+  auto enType = cast<moore::IntType>(enVal.getType());
+  [[maybe_unused]] auto enWidth = enType.getBitSize();
+  // Slang automatically casts enable signals (or errors if it can't be cast)
+  assert(enWidth && *enWidth == 1 &&
+         "enable signal of a three-state gate primitive must be 1 bit");
+
+  auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+  auto dstWidth = dstType.getBitSize();
+  if (!dstWidth || *dstWidth != 1)
+    return mlir::emitError(loc)
+           << "output of a three-state gate primitive must be 1 bit";
+
+  if (primName == "notif0" || primName == "notif1")
+    inVal = moore::NotOp::create(builder, loc, inVal);
+
+  inVal = materializeConversion(dstType, inVal, false, loc);
+  if (!inVal)
+    return failure();
+
+  // Value of enable to be considered active or inactive
+  int inactiveLevel = (primName == "bufif1" || primName == "notif1") ? 0 : 1;
+  Value inactiveConst =
+      moore::ConstantOp::create(builder, loc, enType, inactiveLevel, false);
+
+  auto dstIntType = cast<moore::IntType>(dstType);
+  Value zVal =
+      moore::ConstantOp::create(builder, loc, dstIntType, FVInt::getAllZ(1));
+
+  // Compare enable to what we consider inactive (0 or 1 depending on type of
+  // buffer)
+  auto condInactive =
+      moore::CaseEqOp::create(builder, loc, enVal, inactiveConst);
+  auto inactiveOp =
+      moore::ConditionalOp::create(builder, loc, dstType, condInactive);
+  auto &inactiveTrue = inactiveOp.getTrueRegion().emplaceBlock();
+  auto &inactiveFalse = inactiveOp.getFalseRegion().emplaceBlock();
+
+  {
+    OpBuilder::InsertionGuard g(builder);
+    builder.setInsertionPointToStart(&inactiveTrue);
+    moore::YieldOp::create(builder, loc, zVal);
+    builder.setInsertionPointToStart(&inactiveFalse);
+    moore::YieldOp::create(builder, loc,
+                           collapseZToX(builder, loc, inVal, dstType));
+  }
+
+  Value result = inactiveOp.getResult();
+
+  return assignPrimOutputWithDelay(outputVal, result, prim.getDelay(), loc);
+}
+
+LogicalResult Context::convertMOSSwitchPrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  assert(
+      prim.primitiveType.name == "nmos" || prim.primitiveType.name == "pmos" ||
+      prim.primitiveType.name == "rnmos" || prim.primitiveType.name == "rpmos");
+
+  auto loc = convertLocation(prim.location);
+  auto primName = prim.primitiveType.name;
+
+  auto portConns = prim.getPortConnections();
+
+  assert(portConns.size() == 3 && "mos primitive should have exactly 3 ports");
+
+  auto &outputConn =
+      portConns[0]->as<slang::ast::AssignmentExpression>().left();
+
+  auto outputVal = convertLvalueExpression(outputConn);
+  if (!outputVal)
+    return failure();
+
+  auto inputVal = convertRvalueExpression(*portConns[1]);
+  if (!inputVal)
+    return failure();
+
+  // Slang automatically casts MOS switch inputs to 1-bit logic.
+  assert(cast<moore::IntType>(inputVal.getType()).getBitSize() == 1 &&
+         "MOS switch input must be 1 bit");
+
+  Value controlIsOff;
+
+  auto control = convertRvalueExpression(*portConns[2]);
+  if (!control)
+    return failure();
+
+  auto controlType = cast<moore::IntType>(control.getType());
+  assert(controlType.getBitSize() == 1 && "MOS switch control must be 1 bit");
+
+  int offLevel = (primName == "nmos" || primName == "rnmos") ? 0 : 1;
+  auto offValue = moore::ConstantOp::create(
+      builder, loc, controlType, FVInt(1, static_cast<uint64_t>(offLevel)));
+
+  controlIsOff = moore::CaseEqOp::create(builder, loc, control, offValue);
+  auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+
+  auto dstIntType = dyn_cast<moore::IntType>(dstType);
+  if (!dstIntType || dstIntType.getBitSize() != 1)
+    return mlir::emitError(loc) << "MOS switch output must be 1 bit";
+
+  auto convertedInput = materializeConversion(dstType, inputVal, false, loc);
+  if (!convertedInput)
+    return failure();
+
+  Value zVal =
+      moore::ConstantOp::create(builder, loc, dstIntType, FVInt::getAllZ(1));
+
+  auto condOp =
+      moore::ConditionalOp::create(builder, loc, dstType, controlIsOff);
+
+  auto &trueBlock = condOp.getTrueRegion().emplaceBlock();
+  auto &falseBlock = condOp.getFalseRegion().emplaceBlock();
+
+  builder.setInsertionPointToStart(&trueBlock);
+  moore::YieldOp::create(builder, loc, zVal);
+
+  builder.setInsertionPointToStart(&falseBlock);
+  moore::YieldOp::create(builder, loc, convertedInput);
+
+  builder.setInsertionPointAfter(condOp);
+
+  return assignPrimOutputWithDelay(outputVal, condOp.getResult(),
+                                   prim.getDelay(), loc);
+}
+
+LogicalResult Context::convertCMOSSwitchPrimitive(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  assert(prim.primitiveType.name == "cmos" ||
+         prim.primitiveType.name == "rcmos");
+
+  auto loc = convertLocation(prim.location);
+  auto portConns = prim.getPortConnections();
+  assert(portConns.size() == 4 && "cmos primitive should have exactly 4 ports");
+
+  auto &outputConn =
+      portConns[0]->as<slang::ast::AssignmentExpression>().left();
+  auto outputVal = convertLvalueExpression(outputConn);
+  if (!outputVal)
+    return failure();
+
+  auto dataVal = convertRvalueExpression(*portConns[1]);
+  if (!dataVal)
+    return failure();
+  // Slang automatically casts CMOS switch inputs to 1-bit logic.
+  assert(cast<moore::IntType>(dataVal.getType()).getBitSize() == 1 &&
+         "CMOS switch input must be 1 bit");
+
+  auto ncontrolVal = convertRvalueExpression(*portConns[2]);
+  if (!ncontrolVal)
+    return failure();
+  assert(cast<moore::IntType>(ncontrolVal.getType()).getBitSize() == 1 &&
+         "CMOS switch ncontrol must be 1 bit");
+
+  auto pcontrolVal = convertRvalueExpression(*portConns[3]);
+  if (!pcontrolVal)
+    return failure();
+  assert(cast<moore::IntType>(pcontrolVal.getType()).getBitSize() == 1 &&
+         "CMOS switch pcontrol must be 1 bit");
+
+  auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+  auto dstIntType = dyn_cast<moore::IntType>(dstType);
+  if (!dstIntType || dstIntType.getBitSize() != 1)
+    return mlir::emitError(loc) << "CMOS switch output must be 1 bit";
+
+  auto convertedData = materializeConversion(dstType, dataVal, false, loc);
+  if (!convertedData)
+    return failure();
+
+  auto logicType = moore::IntType::getLogic(getContext(), 1);
+
+  auto makeConst = [&](FVInt val) -> Value {
+    Value c = moore::ConstantOp::create(builder, loc, logicType, val);
+    return materializeConversion(dstType, c, false, loc);
+  };
+  Value zVal = makeConst(FVInt::getAllZ(1));
+  Value xVal = makeConst(FVInt::getAllX(1));
+  if (!zVal || !xVal)
+    return failure();
+
+  auto makeLevelConstant = [&](Value value, int level) -> Value {
+    auto type = cast<moore::IntType>(value.getType());
+    return moore::ConstantOp::create(builder, loc, type,
+                                     FVInt(1, static_cast<uint64_t>(level)));
+  };
+
+  auto muxZOrData = [&](Value cond) -> Value {
+    auto condOp = moore::ConditionalOp::create(builder, loc, dstType, cond);
+    auto &trueBlk = condOp.getTrueRegion().emplaceBlock();
+    auto &falseBlk = condOp.getFalseRegion().emplaceBlock();
+    builder.setInsertionPointToStart(&trueBlk);
+    moore::YieldOp::create(builder, loc, zVal);
+    builder.setInsertionPointToStart(&falseBlk);
+    moore::YieldOp::create(builder, loc, convertedData);
+    builder.setInsertionPointAfter(condOp);
+    return condOp.getResult();
+  };
+
+  // N side: behaves like NMOS -- off (Z) when ncontrol === 0.
+  auto nOff = makeLevelConstant(ncontrolVal, 0);
+  auto nIsOff = moore::CaseEqOp::create(builder, loc, ncontrolVal, nOff);
+  Value nResult = muxZOrData(nIsOff);
+
+  // P side: behaves like PMOS -- off (Z) when pcontrol === 1.
+  auto pOff = makeLevelConstant(pcontrolVal, 1);
+  auto pIsOff = moore::CaseEqOp::create(builder, loc, pcontrolVal, pOff);
+  Value pResult = muxZOrData(pIsOff);
+
+  auto agree = moore::CaseEqOp::create(builder, loc, nResult, pResult);
+  auto nIsZ = moore::CaseEqOp::create(builder, loc, nResult, zVal);
+  auto pIsZ = moore::CaseEqOp::create(builder, loc, pResult, zVal);
+
+  auto outerCond = moore::ConditionalOp::create(builder, loc, dstType, agree);
+  auto &outerTrue = outerCond.getTrueRegion().emplaceBlock();
+  auto &outerFalse = outerCond.getFalseRegion().emplaceBlock();
+
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(&outerTrue);
+    moore::YieldOp::create(builder, loc, nResult);
+
+    builder.setInsertionPointToStart(&outerFalse);
+    auto middleCond = moore::ConditionalOp::create(builder, loc, dstType, nIsZ);
+    auto &middleTrue = middleCond.getTrueRegion().emplaceBlock();
+    auto &middleFalse = middleCond.getFalseRegion().emplaceBlock();
+    moore::YieldOp::create(builder, loc, middleCond.getResult());
+
+    builder.setInsertionPointToStart(&middleTrue);
+    moore::YieldOp::create(builder, loc, pResult);
+
+    builder.setInsertionPointToStart(&middleFalse);
+    auto innerCond = moore::ConditionalOp::create(builder, loc, dstType, pIsZ);
+    auto &innerTrue = innerCond.getTrueRegion().emplaceBlock();
+    auto &innerFalse = innerCond.getFalseRegion().emplaceBlock();
+
+    builder.setInsertionPointToStart(&innerTrue);
+    moore::YieldOp::create(builder, loc, nResult);
+    builder.setInsertionPointToStart(&innerFalse);
+    moore::YieldOp::create(builder, loc, xVal);
+
+    builder.setInsertionPointAfter(innerCond);
+    moore::YieldOp::create(builder, loc, innerCond.getResult());
+  }
+
+  return assignPrimOutputWithDelay(outputVal, outerCond.getResult(),
+                                   prim.getDelay(), loc);
+}
+
+// Auxiliary functions for UDP sum-of-products conversion.
+
+// Parse the input row into normalized level characters. Will be expanded to
+// support sequential UDPs.
+static void parseInputRow(StringRef inputs, SmallVectorImpl<char> &levels) {
+  levels.clear();
+  levels.reserve(inputs.size());
+  for (char c : inputs)
+    levels.push_back(llvm::toLower(c));
+}
+
+// Skip unsupported or non-productive table rows. Currently, only combinational
+// UDPs with 0/1/?/b inputs are supported.
+static bool
+skipUnsupportedRow(const slang::ast::PrimitiveSymbol::TableEntry &entry,
+                   ArrayRef<char> levels, size_t numInputs) {
+  // In the sum-of-products (SOP) representation below, only rows producing '1'
+  // generate product terms in the disjunction; other outputs (e.g., '0' or 'x')
+  // do not contribute. Also skip edge-sensitive entries and rows with
+  // mismatched input counts.
+  if (entry.isEdgeSensitive || entry.output != '1' ||
+      levels.size() != numInputs)
+    return true;
+  return llvm::any_of(levels, [](char c) {
+    return c != '0' && c != '1' && c != '?' && c != 'b';
+  });
+}
+
+/// Build the productive AND-term for this row. Returns nullptr if the row is
+/// unproductive (all don't cares).
+static Value buildProductiveTerm(OpBuilder &builder, Location loc,
+                                 ArrayRef<char> levels, ValueRange inputVals,
+                                 SmallVectorImpl<Value> &notVars) {
+  Value term;
+  for (size_t i = 0, e = inputVals.size(); i < e; ++i) {
+    char c = levels[i];
+    Value lit;
+    if (c == '1') {
+      lit = inputVals[i];
+    } else if (c == '0') {
+      if (!notVars[i])
+        notVars[i] = moore::NotOp::create(builder, loc, inputVals[i]);
+      lit = notVars[i];
+    } else {
+      continue; // '?' or 'b' don't care
+    }
+
+    term = term ? moore::AndOp::create(builder, loc, term, lit) : lit;
+  }
+  return term;
+}
+
+FailureOr<moore::SVModuleOp> Context::convertUserDefinedPrimitiveDef(
+    const slang::ast::PrimitiveSymbol &primitive) {
+  // Return the existing module if this UDP was already converted.
+  if (auto moduleOp = symbolTable.lookup<moore::SVModuleOp>(primitive.name))
+    return moduleOp;
+
+  // The first port of UDP is the output, the remaining ports should have at
+  // least one input.
+  auto loc = convertLocation(primitive.location);
+  if (primitive.isSequential)
+    return mlir::emitError(loc)
+           << "sequential user-defined primitives are not supported yet";
+  assert(primitive.ports.size() >= 2 &&
+         "user-defined primitives must have at least 2 ports");
+
+  // Protect the caller's insertion point while creating the UDP module and its
+  // body.
+  OpBuilder::InsertionGuard guard(builder);
+
+  // UDP ports: the first port is output, the remaining ports are inputs.
+  auto l1Ty = moore::IntType::getLogic(getContext(), 1);
+  SmallVector<hw::ModulePort> modulePorts;
+  modulePorts.reserve(primitive.ports.size());
+  modulePorts.push_back({builder.getStringAttr(primitive.ports[0]->name), l1Ty,
+                         hw::ModulePort::Output});
+  for (const auto *port : primitive.ports.subspan(1))
+    modulePorts.push_back(
+        {builder.getStringAttr(port->name), l1Ty, hw::ModulePort::Input});
+
+  // Pick an insertion point according to the source file location.
+  auto key = LocationKey::get(primitive.location, sourceManager);
+  auto upperIt = orderedRootOps.upper_bound(key);
+  if (upperIt == orderedRootOps.end())
+    builder.setInsertionPointToEnd(intoModuleOp.getBody());
+  else
+    builder.setInsertionPoint(upperIt->second);
+  auto moduleOp =
+      moore::SVModuleOp::create(builder, loc, primitive.name,
+                                hw::ModuleType::get(getContext(), modulePorts));
+  auto *block = builder.createBlock(&moduleOp.getBodyRegion());
+  for (const auto *port : primitive.ports.subspan(1))
+    block->addArgument(l1Ty, convertLocation(port->location));
+  orderedRootOps.insert(upperIt, {key, moduleOp});
+  symbolTable.insert(moduleOp);
+
+  auto inputVals = block->getArguments();
+  size_t numInputs = inputVals.size();
+
+  // Memoization cache for cross-row moore.not deduplication.
+  SmallVector<Value> notVars(numInputs, Value{});
+
+  // Construct Disjunctive Normal Form (sum-of-products) boolean logic from
+  // the UDP truth table.
+  Value sum;
+  SmallVector<char> levels;
+  for (const auto &entry : primitive.table) {
+    parseInputRow(entry.inputs, levels);
+    if (skipUnsupportedRow(entry, levels, numInputs))
+      continue;
+    Value term = buildProductiveTerm(builder, loc, levels, inputVals, notVars);
+    if (!term) {
+      // All inputs were don't cares ('?'): row unconditionally evaluates to 1.
+      sum = moore::ConstantOp::create(builder, loc, l1Ty, 1);
+      break;
+    }
+    sum = sum ? moore::OrOp::create(builder, loc, sum, term) : term;
+  }
+  if (!sum)
+    sum = moore::ConstantOp::create(builder, loc, l1Ty, 0);
+
+  moore::OutputOp::create(builder, loc, sum);
+  return moduleOp;
+}
+
+LogicalResult Context::convertUserDefinedPrimitiveInstance(
+    const slang::ast::PrimitiveInstanceSymbol &prim) {
+  auto loc = convertLocation(prim.location);
+  auto portConns = prim.getPortConnections();
+  assert(portConns.size() >= 2 &&
+         "user-defined primitives should have at least 2 ports");
+
+  size_t numInputs = portConns.size() - 1;
+
+  // Output port is the first connection.
+  auto &outputConn =
+      portConns[0]->as<slang::ast::AssignmentExpression>().left();
+  auto outputVal = this->convertLvalueExpression(outputConn);
+  if (!outputVal)
+    return failure();
+
+  // UDP allows multiple 1-bit inputs.
+  auto l1Ty = moore::IntType::getLogic(getContext(), 1);
+  SmallVector<Value> inputVals;
+  inputVals.reserve(numInputs);
+  for (const auto *inputConn : portConns.subspan(1, numInputs)) {
+    auto rawVal = convertRvalueExpression(*inputConn);
+    if (!rawVal)
+      return failure();
+    auto converted = materializeConversion(l1Ty, rawVal, false, loc);
+    if (!converted)
+      return failure();
+    inputVals.push_back(converted);
+  }
+
+  // Look up or convert the UDP definition into a moore.module and instantiate
+  // it.
+  FailureOr<moore::SVModuleOp> moduleOpOrFailure =
+      convertUserDefinedPrimitiveDef(prim.primitiveType);
+  if (failed(moduleOpOrFailure))
+    return failure();
+  moore::SVModuleOp moduleOp = *moduleOpOrFailure;
+  hw::ModuleType moduleType = moduleOp.getModuleType();
+  auto inputNames = builder.getArrayAttr(moduleType.getInputNames());
+  auto outputNames = builder.getArrayAttr(moduleType.getOutputNames());
+  auto inst = moore::InstanceOp::create(
+      builder, loc, moduleType.getOutputTypes(),
+      builder.getStringAttr(prim.name),
+      FlatSymbolRefAttr::get(moduleOp.getSymNameAttr()), inputVals, inputNames,
+      outputNames);
+
+  // Connect output port and emit moore.assign or moore.delayed_assign.
+  auto dstType = cast<moore::RefType>(outputVal.getType()).getNestedType();
+  Value converted =
+      materializeConversion(dstType, inst.getResult(0), false, loc);
+  if (!converted)
+    return failure();
+
+  return assignPrimOutputWithDelay(outputVal, converted, prim.getDelay(), loc);
 }
 
 namespace {
@@ -1508,16 +3066,28 @@ buildBaseAndImplementsAttrs(Context &context,
   return {base, implArr};
 }
 
-/// Visit a slang::ast::ClassType and populate the body of an existing
-/// moore::ClassDeclOp with field/method decls.
-struct ClassDeclVisitor {
+/// Base class for visiting slang::ast::ClassType members.
+/// Contains common state and utility methods.
+struct ClassDeclVisitorBase {
   Context &context;
   OpBuilder &builder;
   ClassLowering &classLowering;
 
-  ClassDeclVisitor(Context &ctx, ClassLowering &lowering)
+  ClassDeclVisitorBase(Context &ctx, ClassLowering &lowering)
       : context(ctx), builder(ctx.builder), classLowering(lowering) {}
 
+protected:
+  Location convertLocation(const slang::SourceLocation &sloc) {
+    return context.convertLocation(sloc);
+  }
+};
+
+/// Visitor for class property declarations.
+/// Populates the ClassDeclOp body with PropertyDeclOps.
+struct ClassPropertyVisitor : ClassDeclVisitorBase {
+  using ClassDeclVisitorBase::ClassDeclVisitorBase;
+
+  /// Build the ClassDeclOp body and populate it with property declarations.
   LogicalResult run(const slang::ast::ClassType &classAST) {
     if (!classLowering.op.getBody().empty())
       return success();
@@ -1527,9 +3097,13 @@ struct ClassDeclVisitor {
     Block *body = &classLowering.op.getBody().emplaceBlock();
     builder.setInsertionPointToEnd(body);
 
-    for (const auto &mem : classAST.members())
-      if (failed(mem.visit(*this)))
-        return failure();
+    // Visit only ClassPropertySymbols
+    for (const auto &mem : classAST.members()) {
+      if (const auto *prop = mem.as_if<slang::ast::ClassPropertySymbol>()) {
+        if (failed(prop->visit(*this)))
+          return failure();
+      }
+    }
 
     return success();
   }
@@ -1541,7 +3115,61 @@ struct ClassDeclVisitor {
     if (!ty)
       return failure();
 
-    moore::ClassPropertyDeclOp::create(builder, loc, prop.name, ty);
+    if (prop.lifetime == slang::ast::VariableLifetime::Automatic) {
+      moore::ClassPropertyDeclOp::create(builder, loc, prop.name,
+                                         /*sym_visibility=*/{}, ty);
+      return success();
+    }
+
+    // Static variables should be accessed like globals, and not emit any
+    // property declaration. Static variables might get hoisted elsewhere
+    // so check first whether they have been declared already.
+
+    if (!context.globalVariables.lookup(&prop))
+      return context.convertGlobalVariable(prop);
+    return success();
+  }
+
+  // Nested class definition, convert
+  LogicalResult visit(const slang::ast::ClassType &cls) {
+    return context.buildClassProperties(cls);
+  }
+
+  // Catch-all: ignore everything else during property pass
+  template <typename T>
+  LogicalResult visit(T &&) {
+    return success();
+  }
+};
+
+/// Visitor for class method declarations.
+/// Materializes methods and nested class definitions.
+struct ClassMethodVisitor : ClassDeclVisitorBase {
+  using ClassDeclVisitorBase::ClassDeclVisitorBase;
+
+  /// Materialize class methods. The body must already exist from property pass.
+  LogicalResult run(const slang::ast::ClassType &classAST) {
+    if (classLowering.methodsFinalized)
+      return success();
+
+    if (classLowering.op.getBody().empty())
+      return failure();
+
+    OpBuilder::InsertionGuard ig(builder);
+    builder.setInsertionPointToEnd(&classLowering.op.getBody().front());
+
+    // Visit everything except ClassPropertySymbols
+    for (const auto &mem : classAST.members()) {
+      if (failed(mem.visit(*this)))
+        return failure();
+    }
+
+    classLowering.methodsFinalized = true;
+    return success();
+  }
+
+  // Skip properties during method pass
+  LogicalResult visit(const slang::ast::ClassPropertySymbol &) {
     return success();
   }
 
@@ -1558,6 +3186,21 @@ struct ClassDeclVisitor {
   // Type aliases in specialized classes hold no further information; slang
   // already elaborates them in all relevant places.
   LogicalResult visit(const slang::ast::TypeAliasType &) { return success(); }
+
+  // Nested class definition, skip
+  LogicalResult visit(const slang::ast::GenericClassDefSymbol &) {
+    return success();
+  }
+
+  // Transparent members: ignore (inherited names pulled in by slang)
+  LogicalResult visit(const slang::ast::TransparentMemberSymbol &) {
+    return success();
+  }
+
+  // Empty members: ignore
+  LogicalResult visit(const slang::ast::EmptyMemberSymbol &) {
+    return success();
+  }
 
   // Fully-fledged functions - SubroutineSymbol
   LogicalResult visit(const slang::ast::SubroutineSymbol &fn) {
@@ -1593,7 +3236,13 @@ struct ClassDeclVisitor {
       extraParams.push_back(handleTy);
 
       auto funcTy = getFunctionSignature(context, fn, extraParams);
-      moore::ClassMethodDeclOp::create(builder, loc, fn.name, funcTy, nullptr);
+      if (!funcTy) {
+        mlir::emitError(loc) << "Invalid function signature for " << fn.name;
+        return failure();
+      }
+
+      moore::ClassMethodDeclOp::create(builder, loc, fn.name,
+                                       /*sym_visibility=*/{}, funcTy, nullptr);
       return success();
     }
 
@@ -1601,21 +3250,16 @@ struct ClassDeclVisitor {
     if (!lowering)
       return failure();
 
-    if (failed(context.convertFunction(fn)))
-      return failure();
-
-    if (!lowering->capturesFinalized)
-      return failure();
-
     // We only emit methoddecls for virtual methods.
     if (!isVirtual)
       return success();
 
-    // Grab the finalized function type from the lowered func.op.
-    FunctionType fnTy = lowering->op.getFunctionType();
+    // Grab the function type from the declaration.
+    FunctionType fnTy = cast<FunctionType>(lowering->op.getFunctionType());
     // Emit the method decl into the class body, preserving source order.
-    moore::ClassMethodDeclOp::create(builder, loc, fn.name, fnTy,
-                                     SymbolRefAttr::get(lowering->op));
+    moore::ClassMethodDeclOp::create(
+        builder, loc, fn.name, /*sym_visibility=*/{}, fnTy,
+        SymbolRefAttr::get(lowering->op.getNameAttr()));
 
     return success();
   }
@@ -1645,24 +3289,11 @@ struct ClassDeclVisitor {
     return visit(*externImpl);
   }
 
-  // Nested class definition, skip
-  LogicalResult visit(const slang::ast::GenericClassDefSymbol &) {
-    return success();
-  }
-
   // Nested class definition, convert
   LogicalResult visit(const slang::ast::ClassType &cls) {
-    return context.convertClassDeclaration(cls);
-  }
-
-  // Transparent members: ignore (inherited names pulled in by slang)
-  LogicalResult visit(const slang::ast::TransparentMemberSymbol &) {
-    return success();
-  }
-
-  // Empty members: ignore
-  LogicalResult visit(const slang::ast::EmptyMemberSymbol &) {
-    return success();
+    if (failed(context.buildClassProperties(cls)))
+      return failure();
+    return context.materializeClassMethods(cls);
   }
 
   // Emit an error for all other members.
@@ -1674,11 +3305,6 @@ struct ClassDeclVisitor {
     mlir::emitError(loc) << "unsupported construct in ClassType members: "
                          << slang::ast::toString(node.kind);
     return failure();
-  }
-
-private:
-  Location convertLocation(const slang::SourceLocation &sloc) {
-    return context.convertLocation(sloc);
   }
 };
 } // namespace
@@ -1694,7 +3320,8 @@ ClassLowering *Context::declareClass(const slang::ast::ClassType &cls) {
   // Pick an insertion point for this function according to the source file
   // location.
   OpBuilder::InsertionGuard g(builder);
-  auto it = orderedRootOps.upper_bound(cls.location);
+  auto locationKey = LocationKey::get(cls.location, sourceManager);
+  auto it = orderedRootOps.upper_bound(locationKey);
   if (it == orderedRootOps.end())
     builder.setInsertionPointToEnd(intoModuleOp.getBody());
   else
@@ -1702,23 +3329,13 @@ ClassLowering *Context::declareClass(const slang::ast::ClassType &cls) {
 
   auto symName = fullyQualifiedClassName(*this, cls);
 
-  // Force build of base here.
-  if (const auto *maybeBaseClass = cls.getBaseClass())
-    if (const auto *baseClass = maybeBaseClass->as_if<slang::ast::ClassType>())
-      if (!classes.contains(baseClass) &&
-          failed(convertClassDeclaration(*baseClass))) {
-        mlir::emitError(loc) << "Failed to convert base class "
-                             << baseClass->name << " of class " << cls.name;
-        return {};
-      }
-
   auto [base, impls] = buildBaseAndImplementsAttrs(*this, cls);
-  auto classDeclOp =
-      moore::ClassDeclOp::create(builder, loc, symName, base, impls);
+  auto classDeclOp = moore::ClassDeclOp::create(
+      builder, loc, symName, /*sym_visibility=*/{}, base, impls);
 
   SymbolTable::setSymbolVisibility(classDeclOp,
                                    SymbolTable::Visibility::Public);
-  orderedRootOps.insert(it, {cls.location, classDeclOp});
+  orderedRootOps.insert(it, {locationKey, classDeclOp});
   lowering->op = classDeclOp;
 
   symbolTable.insert(classDeclOp);
@@ -1726,23 +3343,57 @@ ClassLowering *Context::declareClass(const slang::ast::ClassType &cls) {
 }
 
 LogicalResult
-Context::convertClassDeclaration(const slang::ast::ClassType &classdecl) {
-
+Context::buildClassProperties(const slang::ast::ClassType &classdecl) {
   // Keep track of local time scale.
   auto prevTimeScale = timeScale;
   timeScale = classdecl.getTimeScale().value_or(slang::TimeScale());
-  auto timeScaleGuard =
-      llvm::make_scope_exit([&] { timeScale = prevTimeScale; });
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
-  // Check if there already is a declaration for this class.
-  if (classes.contains(&classdecl))
+  // Skip if classdecl is already built
+  if (classes[&classdecl])
     return success();
 
+  // Build base class properties first.
+  if (classdecl.getBaseClass()) {
+    if (const auto *baseClassDecl =
+            classdecl.getBaseClass()->as_if<slang::ast::ClassType>()) {
+      if (failed(buildClassProperties(*baseClassDecl)))
+        return failure();
+    }
+  }
+
+  // Declare the class and build the ClassDeclOp with property declarations.
   auto *lowering = declareClass(classdecl);
-  if (failed(ClassDeclVisitor(*this, *lowering).run(classdecl)))
+  if (!lowering)
     return failure();
 
-  return success();
+  return ClassPropertyVisitor(*this, *lowering).run(classdecl);
+}
+
+LogicalResult
+Context::materializeClassMethods(const slang::ast::ClassType &classdecl) {
+  // Keep track of local time scale.
+  auto prevTimeScale = timeScale;
+  timeScale = classdecl.getTimeScale().value_or(slang::TimeScale());
+  llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
+
+  // The class must have been declared already via buildClassProperties.
+  auto *lowering = classes[&classdecl].get();
+  if (!lowering)
+    return failure();
+
+  // Materialize base class methods first. This may insert new entries into the
+  // `classes` map (e.g. for nested classes), so we must not hold an iterator
+  // or reference into the map across this call.
+  if (classdecl.getBaseClass()) {
+    if (const auto *baseClassDecl =
+            classdecl.getBaseClass()->as_if<slang::ast::ClassType>()) {
+      if (failed(materializeClassMethods(*baseClassDecl)))
+        return failure();
+    }
+  }
+
+  return ClassMethodVisitor(*this, *lowering).run(classdecl);
 }
 
 /// Convert a variable to a `moore.global_variable` operation.
@@ -1753,7 +3404,8 @@ Context::convertGlobalVariable(const slang::ast::VariableSymbol &var) {
   // Pick an insertion point for this variable according to the source file
   // location.
   OpBuilder::InsertionGuard g(builder);
-  auto it = orderedRootOps.upper_bound(var.location);
+  auto locationKey = LocationKey::get(var.location, sourceManager);
+  auto it = orderedRootOps.upper_bound(locationKey);
   if (it == orderedRootOps.end())
     builder.setInsertionPointToEnd(intoModuleOp.getBody());
   else
@@ -1762,8 +3414,31 @@ Context::convertGlobalVariable(const slang::ast::VariableSymbol &var) {
   // Prefix the variable name with the surrounding namespace to create somewhat
   // sane names in the IR.
   SmallString<64> symName;
-  guessNamespacePrefix(var.getParentScope()->asSymbol(), symName);
-  symName += var.name;
+
+  // If the variable is a class property, the symbol name needs to be fully
+  // qualified with the hierarchical class name
+  if (const auto *classVar = var.as_if<slang::ast::ClassPropertySymbol>()) {
+    if (const auto *parentScope = classVar->getParentScope()) {
+      if (const auto *parentClass =
+              parentScope->asSymbol().as_if<slang::ast::ClassType>())
+        symName = fullyQualifiedClassName(*this, *parentClass);
+      else {
+        mlir::emitError(loc)
+            << "Could not access parent class of class property "
+            << classVar->name;
+        return failure();
+      }
+    } else {
+      mlir::emitError(loc) << "Could not get parent scope of class property "
+                           << classVar->name;
+      return failure();
+    }
+    symName += "::";
+    symName += var.name;
+  } else {
+    guessNamespacePrefix(var.getParentScope()->asSymbol(), symName);
+    symName += var.name;
+  }
 
   // Determine the type of the variable.
   auto type = convertType(var.getType());
@@ -1772,9 +3447,14 @@ Context::convertGlobalVariable(const slang::ast::VariableSymbol &var) {
 
   // Create the variable op itself.
   auto varOp = moore::GlobalVariableOp::create(builder, loc, symName,
+                                               /*sym_visibility=*/{},
                                                cast<moore::UnpackedType>(type));
-  orderedRootOps.insert({var.location, varOp});
+  orderedRootOps.insert({locationKey, varOp});
   globalVariables.insert({&var, varOp});
+
+  // Add the variable to the symbol table of the MLIR module, which uniquifies
+  // its name.
+  symbolTable.insert(varOp);
 
   // If the variable has an initializer expression, remember it for later such
   // that we can convert the initializers once we have seen all global

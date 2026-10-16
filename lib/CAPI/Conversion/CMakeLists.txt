@@ -3,6 +3,7 @@ add_circt_public_c_api_library(CIRCTCAPIConversion
 
   LINK_LIBS PUBLIC
   CIRCTAffineToLoopSchedule
+  CIRCTAXI4ToHW
   CIRCTSynthToComb
   CIRCTArcToLLVM
   CIRCTCalyxToFSM
@@ -21,6 +22,7 @@ add_circt_public_c_api_library(CIRCTCAPIConversion
   CIRCTExportVerilog
   CIRCTFIRRTLToHW
   CIRCTFSMToSV
+  CIRCTFSMToSMT
   CIRCTFSMToCore
   CIRCTHandshakeToDC
   CIRCTHandshakeToHW
@@ -34,6 +36,7 @@ add_circt_public_c_api_library(CIRCTCAPIConversion
   CIRCTLTLToCore
   CIRCTMooreToCore
   CIRCTPipelineToHW
+  CIRCTProbeToSV
   CIRCTSCFToCalyx
   CIRCTSeqToSV
   CIRCTSimToSV
@@ -41,4 +44,5 @@ add_circt_public_c_api_library(CIRCTCAPIConversion
   CIRCTCFToHandshake
   CIRCTVerifToSMT
   CIRCTVerifToSV
+  CIRCTCoreToFSM
 )

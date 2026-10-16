@@ -95,7 +95,10 @@ struct DebugPoint {
 struct OpenPath {
   OpenPath(circt::igraph::InstancePath path, Value value, size_t bitPos,
            int64_t delay = 0, llvm::ImmutableList<DebugPoint> history = {})
-      : startPoint(path, value, bitPos), delay(delay), history(history) {}
+      : OpenPath(Object(path, value, bitPos), delay, history) {}
+  OpenPath(Object startPoint, int64_t delay = 0,
+           llvm::ImmutableList<DebugPoint> history = {})
+      : startPoint(startPoint), delay(delay), history(history) {}
   OpenPath() = default;
 
   const Object &getStartPoint() const { return startPoint; }
@@ -374,15 +377,6 @@ struct DenseMapInfo<circt::synth::Object> {
   using Info = llvm::DenseMapInfo<
       std::tuple<circt::igraph::InstancePath, mlir::Value, size_t>>;
   using Object = circt::synth::Object;
-  static Object getEmptyKey() {
-    auto [path, value, bitPos] = Info::getEmptyKey();
-    return Object(path, value, bitPos);
-  }
-
-  static Object getTombstoneKey() {
-    auto [path, value, bitPos] = Info::getTombstoneKey();
-    return Object(path, value, bitPos);
-  }
   static llvm::hash_code getHashValue(Object object) {
     return Info::getHashValue(
         {object.instancePath, object.value, object.bitPos});

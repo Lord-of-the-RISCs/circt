@@ -123,17 +123,19 @@ LogicalResult circt::arc::collectModels(mlir::ModuleOp module,
                                         SmallVector<ModelInfo> &models) {
 
   for (auto modelOp : module.getOps<ModelOp>()) {
+    if (!modelOp.getStorageBytes().has_value())
+      return modelOp->emitOpError(
+          "missing `storageBytes` attribute; run state allocation first");
     auto storageArg = modelOp.getBody().getArgument(0);
-    auto storageType = cast<StorageType>(storageArg.getType());
 
     SmallVector<StateInfo> states;
     if (failed(collectStates(storageArg, 0, states)))
       return failure();
-    llvm::sort(states, [](auto &a, auto &b) { return a.offset < b.offset; });
-
-    models.emplace_back(std::string(modelOp.getName()), storageType.getSize(),
-                        std::move(states), modelOp.getInitialFnAttr(),
-                        modelOp.getFinalFnAttr());
+    llvm::stable_sort(states,
+                      [](auto &a, auto &b) { return a.offset < b.offset; });
+    models.emplace_back(std::string(modelOp.getName()),
+                        *modelOp.getStorageBytes(), std::move(states),
+                        modelOp.getInitialFnAttr(), modelOp.getFinalFnAttr());
   }
 
   return success();
@@ -185,4 +187,28 @@ void circt::arc::serializeModelInfoToJson(llvm::raw_ostream &outputStream,
       });
     }
   });
+}
+
+circt::arc::ModelInfoAnalysis::ModelInfoAnalysis(Operation *container) {
+  assert(container->getNumRegions() == 1 && "Expected single region");
+  assert(container->getRegion(0).getBlocks().size() == 1 &&
+         "Expected single body block");
+
+  for (auto modelOp :
+       container->getRegion(0).getBlocks().front().getOps<ModelOp>()) {
+    auto storageArg = modelOp.getBody().getArgument(0);
+
+    SmallVector<StateInfo> states;
+    if (failed(collectStates(storageArg, 0, states))) {
+      assert(false && "Failed to collect model states");
+      continue;
+    }
+    llvm::stable_sort(states,
+                      [](auto &a, auto &b) { return a.offset < b.offset; });
+    assert(modelOp.getStorageBytes().has_value() &&
+           "Expected size of storage to be known");
+    infoMap.try_emplace(modelOp, std::string(modelOp.getName()),
+                        *modelOp.getStorageBytes(), std::move(states),
+                        modelOp.getInitialFnAttr(), modelOp.getFinalFnAttr());
+  }
 }

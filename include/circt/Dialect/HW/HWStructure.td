@@ -18,6 +18,7 @@ include "circt/Dialect/HW/HWDialect.td"
 include "circt/Dialect/HW/HWOpInterfaces.td"
 include "circt/Dialect/HW/HWTypes.td"
 include "circt/Dialect/Emit/EmitOpInterfaces.td"
+include "circt/Support/ProceduralRegionTrait.td"
 include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/IR/OpAsmInterface.td"
 include "mlir/IR/OpBase.td"
@@ -33,7 +34,7 @@ class HWModuleOpBase<string mnemonic, list<Trait> traits = []> :
       DeclareOpInterfaceMethods<PortList>,
       DeclareOpInterfaceMethods<HWModuleLike>,
       DeclareOpInterfaceMethods<HWMutableModuleLike>,
-      Symbol, InnerSymbolTable,
+      SymbolName, SymbolVisibility, Symbol, InnerSymbolTable,
       OpAsmOpInterface, HasParent<"mlir::ModuleOp">]> {
   /// Additional class declarations inside the module op.
   code extraModuleClassDeclaration = ?;
@@ -114,7 +115,7 @@ class HWModuleOpBase<string mnemonic, list<Trait> traits = []> :
 def HWModuleOp : HWModuleOpBase<"module",
       [IsolatedFromAbove, RegionKindInterface,
        SingleBlockImplicitTerminator<"OutputOp">,
-       HWEmittableModuleLike]>{
+       HWEmittableModuleLike, NonProceduralRegion]>{
   let summary = "HW Module";
   let description = [{
     The "hw.module" operation represents a Verilog module, including a given
@@ -122,6 +123,7 @@ def HWModuleOp : HWModuleOpBase<"module",
     connections within the module.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
+                       OptionalAttr<StrAttr>:$sym_visibility,
                        TypeAttrOf<ModuleType>:$module_type,
                        OptionalAttr<DictArrayAttr>:$per_port_attrs,
                        OptionalAttr<LocationArrayAttr>:$result_locs,
@@ -216,16 +218,6 @@ def HWModuleOp : HWModuleOpBase<"module",
     void insertOutputs(unsigned index,
                        ArrayRef<std::pair<StringAttr, Value>> outputs);
 
-    // Get the module's symbolic name as StringAttr.
-    StringAttr getNameAttr() {
-      return (*this)->getAttrOfType<StringAttr>(
-        ::mlir::SymbolTable::getSymbolAttrName());
-    }
-
-    // Get the module's symbolic name.
-    StringRef getName() {
-      return getNameAttr().getValue();
-    }
     void getAsmBlockArgumentNames(mlir::Region &region,
                                   mlir::OpAsmSetValueNameFn setNameFn);
 
@@ -249,6 +241,7 @@ def HWModuleExternOp : HWModuleOpBase<"module.extern"> {
     parameterized types instead of just concrete types.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
+                       OptionalAttr<StrAttr>:$sym_visibility,
                        TypeAttrOf<ModuleType>:$module_type,
                        OptionalAttr<DictArrayAttr>:$per_port_attrs,
                        OptionalAttr<LocationArrayAttr>:$port_locs,
@@ -283,16 +276,6 @@ def HWModuleExternOp : HWModuleOpBase<"module.extern"> {
     /// verilogName attribute.
     StringAttr getVerilogModuleNameAttr();
 
-    // Get the module's symbolic name as StringAttr.
-    StringAttr getNameAttr() {
-      return (*this)->getAttrOfType<StringAttr>(
-        ::mlir::SymbolTable::getSymbolAttrName());
-    }
-
-    // Get the module's symbolic name.
-    StringRef getName() {
-      return getNameAttr().getValue();
-    }
 
     void getAsmBlockArgumentNames(mlir::Region &region,
                                   mlir::OpAsmSetValueNameFn setNameFn);
@@ -304,7 +287,7 @@ def HWModuleExternOp : HWModuleOpBase<"module.extern"> {
 }
 
 def HWGeneratorSchemaOp : HWOp<"generator.schema",
-      [Symbol, HasParent<"mlir::ModuleOp">]> {
+      [SymbolName, SymbolVisibility, Symbol, HasParent<"mlir::ModuleOp">]> {
   let summary = "HW Generator Schema declaration";
   let description = [{
     The "hw.generator.schema" operation declares a kind of generated module by
@@ -322,8 +305,11 @@ def HWGeneratorSchemaOp : HWOp<"generator.schema",
     ```
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name, StrAttr:$descriptor,
-                       StrArrayAttr:$requiredAttrs);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    StrAttr:$descriptor,
+    StrArrayAttr:$requiredAttrs);
   let results = (outs);
   let assemblyFormat = "$sym_name `,` $descriptor `,` $requiredAttrs attr-dict";
 }
@@ -340,13 +326,15 @@ def HWModuleGeneratedOp : HWModuleOpBase<"module.generated", [
     The 'verilogName' attribute (when present) specifies the spelling of the
     module name in Verilog we can use.  See hw.module for an explanation.
   }];
-  let arguments = (ins SymbolNameAttr:$sym_name,
-                       FlatSymbolRefAttr:$generatorKind,
-                       TypeAttrOf<ModuleType>:$module_type,
-                       OptionalAttr<DictArrayAttr>:$per_port_attrs,
-                       OptionalAttr<LocationArrayAttr>:$port_locs,
-                       ParamDeclArrayAttr:$parameters,
-                       OptionalAttr<StrAttr>:$verilogName);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    FlatSymbolRefAttr:$generatorKind,
+    TypeAttrOf<ModuleType>:$module_type,
+    OptionalAttr<DictArrayAttr>:$per_port_attrs,
+    OptionalAttr<LocationArrayAttr>:$port_locs,
+    ParamDeclArrayAttr:$parameters,
+    OptionalAttr<StrAttr>:$verilogName);
   let results = (outs);
   let regions = (region AnyRegion:$body);
 
@@ -511,56 +499,6 @@ def InstanceOp : HWInstanceOpBase<"instance", [HWInstanceLike]> {
   }];
 }
 
-def InstanceChoiceOp : HWInstanceOpBase<"instance_choice", [
-    HWInstanceLike,
-    DeclareOpInterfaceMethods<InstanceGraphInstanceOpInterface, [
-      "getReferencedModuleNamesAttr"
-    ]>
-]> {
-  let summary = "Represents an instance with a target-specific reference";
-  let description = [{
-    This represents an instance to a module which is determined based on the
-    target through the ABI. Besides a default implementation, other targets can
-    be associated with a string, which will later determined which reference
-    is chosen.
-
-    For the purposes of analyses and transformations, it is assumed that any of
-    the targets is a possibility.
-
-    Example:
-    ```mlir
-    %b = hw.instance_choice "inst" sym
-        @TargetDefault or
-        @TargetA if "A" or
-        @TargetB if "B"
-        (a: %a: i32) -> (b: i32)
-    ```
-  }];
-
-  let arguments = (ins StrAttr:$instanceName,
-                       FlatSymbolRefArrayAttr:$moduleNames,
-                       StrAttr:$optionName,
-                       StrArrayAttr:$caseNames,
-                       Variadic<AnyType>:$inputs,
-                       StrArrayAttr:$argNames, StrArrayAttr:$resultNames,
-                       ParamDeclArrayAttr:$parameters,
-                       OptionalAttr<InnerSymAttr>:$inner_sym,
-                       UnitAttr:$doNotPrint);
-  let results = (outs Variadic<AnyType>:$results);
-
-  let hasCustomAssemblyFormat = 1;
-  let hasVerifier = 1;
-
-  let extraInstanceClassDeclaration = [{
-    /**
-     * Return the name of the default target.
-     */
-    StringAttr getDefaultModuleNameAttr() {
-      return llvm::cast<FlatSymbolRefAttr>(getModuleNamesAttr()[0]).getAttr();
-    }
-  }];
-}
-
 def OutputOp : HWOp<"output", [Terminator, HasParent<"HWModuleOp">,
                                 Pure, ReturnLike]> {
   let summary = "HW termination operation";
@@ -581,7 +519,7 @@ def OutputOp : HWOp<"output", [Terminator, HasParent<"HWModuleOp">,
 }
 
 def HierPathOp : HWOp<"hierpath",
-      [IsolatedFromAbove, Symbol,
+      [IsolatedFromAbove, SymbolName, SymbolVisibility, Symbol,
        DeclareOpInterfaceMethods<InnerRefUserOpInterface>]> {
   let summary = "Hierarchical path specification";
   let description = [{
@@ -589,7 +527,10 @@ def HierPathOp : HWOp<"hierpath",
     This is used to specify namable things for use in other operations, for
     example in verbatim substitution. Non-local annotations also use these.
   }];
-  let arguments = (ins SymbolNameAttr:$sym_name, NameRefArrayAttr:$namepath);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    NameRefArrayAttr:$namepath);
   let results = (outs);
   let hasCustomAssemblyFormat = 1;
   let extraClassDeclaration = [{
@@ -671,7 +612,8 @@ def EventControlAttr : I32EnumAttr<"EventControl", "edge control trigger",
 }
 
 def TriggeredOp : HWOp<"triggered", [
-    IsolatedFromAbove, SingleBlock, NoTerminator]> {
+    IsolatedFromAbove, SingleBlock, NoTerminator, NonProceduralOp,
+    ProceduralRegion]> {
   let summary = "A procedural region with a trigger condition";
   let description = [{
     A procedural region that can be triggered by an event. The trigger

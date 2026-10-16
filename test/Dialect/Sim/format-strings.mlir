@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --canonicalize | FileCheck --strict-whitespace %s
+// RUN: circt-opt %s --sim-fold-value-formatters --canonicalize | FileCheck --strict-whitespace %s
 
 // CHECK-LABEL: hw.module @constant_fold0
 // CHECK: sim.fmt.literal ",0,0,,,;0,0, 0,0,0,0;1,1,-1,1,1,1;0011, 3, 3,3,3,03;01010,10, 10,0a,0A,12;10000000,128,-128,80,80,200;0000001100101011111110,  51966,   51966,00cafe,00CAFE,00145376"
@@ -137,7 +137,7 @@ hw.module @constant_fold3(in %zeroWitdh: i0, out res: !sim.fstring) {
 }
 
 // CHECK-LABEL: hw.module @constant_fold4
-// CHECK: sim.fmt.literal "  106,106  ,   106,106   ,       106,106       ,       106,106       ;006A,006A,   006A,006A   ;000152,000152,   000152,000152   ;0000000001101010,0000000001101010,   0000000001101010,0000000001101010   "
+// CHECK: sim.fmt.literal "  106,106  ,   106,106   ,       106,106       ,       106,106       ;006A,6A  ,000006A,6A     ;000152,152   ,000000152,152      ;0000000001101010,1101010         ,0000000000001101010,1101010            "
 hw.module @constant_fold4(out res: !sim.fstring) {
   %1 = hw.constant 106 : i16
   %2 = hw.constant -106 : i16
@@ -177,7 +177,7 @@ hw.module @constant_fold4(out res: !sim.fstring) {
   hw.output %catout : !sim.fstring
 }
 
-// CHECK: sim.fmt.literal "  106,106  ,006A,006A,   006A,006A   "
+// CHECK: sim.fmt.literal "  106,106  ,006A,6A  ,000006A,6A     "
 hw.module @constant_fold5(out res: !sim.fstring) {
   %1 = hw.constant 106 : i16
   %2 = hw.constant -106 : i16
@@ -189,6 +189,22 @@ hw.module @constant_fold5(out res: !sim.fstring) {
   %wRightHexPad = sim.fmt.hex %1, isUpper true specifierWidth 7 : i16
   %wLeftHexPad = sim.fmt.hex %1, isUpper true isLeftAligned true specifierWidth 7: i16
   %cat = sim.fmt.concat (%wRightDec, %comma, %wLeftDec, %comma, %wRightHex, %comma, %wLeftHex, %comma, %wRightHexPad, %comma, %wLeftHexPad)
+  hw.output %cat : !sim.fstring
+}
+
+// A `specifierWidth` of 0 disables padding for every radix and prints the
+// value in its minimal representation.
+// CHECK: sim.fmt.literal "106,-106,6a,152,1101010"
+hw.module @constant_fold_width0(out res: !sim.fstring) {
+  %pos = hw.constant 106 : i16
+  %neg = hw.constant -106 : i16
+  %comma = sim.fmt.literal ","
+  %d = sim.fmt.dec %pos specifierWidth 0 : i16
+  %ds = sim.fmt.dec %neg specifierWidth 0 signed : i16
+  %h = sim.fmt.hex %pos, isUpper false specifierWidth 0 : i16
+  %o = sim.fmt.oct %pos specifierWidth 0 : i16
+  %b = sim.fmt.bin %pos specifierWidth 0 : i16
+  %cat = sim.fmt.concat (%d, %comma, %ds, %comma, %h, %comma, %o, %comma, %b)
   hw.output %cat : !sim.fstring
 }
 
@@ -301,7 +317,7 @@ hw.module @flatten_concat1(in %val : i8, out res: !sim.fstring) {
   %octLit = sim.fmt.literal "Oct: "
   %octVal = sim.fmt.oct %val : i8
   %octCat = sim.fmt.concat (%octLit, %octVal)
-  
+
   %catcat = sim.fmt.concat (%binCat, %nocat, %decCat, %nocat, %hexLowCat, %nocat, %hexUpCat, %nocat, %octCat)
   hw.output %catcat : !sim.fstring
 }
@@ -322,4 +338,36 @@ hw.module @flatten_concat2(in %val : i8, out res: !sim.fstring) {
   %ccccc = sim.fmt.concat (%cc, %c, %cc)
 
   hw.output %ccccc : !sim.fstring
+}
+
+// CHECK-LABEL: hw.module @fmt_string_fold_nopad
+// CHECK: sim.fmt.literal "abc"
+hw.module @fmt_string_fold_nopad(out res: !sim.fstring) {
+  %s = sim.string.literal "abc"
+  %f = sim.fmt.string %s : !sim.dstring
+  hw.output %f : !sim.fstring
+}
+
+// CHECK-LABEL: hw.module @fmt_string_fold_pad_nothing
+// CHECK: sim.fmt.literal "abc"
+hw.module @fmt_string_fold_pad_nothing(out res: !sim.fstring) {
+  %s = sim.string.literal "abc"
+  %f = sim.fmt.string %s paddingChar 46  specifierWidth 2 : !sim.dstring
+  hw.output %f : !sim.fstring
+}
+
+// CHECK-LABEL: hw.module @fmt_string_fold_pad_right_aligned
+// CHECK: sim.fmt.literal "  hi"
+hw.module @fmt_string_fold_pad_right_aligned(out res: !sim.fstring) {
+  %s = sim.string.literal "hi"
+  %f = sim.fmt.string %s specifierWidth 4 : !sim.dstring
+  hw.output %f : !sim.fstring
+}
+
+// CHECK-LABEL: hw.module @fmt_string_fold_pad_left_aligned
+// CHECK: sim.fmt.literal "hi.."
+hw.module @fmt_string_fold_pad_left_aligned(out res: !sim.fstring) {
+  %s = sim.string.literal "hi"
+  %f = sim.fmt.string %s isLeftAligned true paddingChar 46 specifierWidth 4 : !sim.dstring
+  hw.output %f : !sim.fstring
 }

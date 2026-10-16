@@ -2,8 +2,10 @@ include(SlangCompilerOptions)
 
 add_circt_translation_library(CIRCTImportVerilog
   AssertionExpr.cpp
+  CaptureAnalysis.cpp
   Expressions.cpp
   FormatStrings.cpp
+  ScanStrings.cpp
   HierarchicalNames.cpp
   ImportVerilog.cpp
   Statements.cpp
@@ -24,6 +26,7 @@ add_circt_translation_library(CIRCTImportVerilog
   CIRCTMoore
   CIRCTMooreToCore
   CIRCTMooreTransforms
+  CIRCTSV
   CIRCTSeq
   CIRCTSeqTransforms
   CIRCTSupport

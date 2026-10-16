@@ -37,6 +37,34 @@ static SmallVector<Value> extractBits(OpBuilder &builder, Value val) {
   return bits;
 }
 
+// Check whether a value is zero-extended or sign-extended - and return the
+// unextended base value and whether it was sign-extended.
+static std::pair<bool, Value> getBaseOfExt(PatternRewriter &rewriter,
+                                           Location loc, Value val) {
+
+  Value replBits;
+  // Check for zext
+  if (matchPattern(val, comb::m_ZextBy(mlir::matchers::m_Any(&replBits)))) {
+    auto baseWidth = val.getType().getIntOrFloatBitWidth() -
+                     replBits.getType().getIntOrFloatBitWidth();
+    auto valBase =
+        rewriter.createOrFold<comb::ExtractOp>(loc, val, 0, baseWidth);
+    return {false, valBase};
+  }
+
+  // Check for sext of the value
+  if (matchPattern(val, comb::m_SextBy(mlir::matchers::m_Any(&replBits)))) {
+    auto baseWidth = val.getType().getIntOrFloatBitWidth() -
+                     replBits.getType().getIntOrFloatBitWidth();
+    auto valBase =
+        rewriter.createOrFold<comb::ExtractOp>(loc, val, 0, baseWidth);
+    return {true, valBase};
+  }
+
+  // Not extended, return original value
+  return {false, val};
+}
+
 //===----------------------------------------------------------------------===//
 // Conversion patterns
 //===----------------------------------------------------------------------===//
@@ -85,7 +113,7 @@ struct DatapathCompressOpConversion : mlir::OpRewritePattern<CompressOp> {
     // Compressor tree reduction
     auto width = inputs[0].getType().getIntOrFloatBitWidth();
     auto targetAddends = op.getNumResults();
-    datapath::CompressorTree comp(width, addends, loc);
+    datapath::CompressorTree comp(width, addends, loc, rewriter);
 
     if (analysis) {
       // Update delay information with arrival times
@@ -140,7 +168,7 @@ struct DatapathPartialProductOpConversion : OpRewritePattern<PartialProductOp> {
 
     // Use result rows as a heuristic to guide partial product
     // implementation
-    if (op.getNumResults() > 16 || forceBooth)
+    if (comb::shouldUseBoothEncoding(a, b) || forceBooth)
       return lowerBoothArray(rewriter, a, b, op, width);
     else
       return lowerAndArray(rewriter, a, b, op, width);
@@ -154,6 +182,7 @@ private:
     Location loc = op.getLoc();
     // Keep a as a bitvector - multiply by each digit of b
     SmallVector<Value> bBits = extractBits(rewriter, b);
+    auto knownBitsB = comb::computeKnownBits(b);
 
     auto rowWidth = width;
     auto knownBitsA = comb::computeKnownBits(a);
@@ -172,9 +201,24 @@ private:
            "Cannot return more results than the operator width");
 
     for (unsigned i = 0; i < op.getNumResults(); ++i) {
-      auto repl =
-          rewriter.createOrFold<comb::ReplicateOp>(loc, bBits[i], rowWidth);
-      auto ppRow = rewriter.createOrFold<comb::AndOp>(loc, repl, a);
+      // Constuct partial product row for bit i of b.
+      Value ppRow;
+
+      // Skip generation of zero rows.
+      if (knownBitsB.Zero[i]) {
+        partialProducts.push_back(
+            hw::ConstantOp::create(rewriter, loc, APInt(width, 0)));
+        continue;
+      }
+
+      // If the bit is known to be one, just use `a` as the partial product row.
+      if (knownBitsB.One[i]) {
+        ppRow = a;
+      } else {
+        auto repl =
+            rewriter.createOrFold<comb::ReplicateOp>(loc, bBits[i], rowWidth);
+        ppRow = rewriter.createOrFold<comb::AndOp>(loc, repl, a);
+      }
       if (rowWidth < width) {
         auto padding = width - rowWidth;
         auto zeroPad = hw::ConstantOp::create(rewriter, loc, APInt(padding, 0));
@@ -265,61 +309,67 @@ private:
   static LogicalResult lowerBoothArray(PatternRewriter &rewriter, Value a,
                                        Value b, PartialProductOp op,
                                        unsigned width) {
+    // TODO: sort a and b based on non-zero bits to encode the smaller input
     Location loc = op.getLoc();
     auto zeroFalse = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
-    auto zeroWidth = hw::ConstantOp::create(rewriter, loc, APInt(width, 0));
+
+    auto [aSigned, aBase] = getBaseOfExt(rewriter, loc, op.getLhs());
+    auto [bSigned, bBase] = getBaseOfExt(rewriter, loc, op.getRhs());
+
+    auto aBaseWidth = aBase.getType().getIntOrFloatBitWidth();
+    auto bBaseWidth = bBase.getType().getIntOrFloatBitWidth();
 
     // Detect leading zeros in multiplicand due to zero-extension
-    // and truncate to reduce partial product bits
-    // {'0, a} * {'0, b}
+    // and truncate to reduce partial product bits {'0, a} * {'0, b}
     auto rowWidth = width;
-    auto knownBitsA = comb::computeKnownBits(a);
-    if (!knownBitsA.Zero.isZero()) {
-      if (knownBitsA.Zero.countLeadingOnes() > 1) {
-        // Retain one leading zero to represent 2*{1'b0, a} = {a, 1'b0}
-        // {'0, a} -> {1'b0, a}
-        rowWidth -= knownBitsA.Zero.countLeadingOnes() - 1;
-        a = rewriter.createOrFold<comb::ExtractOp>(loc, a, 0, rowWidth);
-      }
+    if (aBaseWidth < width) {
+      // Retain one leading zero/sign-bit to represent 2*a
+      rowWidth = aBaseWidth + 1;
+      a = rewriter.createOrFold<comb::ExtractOp>(loc, a, 0, rowWidth);
     }
 
-    // TODO - replace with a concatenation to aid longest path analysis
-    auto oneRowWidth =
-        hw::ConstantOp::create(rewriter, loc, APInt(rowWidth, 1));
     // Booth encoding will select each row from {-2a, -1a, 0, 1a, 2a}
-    Value twoA = rewriter.createOrFold<comb::ShlOp>(loc, a, oneRowWidth);
+    Value twoAPre =
+        rewriter.createOrFold<comb::ConcatOp>(loc, ValueRange{a, zeroFalse});
+    Value twoA = rewriter.createOrFold<comb::ExtractOp>(
+        loc, twoAPre, 0, rowWidth); // Truncate to width bits
 
     // Encode based on the bits of b
-    // TODO: sort a and b based on non-zero bits to encode the smaller input
-    SmallVector<Value> bBits = extractBits(rewriter, b);
 
-    // Identify zero bits of b to reduce height of partial product array
-    auto knownBitsB = comb::computeKnownBits(b);
-    if (!knownBitsB.Zero.isZero()) {
-      for (unsigned i = 0; i < width; ++i)
-        if (knownBitsB.Zero[i])
-          bBits[i] = zeroFalse;
-    }
+    SmallVector<Value> bBits = extractBits(rewriter, b);
+    // Pad with two zeros - for case where there's no extensions
+    bBits.append(2, zeroFalse);
+
+    // Retain two leading zeros as when b has an even number of bits we just
+    // need to retain two leading zeros
+    if (!bSigned)
+      bBits.resize(bBaseWidth + 2);
+
+    // If b is signed, we need to sign-extend with a single sign-bit
+    if (bSigned)
+      bBits.resize(bBaseWidth + 1);
 
     SmallVector<Value> partialProducts;
-    partialProducts.reserve(width);
+    partialProducts.reserve(op.getNumResults());
 
     // Booth encoding halves array height by grouping three bits at a time:
     // partialProducts[i] = a * (-2*b[2*i+1] + b[2*i] + b[2*i-1]) << 2*i
     // encNeg \approx (-2*b[2*i+1] + b[2*i] + b[2*i-1]) <= 0
     // encOne = (-2*b[2*i+1] + b[2*i] + b[2*i-1]) == +/- 1
     // encTwo = (-2*b[2*i+1] + b[2*i] + b[2*i-1]) == +/- 2
+    SmallVector<Value> encNegs;
     Value encNegPrev;
 
     // For even width - additional row contains the final sign correction
-    for (unsigned i = 0; i <= width; i += 2) {
+    for (unsigned i = 0; i + 1 < bBits.size(); i += 2) {
       // Get Booth bits: b[i+1], b[i], b[i-1] (b[-1] = 0)
       Value bim1 = (i == 0) ? zeroFalse : bBits[i - 1];
-      Value bi = (i < width) ? bBits[i] : zeroFalse;
-      Value bip1 = (i + 1 < width) ? bBits[i + 1] : zeroFalse;
+      Value bi = bBits[i];
+      Value bip1 = bBits[i + 1];
 
       // Is the encoding zero or negative (an approximation)
       Value encNeg = bip1;
+      encNegs.push_back(encNeg); // Store for sign-extension optimisation
       // Is the encoding one = b[i] xor b[i-1]
       Value encOne = rewriter.createOrFold<comb::XorOp>(loc, bi, bim1, true);
       // Is the encoding two = (bip1 & ~bi & ~bim1) | (~bip1 & bi & bim1)
@@ -354,47 +404,6 @@ private:
       Value ppRow =
           rewriter.createOrFold<comb::XorOp>(loc, magA, encNegRepl, true);
 
-      // Sign-extension Optimisation:
-      // Section 7.2.2 of "Application Specific Arithmetic" by Dinechin &
-      // Kumm Handle sign-extension and padding to full width s = encNeg
-      // (sign-bit) {s, s, s, s, s, pp} = {1, 1, 1, 1, 1, pp}
-      //                     + {0, 0, 0, 0,!s, '0}
-      // Applying this to every row we create an upper-triangle of 1s that
-      // can be optimised away since they will not affect the final sum.
-      // {!s3,  0,!s2,  0,!s1,  0}
-      // {  1,  1,  1,  1,  1, p1}
-      // {  1,  1,  1,   p2      }
-      // {  1,       p3          }
-      if (rowWidth < width) {
-        auto padding = width - rowWidth;
-        auto encNegInv = bip1Inv;
-
-        // Sign-extension trick not worth it for padding < 3
-        if (padding < 3) {
-          Value encNegPad =
-              rewriter.createOrFold<comb::ReplicateOp>(loc, encNeg, padding);
-          ppRow = rewriter.createOrFold<comb::ConcatOp>(
-              loc, ValueRange{encNegPad, ppRow}); // Pad to full width
-        } else if (i == 0) {
-          // First row = {!encNeg, encNeg, encNeg, ppRow}
-          ppRow = rewriter.createOrFold<comb::ConcatOp>(
-              loc, ValueRange{encNegInv, encNeg, encNeg, ppRow});
-        } else {
-          // Remaining rows = {1, !encNeg, ppRow}
-          ppRow = rewriter.createOrFold<comb::ConcatOp>(
-              loc, ValueRange{constOne, encNegInv, ppRow});
-        }
-
-        // Zero pad to full width
-        auto rowWidth = ppRow.getType().getIntOrFloatBitWidth();
-        if (rowWidth < width) {
-          auto zeroPad =
-              hw::ConstantOp::create(rewriter, loc, APInt(width - rowWidth, 0));
-          ppRow = rewriter.createOrFold<comb::ConcatOp>(
-              loc, ValueRange{zeroPad, ppRow});
-        }
-      }
-
       // No sign-correction in the first row
       if (i == 0) {
         partialProducts.push_back(ppRow);
@@ -405,29 +414,72 @@ private:
       if (i == 2) {
         Value withSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
             loc, ValueRange{ppRow, zeroFalse, encNegPrev});
-        Value ppAlign = rewriter.createOrFold<comb::ExtractOp>(
-            loc, withSignCorrection, 0, width);
-        partialProducts.push_back(ppAlign);
+        partialProducts.push_back(withSignCorrection);
         encNegPrev = encNeg;
         continue;
       }
 
       // Insert a sign-correction from the previous row
-      // {ppRow, 0, encNegPrev} << 2*(i-1)
+      // {ppRow, 0, encNegPrev} << (i-2)
       Value shiftBy = hw::ConstantOp::create(rewriter, loc, APInt(i - 2, 0));
       Value withSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
           loc, ValueRange{ppRow, zeroFalse, encNegPrev, shiftBy});
-      Value ppAlign = rewriter.createOrFold<comb::ExtractOp>(
-          loc, withSignCorrection, 0, width);
-
-      partialProducts.push_back(ppAlign);
+      partialProducts.push_back(withSignCorrection);
       encNegPrev = encNeg;
 
       if (partialProducts.size() == op.getNumResults())
         break;
     }
 
+    // Add the final sign-correction row for signed multiplication
+    // Not necessary for unsigned multiplication as the final row is positive
+    if (bSigned) {
+      auto numPP = partialProducts.size();
+      Value shiftByFinal =
+          hw::ConstantOp::create(rewriter, loc, APInt((numPP - 1) * 2, 0));
+      Value finalSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
+          loc, ValueRange{zeroFalse, encNegPrev, shiftByFinal});
+      partialProducts.push_back(finalSignCorrection);
+      encNegs.push_back(zeroFalse); // No sign-extension for the final row
+    }
+
+    // Sign-extension:
+    // { s1, s1, s1, s1, s1, p1}
+    // { s2, s2, s2,   p2      }
+    // { s3,       p3          }
+    // TODO: optimize by only replicating the sign bit once using
+    // typical sign-extension trick - can be handled by separate
+    // canonicalization patterns
+    for (unsigned i = 0; i < partialProducts.size(); ++i) {
+      auto ppRow = partialProducts[i];
+
+      auto ppWidth = ppRow.getType().getIntOrFloatBitWidth();
+      if (ppWidth < width) {
+        auto padding = width - ppWidth;
+        auto encNeg = encNegs[i];
+        if (aSigned)
+          encNeg = rewriter.createOrFold<comb::ExtractOp>(loc, ppRow,
+                                                          ppWidth - 1, 1);
+
+        // Replicate the encNeg bit for sign-extension
+        Value encNegPad =
+            rewriter.createOrFold<comb::ReplicateOp>(loc, encNeg, padding);
+        ppRow = rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{encNegPad, ppRow}); // Pad to full width
+      }
+
+      // Truncate any excess bits
+      ppWidth = ppRow.getType().getIntOrFloatBitWidth();
+      if (ppWidth > width) {
+        ppRow = rewriter.createOrFold<comb::ExtractOp>(loc, ppRow, 0, width);
+      }
+      partialProducts[i] = ppRow;
+      assert(partialProducts[i].getType().getIntOrFloatBitWidth() == width &&
+             "Expected sign-extended partial product to be full width");
+    }
+
     // Zero-pad to match the required output width
+    auto zeroWidth = hw::ConstantOp::create(rewriter, loc, APInt(width, 0));
     while (partialProducts.size() < op.getNumResults())
       partialProducts.push_back(zeroWidth);
 
@@ -463,11 +515,209 @@ struct DatapathPosPartialProductOpConversion
       return success();
     }
 
-    // TODO: Implement Booth lowering
+    // A one-bit product has no spare row for the correction of a negative
+    // redundant Booth digit.  The direct AND-array form is already minimal.
+    if (width == 1)
+      return lowerAndArray(rewriter, a, b, c, op, width);
+
+    // Recoding the carry-save operand directly avoids materializing a
+    // carry-propagate addition before the multiplier.
+    if (comb::shouldUseBoothEncoding(a, b) || forceBooth)
+      return lowerBoothArray(rewriter, a, b, c, op, width);
     return lowerAndArray(rewriter, a, b, c, op, width);
   }
 
 private:
+  static LogicalResult lowerBoothArray(PatternRewriter &rewriter, Value a,
+                                       Value b, Value c, PosPartialProductOp op,
+                                       unsigned width) {
+    Location loc = op.getLoc();
+    Value zero = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
+
+    // An implementation based on Zimmerman's 2003 paper:
+    // "Optimized Synthesis of Sum-of-Products"
+    // The idea is to modify the Booth encoding to consumer 6-bits for each row
+    // of the partial product array (3 from a and 3 from b).
+    // Change from a traditional Booth encoder is that there is a carry-chain
+    // booth[i] = -2*(a[i+1]+b[i+1]) + (a[i]+b[i]) + (a[i-1]+b[i-1])
+    //                      + carry[i] - 4*carry[i+1]
+    //
+    // The additional carry-bits are there to keep the booth digit in the range
+    // [-2, 2] but do not constitute a full-carry chain as c[i+1] is independent
+    // of c[i].
+
+    // Handle sign/zero-extended multiplicand c
+    auto [cSigned, cBase] = getBaseOfExt(rewriter, loc, c);
+    unsigned cBaseWidth = cBase.getType().getIntOrFloatBitWidth();
+    unsigned rowWidth = width;
+    if (cBaseWidth < width) {
+      // Retain a leading zero or sign bit so that 2*c is representable.
+      rowWidth = cBaseWidth + 1;
+      c = rewriter.createOrFold<comb::ExtractOp>(loc, c, 0, rowWidth);
+    }
+
+    Value twoCPre =
+        rewriter.createOrFold<comb::ConcatOp>(loc, ValueRange{c, zero});
+    Value twoC =
+        rewriter.createOrFold<comb::ExtractOp>(loc, twoCPre, 0, rowWidth);
+
+    // Now compute the bits of the encoding pair of values
+    auto [aSigned, aBase] = getBaseOfExt(rewriter, loc, a);
+    auto [bSigned, bBase] = getBaseOfExt(rewriter, loc, b);
+
+    auto aBaseWidth = aBase.getType().getIntOrFloatBitWidth();
+    auto bBaseWidth = bBase.getType().getIntOrFloatBitWidth();
+
+    auto encodeSigned = aSigned && bSigned;
+    auto encodeBaseWidth = std::max(aBaseWidth, bBaseWidth);
+
+    SmallVector<Value> aBits = extractBits(rewriter, a);
+    SmallVector<Value> bBits = extractBits(rewriter, b);
+    // First reduce to their base widths - clip leading zeros/sign-bits
+    aBits.resize(encodeBaseWidth);
+    bBits.resize(encodeBaseWidth);
+
+    // For unsigned pad with three leading zeros
+    if (!encodeSigned) {
+      aBits.append(3, zero);
+      bBits.append(3, zero);
+    }
+
+    // If a & b are signed, we need to sign-extend by two bits
+    if (encodeSigned) {
+      aBits.append(2, aBits.back());
+      bBits.append(2, bBits.back());
+    }
+    SmallVector<Value> partialProducts;
+    SmallVector<Value> encNegs;
+    partialProducts.reserve(op.getNumResults());
+    encNegs.reserve(aBits.size());
+    Value encNegPrev;
+    Value recoderCarry = zero;
+
+    for (unsigned i = 0; i + 1 < aBits.size(); i += 2) {
+      // Select the Booth bits (first row will have b[-1] = a[-1] = 0)
+      Value aim1 = (i == 0) ? zero : aBits[i - 1];
+      Value bim1 = (i == 0) ? zero : bBits[i - 1];
+      Value ai = aBits[i];
+      Value bi = bBits[i];
+      Value aip1 = aBits[i + 1];
+      Value bip1 = bBits[i + 1];
+
+      // The implementation is entirely based on Figure 3 of
+      // "Optimized Synthesis of Sum-of-Products"
+      // which provides little intuition behind the encoding circuit - but it is
+      // really just compact logical expressions to determine the value of
+      // -2*(a[i+1]+b[i+1]) + (a[i]+b[i]) + (a[i-1]+b[i-1])
+      //                    + carry[i] - 4*carry[i+1]
+
+      // Compute a majority function of a[i], b[i] and b[i-1] indicating
+      // a[i] + b[i] + b[i-1] >= 2
+      Value aAndB = rewriter.createOrFold<comb::AndOp>(loc, ai, bi, true);
+      Value aAndPrevB = rewriter.createOrFold<comb::AndOp>(loc, ai, bim1, true);
+      Value bAndPrevB = rewriter.createOrFold<comb::AndOp>(loc, bi, bim1, true);
+      Value majority = rewriter.createOrFold<comb::OrOp>(
+          loc, ValueRange{aAndB, aAndPrevB, bAndPrevB}, true);
+
+      Value nextXor = rewriter.createOrFold<comb::XorOp>(loc, aip1, bip1, true);
+      Value aXorB = rewriter.createOrFold<comb::XorOp>(loc, ai, bi, true);
+      Value aXorPrevA = rewriter.createOrFold<comb::XorOp>(loc, ai, aim1, true);
+      Value prevOr = rewriter.createOrFold<comb::OrOp>(loc, aim1, bim1, true);
+
+      // Second layer of logic
+      // y1 = (a[i] ^ b[i]) ^ (a[i-1] | b[i-1])
+      Value y1 = rewriter.createOrFold<comb::XorOp>(loc, aXorB, prevOr, true);
+      Value y2 = rewriter.createOrFold<comb::OrOp>(loc, aXorB, aXorPrevA, true);
+      // z1 = (a[i+1] ^ b[i+1]) ^ ((a[i] ^ b[i]) | (a[i-1] ^ b[i-1]))
+      Value z1 = rewriter.createOrFold<comb::XorOp>(loc, nextXor, y2, true);
+
+      // Encoding signals
+      // encNeg selects a negative partial product
+      Value encNeg =
+          rewriter.createOrFold<comb::XorOp>(loc, majority, nextXor, true);
+      Value invNextXor = comb::createOrFoldNot(rewriter, loc, nextXor);
+      // Compute the carry for the next row - this is to keep the digits within
+      // the range [-2,2]
+      Value recoderCarryNext =
+          rewriter.createOrFold<comb::AndOp>(loc, invNextXor, majority, true);
+
+      // encOne selects a partial product of magnitude 1
+      Value encOne = rewriter.createOrFold<comb::XorOp>(
+          loc, ValueRange{y1, recoderCarry}, true);
+      Value encOneInv = comb::createOrFoldNot(rewriter, loc, encOne);
+      // encTwo selects a partial product of magnitude 2
+      Value encTwo = rewriter.createOrFold<comb::AndOp>(
+          loc, ValueRange{z1, encOneInv}, true);
+
+      // From here this is conventional Booth encoding!
+      Value encNegRepl =
+          rewriter.createOrFold<comb::ReplicateOp>(loc, encNeg, rowWidth);
+      Value encOneRepl =
+          rewriter.createOrFold<comb::ReplicateOp>(loc, encOne, rowWidth);
+      Value encTwoRepl =
+          rewriter.createOrFold<comb::ReplicateOp>(loc, encTwo, rowWidth);
+      Value selTwoC = rewriter.createOrFold<comb::AndOp>(loc, encTwoRepl, twoC);
+      Value selOneC = rewriter.createOrFold<comb::AndOp>(loc, encOneRepl, c);
+      Value magnitude = rewriter.createOrFold<comb::OrOp>(
+          loc, ValueRange{selTwoC, selOneC}, true);
+      Value ppRow =
+          rewriter.createOrFold<comb::XorOp>(loc, magnitude, encNegRepl, true);
+
+      encNegs.push_back(encNeg);
+      if (i == 0)
+        partialProducts.push_back(ppRow);
+      else if (i == 2)
+        partialProducts.push_back(rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{ppRow, zero, encNegPrev}));
+      else {
+        Value shift = hw::ConstantOp::create(rewriter, loc, APInt(i - 2, 0));
+        partialProducts.push_back(rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{ppRow, zero, encNegPrev, shift}));
+      }
+      encNegPrev = encNeg;
+      recoderCarry = recoderCarryNext;
+
+      if (partialProducts.size() == op.getNumResults())
+        break;
+    }
+
+    // Add the final sign-correction row for signed multiplication
+    // Not necessary for unsigned multiplication as the final row is positive
+    // The final recoderCarry will always be zero by construction
+    if (encodeSigned) {
+      auto numPP = partialProducts.size();
+      Value shiftByFinal =
+          hw::ConstantOp::create(rewriter, loc, APInt((numPP - 1) * 2, 0));
+      Value finalSignCorrection = rewriter.createOrFold<comb::ConcatOp>(
+          loc, ValueRange{zero, encNegPrev, shiftByFinal});
+      partialProducts.push_back(finalSignCorrection);
+      encNegs.push_back(zero); // No sign-extension for the final row
+    }
+
+    // Handle sign-extesion of the partial products to full width
+    for (auto [index, ppRow] : llvm::enumerate(partialProducts)) {
+      unsigned ppWidth = ppRow.getType().getIntOrFloatBitWidth();
+      if (ppWidth < width) {
+        Value sign = encNegs[index];
+        if (cSigned)
+          sign = rewriter.createOrFold<comb::ExtractOp>(loc, ppRow, ppWidth - 1,
+                                                        1);
+        Value padding = rewriter.createOrFold<comb::ReplicateOp>(
+            loc, sign, width - ppWidth);
+        ppRow = rewriter.createOrFold<comb::ConcatOp>(
+            loc, ValueRange{padding, ppRow});
+      }
+      if (ppRow.getType().getIntOrFloatBitWidth() > width)
+        ppRow = rewriter.createOrFold<comb::ExtractOp>(loc, ppRow, 0, width);
+      partialProducts[index] = ppRow;
+    }
+
+    Value zeroWidth = hw::ConstantOp::create(rewriter, loc, APInt(width, 0));
+    partialProducts.resize(op.getNumResults(), zeroWidth);
+    rewriter.replaceOp(op, partialProducts);
+    return success();
+  }
+
   static LogicalResult lowerAndArray(PatternRewriter &rewriter, Value a,
                                      Value b, Value c, PosPartialProductOp op,
                                      unsigned width) {
@@ -483,21 +733,21 @@ private:
 
     // Reduce c width based on leading zeros
     auto rowWidth = width;
-    auto knownBitsC = comb::computeKnownBits(c);
-    if (!knownBitsC.Zero.isZero()) {
-      if (knownBitsC.Zero.countLeadingOnes() > 1) {
-        // Retain one leading zero to represent 2*{1'b0, c} = {c, 1'b0}
-        // {'0, c} -> {1'b0, c}
-        rowWidth -= knownBitsC.Zero.countLeadingOnes() - 1;
-        c = rewriter.createOrFold<comb::ExtractOp>(loc, c, 0, rowWidth);
-      }
+    auto [cSigned, cBase] = getBaseOfExt(rewriter, loc, c);
+    auto cBaseWidth = cBase.getType().getIntOrFloatBitWidth();
+
+    if (cBaseWidth < width && !cSigned) {
+      // Retain one leading zero to represent 2*c
+      rowWidth = cBaseWidth + 1;
+      c = rewriter.createOrFold<comb::ExtractOp>(loc, c, 0, rowWidth);
     }
 
     // Compute 2*c for use in array construction
-    Value zero = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
-    Value twoCWider =
-        comb::ConcatOp::create(rewriter, loc, ValueRange{c, zero});
-    Value twoC = comb::ExtractOp::create(rewriter, loc, twoCWider, 0, rowWidth);
+    Value zeroFalse = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
+    Value twoCPre =
+        comb::ConcatOp::create(rewriter, loc, ValueRange{c, zeroFalse});
+    Value twoC = rewriter.createOrFold<comb::ExtractOp>(loc, twoCPre, 0,
+                                                        rowWidth); // Truncate
 
     // AND Array Construction:
     // pp[i] = ( (carry[i] * (c<<1)) | (save[i] * c) ) << i
@@ -534,11 +784,8 @@ private:
       }
       // May need to zero pad to approriate width
       if (rowWidth + i < width) {
-        auto padding = width - rowWidth - i;
-        Value zeroPad =
-            hw::ConstantOp::create(rewriter, loc, APInt(padding, 0));
-        partialProducts.push_back(rewriter.createOrFold<comb::ConcatOp>(
-            loc, ValueRange{zeroPad, ppAlign})); // Pad to full width
+        auto extPPAlign = comb::createZExt(rewriter, loc, ppAlign, width);
+        partialProducts.push_back(extPPAlign);
         continue;
       }
 
@@ -593,10 +840,11 @@ void ConvertDatapathToCombPass::runOnOperation() {
   synth::IncrementalLongestPathAnalysis *analysis = nullptr;
   if (timingAware)
     analysis = &getAnalysis<synth::IncrementalLongestPathAnalysis>();
+
   if (lowerCompressToAdd)
     // Lower compressors to simple add operations for downstream optimisations
     patterns.add<DatapathCompressOpAddConversion>(patterns.getContext());
-  else
+  if (lowerCompress)
     // Lower compressors to a complete gate-level implementation
     patterns.add<DatapathCompressOpConversion>(patterns.getContext(), analysis);
 
@@ -608,6 +856,9 @@ void ConvertDatapathToCombPass::runOnOperation() {
   // Walk the operation and check for any remaining Datapath dialect
   // operations.
   auto result = getOperation()->walk([&](Operation *op) {
+    if (llvm::isa<datapath::CompressOp>(op) && !lowerCompress &&
+        !lowerCompressToAdd)
+      return WalkResult::advance();
     if (llvm::isa_and_nonnull<datapath::DatapathDialect>(op->getDialect())) {
       op->emitError("Datapath operation not converted: ") << *op;
       return WalkResult::interrupt();

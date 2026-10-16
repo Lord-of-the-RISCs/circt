@@ -35,6 +35,8 @@ static void dumpType(std::ostream &os, const esi::Type *type, int level = 0,
     os << "void";
   } else if (dynamic_cast<const esi::AnyType *>(type)) {
     os << "any";
+  } else if (auto *aliasType = dynamic_cast<const esi::TypeAliasType *>(type)) {
+    os << aliasType->getName();
   } else if (auto *structType = dynamic_cast<const esi::StructType *>(type)) {
     os << "struct {";
     const auto &fields = structType->getFields();
@@ -83,6 +85,23 @@ static void dumpType(std::ostream &os, const esi::Type *type, int level = 0,
     os << "window[";
     dumpType(os, windowType->getIntoType(), level + 1, oneLine);
     os << "]";
+  } else if (auto *unionType = dynamic_cast<const esi::UnionType *>(type)) {
+    os << "union {";
+    const auto &fields = unionType->getFields();
+    for (size_t i = 0; i < fields.size(); ++i) {
+      if (!oneLine)
+        os << std::endl << std::string(level + 2, ' ');
+      else if (i > 0)
+        os << " ";
+      const auto &[name, fieldType] = fields[i];
+      os << name << ": ";
+      dumpType(os, fieldType, level + 1, oneLine);
+      if (i < fields.size() - 1)
+        os << ",";
+    }
+    if (!oneLine)
+      os << std::endl << std::string(level, ' ');
+    os << "}";
   } else if (auto *listType = dynamic_cast<const esi::ListType *>(type)) {
     os << "list<";
     dumpType(os, listType->getElementType(), level + 1, oneLine);
@@ -142,23 +161,29 @@ void VoidType::ensureValid(const std::any &obj) const {
 }
 
 std::any VoidType::deserialize(BitVector &data) const {
-  if (data.width() < 8)
-    throw std::runtime_error("void type cannot be represented by empty data");
-  // Extract one byte and return the rest. Check that the byte is 0.
-  BitVector value = data.lsb(8);
-  if (std::ranges::any_of(value, [](auto b) { return b; }))
-    throw std::runtime_error(std::format("void type byte must be 0, got {:b}",
-                                         value.getSpan().front()));
-
-  data >>= 8;
+  // Void carries no logical data. Transports that pad empty messages to one
+  // byte strip that byte before handing the BitVector to us, so we consume
+  // nothing here.
   return std::any{};
 }
 
 MutableBitVector VoidType::serialize(const std::any &obj) const {
   ensureValid(obj);
-  // By convention, void is represented by a single byte of value 0.
-  MutableBitVector bv(8);
-  return bv;
+  // Void carries no logical data. Transports that require a non-empty payload
+  // are responsible for adding their own placeholder byte.
+  return MutableBitVector(0);
+}
+
+void TypeAliasType::ensureValid(const std::any &obj) const {
+  innerType->ensureValid(obj);
+}
+
+MutableBitVector TypeAliasType::serialize(const std::any &obj) const {
+  return innerType->serialize(obj);
+}
+
+std::any TypeAliasType::deserialize(BitVector &data) const {
+  return innerType->deserialize(data);
 }
 
 void BitsType::ensureValid(const std::any &obj) const {
@@ -414,6 +439,73 @@ std::any ArrayType::deserialize(BitVector &data) const {
   }
   if (isReverse())
     std::reverse(result.begin(), result.end());
+  return std::any(result);
+}
+
+void UnionType::ensureValid(const std::any &obj) const {
+  try {
+    auto unionData = std::any_cast<std::map<std::string, std::any>>(obj);
+
+    if (unionData.size() != 1) {
+      throw std::runtime_error(std::format(
+          "union must have exactly 1 active field, got {}", unionData.size()));
+    }
+
+    auto &[activeName, activeValue] = *unionData.begin();
+    for (const auto &[fieldName, fieldType] : fields) {
+      if (fieldName == activeName) {
+        try {
+          fieldType->ensureValid(activeValue);
+        } catch (const std::runtime_error &e) {
+          throw std::runtime_error(
+              std::format("invalid field '{}': {}", activeName, e.what()));
+        }
+        return;
+      }
+    }
+    throw std::runtime_error(
+        std::format("unknown field '{}' in union", activeName));
+  } catch (const std::bad_any_cast &) {
+    throw std::runtime_error(
+        std::format("must be std::map<std::string, std::any>, but got {}",
+                    obj.type().name()));
+  }
+}
+
+MutableBitVector UnionType::serialize(const std::any &obj) const {
+  ensureValid(obj);
+  auto unionData = std::any_cast<std::map<std::string, std::any>>(obj);
+  auto &[activeName, activeValue] = *unionData.begin();
+
+  const Type *activeType = nullptr;
+  for (const auto &[fieldName, fieldType] : fields) {
+    if (fieldName == activeName) {
+      activeType = fieldType;
+      break;
+    }
+  }
+
+  MutableBitVector unionBits(getBitWidth());
+  unionBits |= activeType->serialize(activeValue);
+  return unionBits;
+}
+
+std::any UnionType::deserialize(BitVector &data) const {
+  // Deserialize all fields from the same bit range, since we don't know
+  // which field is active in a packed union.
+  std::ptrdiff_t unionWidth = getBitWidth();
+  if (data.width() < static_cast<uint64_t>(unionWidth))
+    throw std::runtime_error(std::format("Insufficient data for union type. "
+                                         " Expected {} bits, got {} bits",
+                                         unionWidth, data.width()));
+
+  BitVector unionBits = data.slice(0, unionWidth);
+  std::map<std::string, std::any> result;
+  for (const auto &[fieldName, fieldType] : fields) {
+    BitVector fieldData = unionBits.lsb(fieldType->getBitWidth());
+    result[fieldName] = fieldType->deserialize(fieldData);
+  }
+  data >>= unionWidth;
   return std::any(result);
 }
 } // namespace esi

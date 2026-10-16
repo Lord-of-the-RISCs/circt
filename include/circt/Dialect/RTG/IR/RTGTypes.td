@@ -148,6 +148,45 @@ def ArrayType : RTGTypeDef<"Array"> {
   ];
 }
 
+class ArrayTypeOf<Type elementType> : ContainerType<
+  elementType, ArrayType.predicate,
+  "llvm::cast<rtg::ArrayType>($_self).getElementType()", "array">,
+  SameBuildabilityAs<elementType,
+    "::circt::rtg::ArrayType::get($_builder.getContext(), " #
+    elementType.builderCall # ")">;
+
+def MapType : RTGTypeDef<"Map"> {
+  let summary = "a map from keys to values";
+  let description = [{
+    This type represents a standard map/dictionary datastructure. It does not
+    make any assumptions about the underlying implementation. Thus a hash map,
+    tree map, etc. can be used in a backend. It does not guarentee deterministic
+    iteration.
+  }];
+
+  let parameters = (ins "::mlir::Type":$keyType, "::mlir::Type":$valueType);
+
+  let mnemonic = "map";
+  let assemblyFormat = "`<` $keyType `->` $valueType `>`";
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "::mlir::Type":$keyType,
+                                        "::mlir::Type":$valueType),
+      "return $_get(keyType.getContext(), keyType, valueType);">,
+  ];
+}
+
+class MapTypeOf<Type keyType, Type valueType> : Type<
+  And<[
+    MapType.predicate,
+    SubstLeaves<"$_self", "llvm::cast<rtg::MapType>($_self).getKeyType()",
+                keyType.predicate>,
+    SubstLeaves<"$_self", "llvm::cast<rtg::MapType>($_self).getValueType()",
+                valueType.predicate>
+  ]>,
+  "map of " # keyType.summary # " keys to " # valueType.summary # " values",
+  "::circt::rtg::MapType">;
+
 def TupleType : RTGTypeDef<"Tuple"> {
   let summary = "a tuple of zero or more fields";
   let description = [{
@@ -161,6 +200,13 @@ def TupleType : RTGTypeDef<"Tuple"> {
 
   let mnemonic = "tuple";
   let assemblyFormat = "(`<` $fieldTypes^ `>`)?";
+}
+
+def StringType : RTGTypeDef<"String"> {
+  let summary = "a string type";
+
+  let mnemonic = "string";
+  let assemblyFormat = "";
 }
 
 //===----------------------------------------------------------------------===//
@@ -182,26 +228,6 @@ def LabelType : RTGISATypeDef<"Label", "label"> {
   let assemblyFormat = "";
 }
 
-def ImmediateType : RTGISATypeDef<"Immediate", "immediate"> {
-  let summary = "an ISA immediate";
-  let description = [{
-    This type represents immediates of arbitrary but fixed bit-width.
-    The RTG dialect provides this type to avoid duplication in ISA payload
-    dialects.
-  }];
-
-  let parameters = (ins "uint32_t":$width);
-  let assemblyFormat = "`<` $width `>`";
-}
-
-class ImmediateOfWidth<int width> : Type<
-  And<[CPred<"llvm::isa<::circt::rtg::ImmediateType>($_self)">,
-       CPred<"llvm::cast<::circt::rtg::ImmediateType>($_self).getWidth() == " #
-             width>]>,
-  "a " # width # "-bit immediate">,
-  BuildableType<"::circt::rtg::ImmediateType::get($_builder.getContext(), " #
-                width # ")">;
-
 def MemoryType : RTGISATypeDef<"Memory", "memory"> {
   let summary = "handle to a memory";
   let description = [{
@@ -212,6 +238,16 @@ def MemoryType : RTGISATypeDef<"Memory", "memory"> {
 
   let parameters = (ins "uint32_t":$addressWidth);
   let assemblyFormat = "`<` $addressWidth `>`";
+}
+
+class MemoryWithAddressWidth<int width> : Type<
+  And<[MemoryType.predicate,
+       CPred<"llvm::cast<::circt::rtg::MemoryType>($_self).getAddressWidth() == " #
+             width>]>,
+  "a " # width # "-bit addressable memory">,
+  BuildableType<"::circt::rtg::MemoryType::get($_builder.getContext(), " #
+                width # ")"> {
+  int addressWidth = width;
 }
 
 def MemoryBlockType : RTGISATypeDef<"MemoryBlock", "memory_block"> {
@@ -228,6 +264,29 @@ def MemoryBlockType : RTGISATypeDef<"MemoryBlock", "memory_block"> {
   let assemblyFormat = "`<` $addressWidth `>`";
 }
 
-def ISAMemory : AnyTypeOf<[MemoryType, ImmediateType, LabelType]>;
+def ISAMemory : AnyTypeOf<[MemoryType, AnySignlessInteger, LabelType]>;
+
+class ISAMemoryWithAddressWidth<int width> : AnyTypeOf<[
+  MemoryWithAddressWidth<width>,
+  I<width>,
+  LabelType]>;
+
+
+def ContinuationType : RTGTypeDef<"Continuation"> {
+  let mnemonic = "continuation";
+  let summary = "first-class continuation value";
+  let description = [{
+    A first-class continuation value.  `T` is the type the performer receives
+    back (i.e., what `rtg.resume` provides).  Use `NoneType` for void effects.
+  }];
+
+  let parameters = (ins "::mlir::Type":$resumeType);
+  let assemblyFormat = "`<` $resumeType `>`";
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "::mlir::Type":$resumeType),
+      "return $_get(resumeType.getContext(), resumeType);">,
+  ];
+}
 
 #endif // CIRCT_DIALECT_RTG_IR_RTGTYPES_TD

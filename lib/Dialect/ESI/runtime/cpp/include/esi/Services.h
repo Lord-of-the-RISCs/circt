@@ -120,6 +120,14 @@ public:
   /// Get the ESI version number to check version compatibility.
   virtual uint32_t getEsiVersion() const = 0;
 
+  /// Get the current cycle count of the accelerator system.
+  virtual std::optional<uint64_t> getCycleCount() const { return std::nullopt; }
+  /// Get the "core" clock frequency of the accelerator system in Hz. Returns
+  /// nullopt if the accelerator does not provide this information.
+  virtual std::optional<uint64_t> getCoreClockFrequency() const {
+    return std::nullopt;
+  }
+
   /// Return the JSON-formatted system manifest.
   virtual std::string getJsonManifest() const;
 
@@ -164,6 +172,12 @@ public:
   virtual BundlePort *getPort(AppIDPath id,
                               const BundleType *type) const override;
 
+protected:
+  // The current ESI hardware implementations only support one MMIO command at a
+  // time but don't enforce it. So we must grab a lock to enforce it on the
+  // software side.
+  mutable std::mutex mmioCmdLock;
+
 private:
   /// MMIO base address table.
   std::map<AppIDPath, RegionDescriptor> regions;
@@ -203,6 +217,12 @@ public:
   /// Get the ESI version number to check version compatibility.
   uint32_t getEsiVersion() const override;
 
+  /// Get the current cycle count of the accelerator system's core clock.
+  std::optional<uint64_t> getCycleCount() const override;
+  /// Get the "core" clock frequency of the accelerator system in Hz. Returns
+  /// nullopt if the accelerator does not provide this information.
+  std::optional<uint64_t> getCoreClockFrequency() const override;
+
   /// Return the zlib compressed JSON system manifest.
   virtual std::vector<uint8_t> getCompressedManifest() const override;
 
@@ -210,32 +230,39 @@ private:
   const MMIO *mmio;
 };
 
-class HostMem : public Service {
+/// RAII memory region for host memory in accelerator-accessible address space.
+/// Automatically frees the memory when deconstructed. Allocated via
+/// HostMem::allocate() and also available as HostMem::HostMemRegion. Defined at
+/// namespace scope so that Common.h can forward declare it.
+struct HostMemRegion {
+  virtual ~HostMemRegion() = default;
+  /// Get a pointer to the host memory.
+  virtual void *getPtr() const = 0;
+  /// Sometimes the pointer the device sees is different from the pointer the
+  /// host sees. Call this function to get the device pointer.
+  virtual void *getDevicePtr() const { return getPtr(); }
+  operator void *() const { return getPtr(); }
+  virtual std::size_t getSize() const = 0;
+  /// Device address of the host range [ptr, ptr + size) if that range lies
+  /// entirely inside this region; std::nullopt otherwise (including when
+  /// size == 0 or the range would overflow the host or device address space).
+  std::optional<uint64_t> getDeviceAddress(const void *ptr,
+                                           std::size_t size) const;
+  /// Flush the memory region to ensure that the device sees the latest
+  /// contents. Because some platforms require it before DMA transactions, it
+  /// is recommended to call this before any DMA on all platforms. On
+  /// platforms which don't require it, it is a cheap no-op virtual method
+  /// call.
+  virtual void flush() {}
+};
+
+/// Interface for anything which can allocate HostMemRegions. Implemented by the
+/// HostMem service; also lets code which only needs to allocate regions (e.g.
+/// message types which keep their data in HostMem) accept other allocators,
+/// such as pools.
+class HostMemAllocator {
 public:
-  static constexpr std::string_view StdName = "esi.service.std.hostmem";
-
-  using Service::Service;
-  virtual ~HostMem() = default;
-  virtual std::string getServiceSymbol() const override;
-
-  /// RAII memory region for host memory. Automatically frees the memory when
-  /// deconstructed.
-  struct HostMemRegion {
-    virtual ~HostMemRegion() = default;
-    /// Get a pointer to the host memory.
-    virtual void *getPtr() const = 0;
-    /// Sometimes the pointer the device sees is different from the pointer the
-    /// host sees. Call this functon to get the device pointer.
-    virtual void *getDevicePtr() const { return getPtr(); }
-    operator void *() const { return getPtr(); }
-    virtual std::size_t getSize() const = 0;
-    /// Flush the memory region to ensure that the device sees the latest
-    /// contents. Because some platforms require it before DMA transactions, it
-    /// is recommended to call this before any DMA on all platforms. On
-    /// platforms which don't require it, it is a cheap no-op virtual method
-    /// call.
-    virtual void flush() {}
-  };
+  virtual ~HostMemAllocator() = default;
 
   /// Options for allocating host memory.
   struct Options {
@@ -243,12 +270,31 @@ public:
     bool useLargePages = false;
   };
 
+  /// Allocate a region of host memory in accelerator accessible address space.
+  /// Returns nullptr if the region cannot be allocated. Implementations MUST
+  /// return nullptr when `size` is 0.
+  virtual std::unique_ptr<HostMemRegion> allocate(std::size_t size,
+                                                  Options opts) const = 0;
+};
+
+class HostMem : public Service, public HostMemAllocator {
+public:
+  static constexpr std::string_view StdName = "esi.service.std.hostmem";
+
+  using Service::Service;
+  virtual ~HostMem() = default;
+  virtual std::string getServiceSymbol() const override;
+
+  /// RAII memory region for host memory. See services::HostMemRegion.
+  using HostMemRegion = services::HostMemRegion;
+
   /// In cases where necessary, enable host memory services.
   virtual void start() {}
 
   /// Allocate a region of host memory in accelerator accessible address space.
-  virtual std::unique_ptr<HostMemRegion> allocate(std::size_t size,
-                                                  Options opts) const = 0;
+  /// Returns nullptr on failure, and always when `size` is 0.
+  virtual std::unique_ptr<HostMemRegion>
+  allocate(std::size_t size, Options opts) const override = 0;
 
   /// Try to make a region of host memory accessible to the accelerator. Returns
   /// 'false' on failure. It is optional for an accelerator backend to implement
@@ -261,6 +307,68 @@ public:
   /// Unmap memory which was previously mapped with 'mapMemory'. Undefined
   /// behavior when called with a pointer which was not previously mapped.
   virtual void unmapMemory(void *ptr) const {}
+};
+
+/// Service for raw communication channels to/from the accelerator.
+class ChannelService : public Service {
+public:
+  ChannelService(AppIDPath id, AcceleratorConnection &,
+                 ServiceImplDetails details, HWClientDetails clients);
+
+  virtual std::string getServiceSymbol() const override;
+  virtual BundlePort *getPort(AppIDPath id,
+                              const BundleType *type) const override;
+
+  /// A port which reads data from the accelerator (to_host).
+  class ToHost : public ServicePort {
+    friend class ChannelService;
+    using ServicePort::ServicePort;
+
+  public:
+    static ToHost *get(AppID id, const BundleType *type,
+                       ReadChannelPort &dataPort);
+    void connect();
+    std::future<MessageData> read();
+
+    virtual std::optional<std::string>
+    toString(bool oneLine = false) const override {
+      const esi::Type *dataType =
+          dynamic_cast<const ChannelType *>(type->findChannel("data").first)
+              ->getInner();
+      return "channel to_host " + dataType->toString(oneLine);
+    }
+
+  private:
+    ReadChannelPort *dataPort = nullptr;
+    bool connected = false;
+  };
+
+  /// A port which writes data to the accelerator (from_host).
+  class FromHost : public ServicePort {
+    friend class ChannelService;
+    using ServicePort::ServicePort;
+
+  public:
+    static FromHost *get(AppID id, const BundleType *type,
+                         WriteChannelPort &dataPort);
+    void connect();
+    void write(const MessageData &data);
+
+    virtual std::optional<std::string>
+    toString(bool oneLine = false) const override {
+      const esi::Type *dataType =
+          dynamic_cast<const ChannelType *>(type->findChannel("data").first)
+              ->getInner();
+      return "channel from_host " + dataType->toString(oneLine);
+    }
+
+  private:
+    WriteChannelPort *dataPort = nullptr;
+    bool connected = false;
+  };
+
+private:
+  std::string symbol;
 };
 
 /// Service for calling functions.
@@ -282,7 +390,7 @@ public:
     static Function *get(AppID id, BundleType *type, WriteChannelPort &arg,
                          ReadChannelPort &result);
 
-    void connect();
+    void connect(const ChannelPort::ConnectOptions &options = {});
     std::future<MessageData> call(const MessageData &arg);
 
     const esi::Type *getArgType() const {
@@ -341,7 +449,8 @@ public:
     /// sufficiently fast that it could be called in the same thread as the
     /// port callback.
     void connect(std::function<MessageData(const MessageData &)> callback,
-                 bool quick = false);
+                 bool quick = false,
+                 const ChannelPort::ConnectOptions &options = {});
 
     const esi::Type *getArgType() const {
       return dynamic_cast<const ChannelType *>(type->findChannel("arg").first)

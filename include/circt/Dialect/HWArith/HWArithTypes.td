@@ -10,6 +10,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifndef CIRCT_DIALECT_HWARITH_HWARITHTYPES_TD
+#define CIRCT_DIALECT_HWARITH_HWARITHTYPES_TD
+
 include "circt/Dialect/HWArith/HWArithDialect.td"
 
 // Type constraint to enforce signedness semantics
@@ -17,3 +20,14 @@ def HWArithIntegerType : DialectType<HWArithDialect,
     CPred<"isHWArithIntegerType($_self)">,
     "an arbitrary precision integer with signedness semantics",
     "::mlir::IntegerType">;
+
+// Type constraint for an integer with signedness semantics, or a type alias of
+// one.
+def HWArithIntegerOrAliasType : DialectType<HWArithDialect,
+    SubstLeaves<"$_self", "::circt::hw::getCanonicalType($_self)",
+                HWArithIntegerType.predicate>,
+    "an arbitrary precision integer with signedness semantics or a type alias "
+    "of one",
+    "::mlir::Type">;
+
+#endif // CIRCT_DIALECT_HWARITH_HWARITHTYPES_TD

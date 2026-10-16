@@ -3,6 +3,7 @@
 func.func private @VoidFunc()
 func.func private @RandomI42() -> i42
 func.func private @ConsumeI42(i42)
+func.func private @ConsumeI64(i64)
 func.func private @IdI42(i42) -> i42
 
 arc.define @Not(%arg0: !seq.clock) -> !seq.clock {
@@ -12,6 +13,10 @@ arc.define @Not(%arg0: !seq.clock) -> !seq.clock {
 
 arc.define @IdI42Arc(%arg0: i42) -> i42 {
   arc.output %arg0 : i42
+}
+
+arc.define @IdI64Arc(%arg0: i64) -> i64 {
+  arc.output %arg0 : i64
 }
 
 arc.define @IdI2AndI42Arc(%arg0: i2, %arg1: i42) -> (i2, i42) {
@@ -39,6 +44,9 @@ arc.define @RandomI42AndI19Arc() -> (i42, i19) {
 
 // CHECK-LABEL: arc.model @Empty
 // CHECK-NEXT:  ^bb0(%arg0: !arc.storage):
+// CHECK-NEXT:    [[CTX:%.+]] = arc.as_context %arg0 : !arc.storage
+// CHECK-NEXT:    [[NWK:%.+]] = hw.constant -1 : i64
+// CHECK-NEXT:    arc.set_next_wakeup [[CTX]], [[NWK]]
 // CHECK-NEXT:  }
 hw.module @Empty() {}
 
@@ -606,6 +614,48 @@ hw.module @OpsWithRegions(in %clock: !seq.clock, in %a: i42, in %b: i1, out c: i
   hw.output %0 : i42
 }
 
+// CHECK-LABEL: arc.model @Triggered
+hw.module @Triggered(in %clock: i1, in %a: i42) {
+  // CHECK: [[IN_CLOCK:%.+]] = arc.root_input "clock"
+  // CHECK: [[IN_A:%.+]] = arc.root_input "a"
+  // CHECK: [[A:%.+]] = arc.state_read [[IN_A]]
+  // CHECK: [[CLOCK:%.+]] = arc.state_read [[IN_CLOCK]]
+  // CHECK: [[OLD_CLOCK:%.+]] = arc.state_read
+  // CHECK: arc.state_write
+  // CHECK: [[EDGE:%.+]] = comb.xor [[OLD_CLOCK]], [[CLOCK]]
+  // CHECK: [[POSEDGE:%.+]] = comb.and [[EDGE]], [[CLOCK]]
+  // CHECK: scf.if [[POSEDGE]] {
+  // CHECK:   func.call @ConsumeI42([[A]])
+  // CHECK: }
+  hw.triggered posedge %clock(%a) : i42 {
+  ^bb0(%arg: i42):
+    func.call @ConsumeI42(%arg) : (i42) -> ()
+  }
+}
+
+// CHECK-LABEL: arc.model @TriggeredCurrentTime
+hw.module @TriggeredCurrentTime(in %clock: i1) {
+  // CHECK: [[CTX:%.+]] = arc.as_context %arg0 : !arc.storage
+  // CHECK: [[IN_CLOCK:%.+]] = arc.root_input "clock"
+  // CHECK: [[CLOCK:%.+]] = arc.state_read [[IN_CLOCK]]
+  // CHECK: [[OLD_CLOCK:%.+]] = arc.state_read
+  // CHECK: arc.state_write
+  // CHECK: [[EDGE:%.+]] = comb.xor [[OLD_CLOCK]], [[CLOCK]]
+  // CHECK: [[POSEDGE:%.+]] = comb.and [[EDGE]], [[CLOCK]]
+  // CHECK: scf.if [[POSEDGE]] {
+  // CHECK:   [[TIME_INT:%.+]] = arc.current_time [[CTX]]
+  // CHECK:   [[TIME:%.+]] = llhd.int_to_time [[TIME_INT]]
+  // CHECK:   [[TIME_AS_INT:%.+]] = llhd.time_to_int [[TIME]]
+  // CHECK:   func.call @ConsumeI64([[TIME_AS_INT]])
+  // CHECK: }
+  // CHECK-NOT: llhd.current_time
+  hw.triggered posedge %clock {
+    %0 = llhd.current_time
+    %1 = llhd.time_to_int %0
+    func.call @ConsumeI64(%1) : (i64) -> ()
+  }
+}
+
 // Regression check on worklist producing false positive comb loop errors.
 // CHECK-LABEL: @CombLoopRegression
 hw.module @CombLoopRegression(in %clk: !seq.clock) {
@@ -638,4 +688,209 @@ arc.define @MemoryPortRegressionArc2(%arg0: i1) -> i1 {
 }
 arc.define @MemoryPortRegressionArc3(%arg0: i3) -> i3 {
   arc.output %arg0 : i3
+}
+
+// CHECK-LABEL: arc.model @LLHDTimeOps
+// CHECK-SAME: io !hw.modty<input clock : !seq.clock, output t : i64>
+hw.module @LLHDTimeOps(in %clock: !seq.clock, out t: i64) {
+  // An llhd.current_time defined outside llhd.final, used inside it.
+  // This tests the case where the time value is an "external operand".
+  // Note: seq.initial has IsolatedFromAbove, so external llhd.current_time
+  // values cannot be directly used inside. We only test this for llhd.final.
+  %external_time = llhd.current_time
+
+  // CHECK: [[CTX:%.+]] = arc.as_context %arg0 : !arc.storage
+  // Phase::Initial - llhd.current_time used inside seq.initial.
+  // During initialization, time is always 0.
+  // CHECK: arc.initial {
+  // CHECK:   %c0_i64 = hw.constant 0 : i64
+  // CHECK:   [[ZERO_TIME:%.+]] = llhd.int_to_time %c0_i64
+  // CHECK:   [[ZERO_TIME_INT:%.+]] = llhd.time_to_int [[ZERO_TIME]]
+  // CHECK:   func.call @ConsumeI64([[ZERO_TIME_INT]])
+  // CHECK: }
+  seq.initial() {
+    %4 = llhd.current_time
+    %5 = llhd.time_to_int %4
+    func.call @ConsumeI64(%5) : (i64) -> ()
+  } : () -> ()
+
+  // Phase::Final - llhd.current_time used inside llhd.final.
+  // In final phase, we use arc.current_time to get the current time.
+  // This tests both:
+  // 1. llhd.current_time defined inside llhd.final
+  // 2. llhd.current_time defined outside and used inside (llhd.final does NOT
+  //    have IsolatedFromAbove, so external values can be used directly)
+  // All llhd.current_time ops are pre-lowered before cloning other ops.
+  // CHECK: arc.final {
+  // CHECK:   [[OUT_INT1:%.+]] = arc.current_time [[CTX]]
+  // CHECK:   [[OUT_TIME:%.+]] = llhd.int_to_time [[OUT_INT1]]
+  // CHECK:   [[IN_INT1:%.+]] = arc.current_time [[CTX]]
+  // CHECK:   [[IN_TIME:%.+]] = llhd.int_to_time [[IN_INT1]]
+  // CHECK:   [[OUT_INT2:%.+]] = llhd.time_to_int [[OUT_TIME]]
+  // CHECK:   func.call @ConsumeI64([[OUT_INT2]]) {out}
+  // CHECK:   [[IN_INT2:%.+]] = llhd.time_to_int [[IN_TIME]]
+  // CHECK:   func.call @ConsumeI64([[IN_INT2]]) {in}
+  // CHECK: }
+  llhd.final {
+    // Use llhd.current_time defined outside llhd.final
+    %7 = llhd.time_to_int %external_time
+    func.call @ConsumeI64(%7) {out} : (i64) -> ()
+    // Use llhd.current_time defined inside llhd.final
+    %8 = llhd.current_time
+    %9 = llhd.time_to_int %8
+    func.call @ConsumeI64(%9) {in} : (i64) -> ()
+    llhd.halt
+  }
+
+  // Phase::New - llhd.current_time used directly in module body.
+  // CHECK: [[TIME_INT_NEW:%.+]] = arc.current_time [[CTX]]
+  // CHECK: [[TIME_NEW:%.+]] = llhd.int_to_time [[TIME_INT_NEW]]
+  %0 = llhd.current_time
+  %1 = llhd.time_to_int %0
+
+  // Phase::Old - llhd.current_time used as data input to a state.
+  // CHECK: [[TIME_INT_OLD:%.+]] = arc.current_time [[CTX]]
+  // CHECK: [[TIME_OLD:%.+]] = llhd.int_to_time [[TIME_INT_OLD]]
+  // CHECK: [[TIME_OLD_INT:%.+]] = llhd.time_to_int [[TIME_OLD]]
+  // CHECK: arc.call @IdI64Arc([[TIME_OLD_INT]])
+  %2 = llhd.current_time
+  %3 = llhd.time_to_int %2
+  %q0 = arc.state @IdI64Arc(%3) clock %clock latency 1 : (i64) -> i64
+
+  // Write the output from Phase::New.
+  // CHECK: [[TIME_OUT:%.+]] = llhd.time_to_int [[TIME_NEW]]
+  // CHECK: arc.state_write %out_t = [[TIME_OUT]]
+
+  hw.output %1 : i64
+}
+
+// CHECK-LABEL: arc.model @TestSimToArcTerminateSuccess
+// CHECK-SAME: io !hw.modty<input clock : !seq.clock, input cond : i1>
+hw.module @TestSimToArcTerminateSuccess(in %clock: !seq.clock, in %cond: i1) {
+  // CHECK: %[[CTX:.+]] = arc.as_context %arg0 : !arc.storage
+  // CHECK: %[[IN_CLK:.*]] = arc.root_input "clock"
+  // CHECK: %[[IN_COND:.*]] = arc.root_input "cond"
+  // CHECK: %[[LAST_CLK_PTR:.*]] = arc.alloc_state %arg0
+  
+  // CHECK: %[[CLK_VAL:.*]] = arc.state_read %[[IN_CLK]] : <!seq.clock>
+  // CHECK: %[[CURR_CLK:.*]] = seq.from_clock %[[CLK_VAL]]
+
+  // CHECK: %[[LAST_CLK_VAL:.*]] = arc.state_read %[[LAST_CLK_PTR]] : <i1>
+  // CHECK: arc.state_write %[[LAST_CLK_PTR]] = %[[CURR_CLK]] : <i1>
+
+  // CHECK: %[[EDGE_XOR:.*]] = comb.xor %[[LAST_CLK_VAL]], %[[CURR_CLK]] : i1
+  // CHECK: %[[POSEDGE:.*]] = comb.and %[[EDGE_XOR]], %[[CURR_CLK]] : i1
+
+  // CHECK: scf.if %[[POSEDGE]] {
+  // CHECK:   %[[COND_VAL:.*]] = arc.state_read %[[IN_COND]] : <i1>
+  // CHECK:   scf.if %[[COND_VAL]] {
+  // CHECK:     arc.terminate %[[CTX]], true
+  // CHECK:   }
+  // CHECK: }
+  
+  sim.clocked_terminate %clock, %cond, success, verbose
+}
+
+// CHECK-LABEL: arc.model @TestSimToArcTerminateFailure
+// CHECK-SAME: io !hw.modty<input clock : !seq.clock, input cond : i1>
+hw.module @TestSimToArcTerminateFailure(in %clock: !seq.clock, in %cond: i1) {
+  // CHECK: [[CTX:%.+]] = arc.as_context %arg0 : !arc.storage
+  // CHECK: %[[IN_CLK:.*]] = arc.root_input "clock"
+  // CHECK: %[[IN_COND:.*]] = arc.root_input "cond"
+  // CHECK: %[[LAST_CLK_PTR:.*]] = arc.alloc_state %arg0
+  
+  // CHECK: %[[CLK_VAL:.*]] = arc.state_read %[[IN_CLK]] : <!seq.clock>
+  // CHECK: %[[CURR_CLK:.*]] = seq.from_clock %[[CLK_VAL]]
+
+  // CHECK: %[[LAST_CLK_VAL:.*]] = arc.state_read %[[LAST_CLK_PTR]] : <i1>
+  // CHECK: arc.state_write %[[LAST_CLK_PTR]] = %[[CURR_CLK]] : <i1>
+
+  // CHECK: %[[EDGE_XOR:.*]] = comb.xor %[[LAST_CLK_VAL]], %[[CURR_CLK]] : i1
+  // CHECK: %[[POSEDGE:.*]] = comb.and %[[EDGE_XOR]], %[[CURR_CLK]] : i1
+
+  // CHECK: scf.if %[[POSEDGE]] {
+  // CHECK:   %[[COND_VAL:.*]] = arc.state_read %[[IN_COND]] : <i1>
+  // CHECK:   scf.if %[[COND_VAL]] {
+  // CHECK:     arc.terminate [[CTX]], false
+  // CHECK:   }
+  // CHECK: }
+  
+  sim.clocked_terminate %clock, %cond, failure, verbose
+}
+
+// CHECK-LABEL: arc.model @CoroutineSensitiveInstance
+hw.module @CoroutineSensitiveInstance(in %in: i42, out o: i42) {
+  // CHECK: [[CTX:%.+]] = arc.as_context %arg0 : !arc.storage
+  // CHECK-DAG: [[PC:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!arc.coroutine_pc<@DummyCoroutine>>
+  // CHECK-DAG: [[STATE:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!arc.coroutine_state<@DummyCoroutine>>
+  // CHECK-DAG: [[WAKEUP:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i64>
+  // CHECK-DAG: [[RESULT:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
+  // CHECK-DAG: [[MASK:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK-DAG: [[PREV:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
+
+  // CHECK: [[ARG:%.+]] = arc.state_read %in_in : <i42>
+  // CHECK: [[MASKVAL:%.+]] = arc.state_read [[MASK]] : <i1>
+  // CHECK: [[PREVVAL:%.+]] = arc.state_read [[PREV]] : <i42>
+  // CHECK: arc.state_write [[PREV]] = [[ARG]] : <i42>
+  // CHECK: [[CHANGED:%.+]] = comb.icmp ne [[ARG]], [[PREVVAL]] : i42
+  // CHECK: [[BIT:%.+]] = comb.extract [[MASKVAL]] from 0 : (i1) -> i1
+  // CHECK: [[MASKED:%.+]] = comb.and [[CHANGED]], [[BIT]] : i1
+  // CHECK: [[ANYCHANGE:%.+]] = comb.or {{%.+}}, [[MASKED]] : i1
+  // CHECK: [[NOW:%.+]] = arc.current_time [[CTX]]
+  // CHECK: [[WK:%.+]] = arc.state_read [[WAKEUP]] : <i64>
+  // CHECK: [[TIMEREADY:%.+]] = comb.icmp uge [[NOW]], [[WK]] : i64
+  // CHECK: [[READY:%.+]] = comb.or [[TIMEREADY]], [[ANYCHANGE]] : i1
+  // CHECK: scf.if [[READY]] {
+  // CHECK:   [[OLDSTATE:%.+]] = arc.state_read [[STATE]] : <!arc.coroutine_state<@DummyCoroutine>>
+  // CHECK:   [[OLDPC:%.+]] = arc.state_read [[PC]] : <!arc.coroutine_pc<@DummyCoroutine>>
+  // CHECK:   [[RS:%.+]], [[RPC:%.+]], [[RES:%.+]]:3 = arc.coroutine.call @DummyCoroutine([[OLDSTATE]], [[OLDPC]], [[ARG]])
+  // CHECK:   [[ISHALT:%.+]] = arc.coroutine.pc_is_halt [[RPC]]
+  // CHECK:   [[ISRET:%.+]] = arc.coroutine.pc_is_return [[RPC]]
+  // CHECK:   [[DONE:%.+]] = comb.or [[ISHALT]], [[ISRET]] : i1
+  // CHECK:   [[NEVER:%.+]] = hw.constant -1 : i64
+  // CHECK:   [[WKEFF:%.+]] = comb.mux [[DONE]], [[NEVER]], [[RES]]#2 : i64
+  // CHECK:   arc.state_write [[STATE]] = [[RS]] : <!arc.coroutine_state<@DummyCoroutine>>
+  // CHECK:   arc.state_write [[PC]] = [[RPC]] : <!arc.coroutine_pc<@DummyCoroutine>>
+  // CHECK:   arc.state_write [[WAKEUP]] = [[WKEFF]] : <i64>
+  // CHECK:   arc.state_write [[MASK]] = [[RES]]#1 : <i1>
+  // CHECK:   arc.state_write [[RESULT]] = [[RES]]#0 : <i42>
+  // CHECK: }
+
+  // CHECK: [[CUR:%.+]] = arc.state_read [[WAKEUP]] : <i64>
+  // CHECK: [[NEXT:%.+]] = arc.get_next_wakeup [[CTX]]
+  // CHECK: [[MIN:%.+]] = arith.minui [[CUR]], [[NEXT]] : i64
+  // CHECK: arc.set_next_wakeup [[CTX]], [[MIN]]
+  %0 = arc.coroutine.instance @DummyCoroutine(%in) sensitive [true] : (i42) -> i42
+
+  // CHECK: [[OUT:%.+]] = arc.state_read [[RESULT]] : <i42>
+  // CHECK: func.call @ConsumeI42([[OUT]])
+  func.call @ConsumeI42(%0) : (i42) -> ()
+
+  // CHECK: [[OUT2:%.+]] = arc.state_read [[RESULT]] : <i42>
+  // CHECK: arc.state_write %out_o = [[OUT2]] : <i42>
+  hw.output %0 : i42
+}
+
+// CHECK-LABEL: arc.model @CoroutineInsensitiveInstance
+hw.module @CoroutineInsensitiveInstance(in %in: i42, out o: i42) {
+  // Allocate i42 result but not previous value
+  // CHECK:     arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
+  // CHECK-NOT: arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
+
+  // CHECK: [[FALSE:%.+]] = hw.constant false
+  // CHECK: [[READY:%.+]] = comb.or %{{.+}}, [[FALSE]] : i1
+  // CHECK: scf.if [[READY]] {
+  // CHECK:   arc.coroutine.call @DummyCoroutine
+  // CHECK: }
+
+  %0 = arc.coroutine.instance @DummyCoroutine(%in) sensitive [false] : (i42) -> i42
+
+  func.call @ConsumeI42(%0) : (i42) -> ()
+  hw.output %0 : i42
+}
+
+arc.coroutine.define @DummyCoroutine(%arg: i42) -> (i42, i1, i64) {
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %arg, %false, %never : i42, i1, i64
 }

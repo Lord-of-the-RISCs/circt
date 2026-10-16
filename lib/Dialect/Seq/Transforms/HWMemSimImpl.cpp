@@ -529,6 +529,7 @@ void HWMemSimImpl::generateMemory(HWModuleOp op, FirMemory mem) {
       // Build the hierpathop
       auto path = hw::HierPathOp::create(
           b, mlirModuleNamespace.newName(op.getName() + "_path"),
+          /*sym_visibility=*/{},
           b.getArrayAttr(
               ::InnerRefAttr::get(op.getNameAttr(), reg.getInnerNameAttr())));
 
@@ -778,9 +779,4 @@ void HWMemSimImplPass::runOnOperation() {
 
   if (!anythingChanged)
     markAllAnalysesPreserved();
-}
-
-std::unique_ptr<Pass>
-circt::seq::createHWMemSimImplPass(const HWMemSimImplOptions &options) {
-  return std::make_unique<HWMemSimImplPass>(options);
 }

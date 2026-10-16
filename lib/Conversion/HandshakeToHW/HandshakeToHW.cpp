@@ -116,14 +116,6 @@ static Type getOperandDataType(Value op) {
   return opType;
 }
 
-/// Filters NoneType's from the input.
-static SmallVector<Type> filterNoneTypes(ArrayRef<Type> input) {
-  SmallVector<Type> filterRes;
-  llvm::copy_if(input, std::back_inserter(filterRes),
-                [](Type type) { return !isa<NoneType>(type); });
-  return filterRes;
-}
-
 /// Returns a set of types which may uniquely identify the provided op. Return
 /// value is <inputTypes, outputTypes>.
 using DiscriminatingTypes = std::pair<SmallVector<Type>, SmallVector<Type>>;
@@ -136,13 +128,12 @@ static DiscriminatingTypes getHandshakeDiscriminatingTypes(Operation *op) {
       .Default([&](auto) {
         // By default, all in- and output types which is not a control type
         // (NoneType) are discriminating types.
-        std::vector<Type> inTypes, outTypes;
+        SmallVector<Type> inTypes, outTypes;
         llvm::transform(op->getOperands(), std::back_inserter(inTypes),
                         getOperandDataType);
         llvm::transform(op->getResults(), std::back_inserter(outTypes),
                         getOperandDataType);
-        return DiscriminatingTypes{filterNoneTypes(inTypes),
-                                   filterNoneTypes(outTypes)};
+        return DiscriminatingTypes{inTypes, outTypes};
       });
 }
 
@@ -168,6 +159,8 @@ static std::string getTypeName(Location loc, Type type) {
     typeName += "_struct";
     for (auto element : structType.getElements())
       typeName += "_" + element.name.str() + getTypeName(loc, element.type);
+  } else if (isa<NoneType>(type)) {
+    typeName += "_none";
   } else
     emitError(loc) << "unsupported data type '" << type << "'";
 
@@ -629,7 +622,7 @@ struct RTLBuilder {
 
   Value sext(Value value, unsigned outWidth,
              std::optional<StringRef> name = {}) {
-    return comb::createOrFoldSExt(loc, value, b.getIntegerType(outWidth), b);
+    return comb::createOrFoldSExt(b, loc, value, b.getIntegerType(outWidth));
   }
 
   // Extracts a single bit v[bit].
@@ -1124,9 +1117,14 @@ public:
       // Create TOut - it is assumed that TOut trivially
       // constructs from the input data signals of TIn.
       // To disambiguate ambiguous builders with default arguments (e.g.,
-      // twoState UnitAttr), specify attribute array explicitly.
-      return TOut::create(s.b, op.getLoc(), inputs,
-                          /* attributes */ ArrayRef<NamedAttribute>{});
+      // twoState UnitAttr), specify properties and discardable attributes.
+      typename TOut::Properties properties{};
+      TOut::populateDefaultProperties(
+          OperationName(TOut::getOperationName(), s.b.getContext()),
+          properties);
+      return TOut::create(s.b, op.getLoc(), inputs, properties,
+                          /* discardableAttributes */
+                          ArrayRef<NamedAttribute>{});
     });
   };
 };
@@ -1208,6 +1206,25 @@ public:
                    hw::HWModulePortAccessor &ports) const override {
     auto unwrappedIO = this->unwrapIO(s, bb, ports);
     this->buildExtendLogic(s, unwrappedIO, /*signExtend=*/signExtend);
+  };
+};
+
+// Pattern for arith min/max operations.
+// These lower to: cmp + mux
+template <typename ArithOp, comb::ICmpPredicate pred>
+class MinMaxConversionPattern : public HandshakeConversionPattern<ArithOp> {
+public:
+  using HandshakeConversionPattern<ArithOp>::HandshakeConversionPattern;
+  void buildModule(ArithOp op, BackedgeBuilder &bb, RTLBuilder &s,
+                   hw::HWModulePortAccessor &ports) const override {
+    auto unwrappedIO = this->unwrapIO(s, bb, ports);
+    this->buildUnitRateJoinLogic(s, unwrappedIO, [&](ValueRange inputs) {
+      // max(a, b) = mux(cmp(a, b), a, b)
+      // min(a, b) = mux(cmp(a, b), a, b)
+      auto cmp =
+          comb::ICmpOp::create(s.b, op.getLoc(), pred, inputs[0], inputs[1]);
+      return comb::MuxOp::create(s.b, op.getLoc(), cmp, inputs[0], inputs[1]);
+    });
   };
 };
 
@@ -1937,6 +1954,10 @@ static LogicalResult convertFuncOp(ESITypeConverter &typeConverter,
       UnitRateConversionPattern<arith::ShRUIOp, comb::ShrUOp>,
       UnitRateConversionPattern<arith::ShRSIOp, comb::ShrSOp>,
       UnitRateConversionPattern<arith::SelectOp, comb::MuxOp>,
+      MinMaxConversionPattern<arith::MaxSIOp, comb::ICmpPredicate::sge>,
+      MinMaxConversionPattern<arith::MaxUIOp, comb::ICmpPredicate::uge>,
+      MinMaxConversionPattern<arith::MinSIOp, comb::ICmpPredicate::sle>,
+      MinMaxConversionPattern<arith::MinUIOp, comb::ICmpPredicate::ule>,
       // HW operations.
       StructCreateConversionPattern,
       // Handshake operations.

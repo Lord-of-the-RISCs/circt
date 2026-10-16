@@ -23,6 +23,7 @@
 
 namespace circt {
 namespace firtool {
+
 //===----------------------------------------------------------------------===//
 // FirtoolOptions
 //===----------------------------------------------------------------------===//
@@ -36,8 +37,50 @@ public:
   enum BuildMode { BuildModeDefault, BuildModeDebug, BuildModeRelease };
   enum class RandomKind { None, Mem, Reg, All };
 
+  enum class DomainMode {
+    /// Disable domain checking.
+    Disable,
+    /// Check domains without inference.
+    Check,
+    /// Check domains with inference for private modules.
+    Infer,
+    /// Check domains with inference for both public and private modules.
+    InferAll,
+  };
+
+  /// Convert the "domain mode" firtool option to a "firrtl::InferDomainsMode",
+  /// the configuration for a pass.
+  static constexpr std::optional<firrtl::InferDomainsMode>
+  toInferDomainsPassMode(DomainMode mode) {
+    switch (mode) {
+    case DomainMode::Disable:
+      return std::nullopt;
+    case DomainMode::Check:
+      return firrtl::InferDomainsMode::Check;
+    case DomainMode::Infer:
+      return firrtl::InferDomainsMode::Infer;
+    case DomainMode::InferAll:
+      return firrtl::InferDomainsMode::InferAll;
+    }
+  }
+
   bool isRandomEnabled(RandomKind kind) const {
     return disableRandom != RandomKind::All && disableRandom != kind;
+  }
+
+  /// Advance the disabled-randomization lattice.  Calling this twice with
+  /// the two individual kinds is equivalent to calling it once with All.
+  static RandomKind mergeRandomKind(RandomKind current, RandomKind incoming) {
+    if (current == RandomKind::None)
+      return incoming;
+    if (current == incoming)
+      return current;
+    return RandomKind::All;
+  }
+
+  FirtoolOptions &mergeDisableRandom(RandomKind kind) {
+    disableRandom = mergeRandomKind(disableRandom, kind);
+    return *this;
   }
 
   firrtl::PreserveValues::PreserveMode getPreserveMode() const {
@@ -101,15 +144,6 @@ public:
   bool shouldEnableDebugInfo() const { return enableDebugInfo; }
   bool shouldIgnoreReadEnableMemories() const { return ignoreReadEnableMem; }
   bool shouldConvertVecOfBundle() const { return vbToBV; }
-  bool shouldEtcDisableInstanceExtraction() const {
-    return etcDisableInstanceExtraction;
-  }
-  bool shouldEtcDisableRegisterExtraction() const {
-    return etcDisableRegisterExtraction;
-  }
-  bool shouldEtcDisableModuleInlining() const {
-    return etcDisableModuleInlining;
-  }
   bool shouldStripDebugInfo() const { return stripDebugInfo; }
   bool shouldStripFirDebugInfo() const { return stripFirDebugInfo; }
   bool shouldExportModuleHierarchy() const { return exportModuleHierarchy; }
@@ -117,6 +151,8 @@ public:
     return disableAggressiveMergeConnections;
   }
   bool shouldEnableAnnotationWarning() const { return enableAnnotationWarning; }
+  bool shouldWarnOnTruncation() const { return warnOnTruncation; }
+  bool shouldLowerToCore() const { return lowerToCore; }
   auto getVerificationFlavor() const { return verificationFlavor; }
   bool shouldEmitSeparateAlwaysBlocks() const {
     return emitSeparateAlwaysBlocks;
@@ -125,7 +161,6 @@ public:
   bool shouldAddVivadoRAMAddressConflictSynthesisBugWorkaround() const {
     return addVivadoRAMAddressConflictSynthesisBugWorkaround;
   }
-  bool shouldExtractTestCode() const { return extractTestCode; }
   bool shouldFixupEICGWrapper() const { return fixupEICGWrapper; }
   bool shouldDisableCSEinClasses() const { return disableCSEinClasses; }
   bool shouldSelectDefaultInstanceChoice() const {
@@ -144,6 +179,12 @@ public:
   bool getEmitAllBindFiles() const { return emitAllBindFiles; }
 
   bool shouldInlineInputOnlyModules() const { return inlineInputOnlyModules; }
+
+  DomainMode getDomainMode() const { return domainMode; }
+
+  bool shouldStripDomain() const { return stripDomain; }
+
+  ArrayRef<std::string> getSkippedDomains() const { return skippedDomains; }
 
   // Setters, used by the CAPI
   FirtoolOptions &setOutputFilename(StringRef name) {
@@ -253,18 +294,8 @@ public:
     return *this;
   }
 
-  FirtoolOptions &setExtractTestCode(bool value) {
-    extractTestCode = value;
-    return *this;
-  }
-
   FirtoolOptions &setIgnoreReadEnableMem(bool value) {
     ignoreReadEnableMem = value;
-    return *this;
-  }
-
-  FirtoolOptions &setDisableRandom(RandomKind value) {
-    disableRandom = value;
     return *this;
   }
 
@@ -275,6 +306,16 @@ public:
 
   FirtoolOptions &setEnableAnnotationWarning(bool value) {
     enableAnnotationWarning = value;
+    return *this;
+  }
+
+  FirtoolOptions &setWarnOnTruncation(bool value) {
+    warnOnTruncation = value;
+    return *this;
+  }
+
+  FirtoolOptions &setLowerToCore(bool value) {
+    lowerToCore = value;
     return *this;
   }
 
@@ -290,21 +331,6 @@ public:
 
   FirtoolOptions &setEmitSeparateAlwaysBlocks(bool value) {
     emitSeparateAlwaysBlocks = value;
-    return *this;
-  }
-
-  FirtoolOptions &setEtcDisableInstanceExtraction(bool value) {
-    etcDisableInstanceExtraction = value;
-    return *this;
-  }
-
-  FirtoolOptions &setEtcDisableRegisterExtraction(bool value) {
-    etcDisableRegisterExtraction = value;
-    return *this;
-  }
-
-  FirtoolOptions &setEtcDisableModuleInlining(bool value) {
-    etcDisableModuleInlining = value;
     return *this;
   }
 
@@ -399,6 +425,16 @@ public:
     return *this;
   }
 
+  FirtoolOptions &setDomainMode(DomainMode value) {
+    domainMode = value;
+    return *this;
+  }
+
+  FirtoolOptions &setStripDomain(bool value) {
+    stripDomain = value;
+    return *this;
+  }
+
 private:
   std::string outputFilename;
 
@@ -424,17 +460,15 @@ private:
   std::string blackBoxRootPath;
   bool replSeqMem;
   std::string replSeqMemFile;
-  bool extractTestCode;
   bool ignoreReadEnableMem;
   RandomKind disableRandom;
   std::string outputAnnotationFilename;
   bool enableAnnotationWarning;
+  bool warnOnTruncation;
+  bool lowerToCore;
   bool addMuxPragmas;
   firrtl::VerificationFlavor verificationFlavor;
   bool emitSeparateAlwaysBlocks;
-  bool etcDisableInstanceExtraction;
-  bool etcDisableRegisterExtraction;
-  bool etcDisableModuleInlining;
   bool addVivadoRAMAddressConflictSynthesisBugWorkaround;
   std::string ckgModuleName;
   std::string ckgInputName;
@@ -454,6 +488,9 @@ private:
   bool lintXmrsInDesign;
   bool emitAllBindFiles;
   bool inlineInputOnlyModules;
+  DomainMode domainMode;
+  bool stripDomain;
+  SmallVector<std::string> skippedDomains;
 };
 
 void registerFirtoolCLOptions();

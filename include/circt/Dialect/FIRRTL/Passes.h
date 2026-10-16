@@ -13,15 +13,21 @@
 #ifndef CIRCT_DIALECT_FIRRTL_PASSES_H
 #define CIRCT_DIALECT_FIRRTL_PASSES_H
 
+#include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace mlir {
+class MLIRContext;
 class Pass;
 } // namespace mlir
 
 namespace circt {
 namespace firrtl {
+class InstanceGraph;
+class InstanceInfo;
 
 /// Configure which aggregate values will be preserved by the LowerTypes pass.
 namespace PreserveAggregate {
@@ -68,6 +74,27 @@ enum class CompanionMode {
   // Drop companion modules, eliminating them from the design.
   Drop,
 };
+
+/// The mode for the InferDomains pass.
+enum class InferDomainsMode {
+  /// Check domains without inference.
+  Check,
+  /// Check domains with inference for private modules.
+  Infer,
+  /// Check domains with inference for both public and private modules.
+  InferAll,
+};
+
+void runCombMemsToRegOfVec(FModuleOp mod, bool ignoreReadEnable,
+                           unsigned &numConverted);
+LogicalResult runFullReset(CircuitOp circuit, InstanceGraph &ig,
+                           InstanceInfo &instanceInfo,
+                           bool convertAsyncDomainMems = false);
+
+/// Strip domains whose names match the predicate from a circuit.
+LogicalResult
+stripDomainsFromCircuit(CircuitOp circuit,
+                        llvm::function_ref<bool(StringAttr)> shouldStripDomain);
 
 #define GEN_PASS_DECL
 #include "circt/Dialect/FIRRTL/Passes.h.inc"

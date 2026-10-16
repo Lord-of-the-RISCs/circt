@@ -13,10 +13,10 @@
 #ifndef CIRCT_DIALECT_FIRRTL_FIRRTLCANONICALIZATION_TD
 #define CIRCT_DIALECT_FIRRTL_FIRRTLCANONICALIZATION_TD
 
-include "FIRRTLDeclarations.td"
-include "FIRRTLExpressions.td"
-include "FIRRTLStatements.td"
-include "FIRRTLIntrinsics.td"
+include "circt/Dialect/FIRRTL/FIRRTLDeclarations.td"
+include "circt/Dialect/FIRRTL/FIRRTLExpressions.td"
+include "circt/Dialect/FIRRTL/FIRRTLStatements.td"
+include "circt/Dialect/FIRRTL/FIRRTLIntrinsics.td"
 include "mlir/IR/OpBase.td"
 include "mlir/IR/PatternBase.td"
 
@@ -76,6 +76,13 @@ def UIntTypes : Constraint<CPred<"type_isa<UIntType>($0.getType())">>;
 
 // Constraint that enforces types mismatches
 def mismatchTypes : Constraint<CPred<"!areAnonymousTypesEquivalent($0.getType(), $1.getType())">>;
+
+// Constraint that enforces types mismatches, ignoring const qualifiers
+def mismatchTypesIgnoringConst : Constraint<CPred<[{
+  !areAnonymousTypesEquivalent(
+    type_cast<FIRRTLBaseType>($0.getType()).getAllConstDroppedType(),
+    type_cast<FIRRTLBaseType>($1.getType()).getAllConstDroppedType())
+  }]>>;
 
 // Constraint that enforces types of known width
 def KnownWidth : Constraint<CPred<[{
@@ -237,19 +244,19 @@ def extendAnd : Pat <
   (AndPrimOp:$old $lhs, $rhs),
   (MoveNameHint $old, (AndPrimOp (PadPrimOp $lhs, (TypeWidth32 $old)),
                                  (PadPrimOp $rhs, (TypeWidth32 $old)))),
-  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypes $lhs, $rhs)]>;
+  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypesIgnoringConst $lhs, $rhs)]>;
 
 def extendOr : Pat <
   (OrPrimOp:$old $lhs, $rhs),
   (MoveNameHint $old, (OrPrimOp (PadPrimOp $lhs, (TypeWidth32 $old)),
                                 (PadPrimOp $rhs, (TypeWidth32 $old)))),
-  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypes $lhs, $rhs)]>;
+  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypesIgnoringConst $lhs, $rhs)]>;
 
 def extendXor : Pat <
   (XorPrimOp:$old $lhs, $rhs),
   (MoveNameHint $old, (XorPrimOp (PadPrimOp $lhs, (TypeWidth32 $old)),
                                  (PadPrimOp $rhs, (TypeWidth32 $old)))),
-  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypes $lhs, $rhs)]>;
+  [(KnownWidth $lhs), (KnownWidth $rhs), (mismatchTypesIgnoringConst $lhs, $rhs)]>;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Move constants to the right
@@ -322,16 +329,20 @@ def SubOfSelf : Pat <
   [(KnownWidth $x)]>;
 
 // sub((pad a, n), b) -> pad(sub(a, b), n)
+// Only valid when the padded operand is signed: a negative unsigned difference
+// would be zero-extended instead of sign-extended. Both sub operands share a
+// signedness, so checking a is enough.
 def SubOfPadL : Pat <
   (SubPrimOp:$old (PadPrimOp $a, $m), $b),
   (MoveNameHint $old, (PadPrimOp (SubPrimOp $a, $b), (TypeWidth32 $old))),
-  [(KnownWidth $a), (KnownWidth $b)]>;
+  [(KnownWidth $a), (KnownWidth $b), (SIntType $a)]>;
 
 // sub(b, (pad a, n)) -> pad(sub(b, a), n)
+// Only valid when the padded operand is signed, see SubOfPadL.
 def SubOfPadR : Pat <
   (SubPrimOp:$old $b, (PadPrimOp $a, $m)),
   (MoveNameHint $old, (PadPrimOp (SubPrimOp $b, $a), (TypeWidth32 $old))),
-  [(KnownWidth $a), (KnownWidth $b)]>;
+  [(KnownWidth $a), (KnownWidth $b), (SIntType $a)]>;
 
 // and(x, 0) -> 0, fold can't handle all cases
 def AndOfZero : Pat <
@@ -362,12 +373,12 @@ def AndOfPad : Pat <
 def AndOfAsSIntL : Pat<
   (AndPrimOp:$old (AsSIntPrimOp $x), $y),
   (MoveNameHint $old, (AndPrimOp $x, (AsUIntPrimOp $y))),
-  [(KnownWidth $x), (EqualIntSize $x, $y)]>;
+  [(IntTypes $x), (KnownWidth $x), (EqualIntSize $x, $y)]>;
 
 def AndOfAsSIntR : Pat<
   (AndPrimOp:$old $x, (AsSIntPrimOp $y)),
   (MoveNameHint $old, (AndPrimOp (AsUIntPrimOp $x), $y)),
-  [(KnownWidth $x), (EqualIntSize $x, $y)]>;
+  [(IntTypes $y), (KnownWidth $x), (EqualIntSize $x, $y)]>;
 
 // or(x, 0) -> x, fold can't handle all cases
 def OrOfZero : Pat <
@@ -538,7 +549,7 @@ def BitsOfAsUInt : Pat<
   (MoveNameHint $old, (BitsPrimOp $x, $oHigh, $oLow)),
   [(KnownWidth $x)]>;
 
-// bits(asUInt) -> bits
+// bits(and(x, y)) -> and(bits(x), bits(y))
 def BitsOfAnd : Pat<
   (BitsPrimOp:$old (AndPrimOp $x, $y), I32Attr:$oHigh, I32Attr:$oLow),
   (MoveNameHint $old, (AndPrimOp (BitsPrimOp $x, $oHigh, $oLow), (BitsPrimOp $y, $oHigh, $oLow))),
@@ -647,7 +658,7 @@ def CatDoubleConst : Pat <
 def CatCast : Pat <
   (CatPrimOp:$old (variadic (AsUIntPrimOp $x), (AsUIntPrimOp $y))),
   (MoveNameHint $old, (CatPrimOp (variadic $x, $y))),
-  [(EqualSigns $x, $y)]>;
+  [(IntTypes $x), (IntTypes $y), (EqualSigns $x, $y)]>;
 
 // cat(bits a:b x, bits b+1:c x) -> bits( a:c x)
 def CatBitsBits : Pat <
@@ -657,8 +668,8 @@ def CatBitsBits : Pat <
 
 // regreset(clock, constant_zero, resetValue) -> reg(clock)
 def RegResetWithZeroReset : Pat<
-  (RegResetOp $clock, $reset, $_, $name, $nameKind, $annotations, $inner_sym, $forceable),
-  (RegOp $clock, $name, $nameKind, $annotations, $inner_sym, $forceable), [(ZeroConstantOp $reset)]>;
+  (RegResetOp $clock, $reset, $_, $name, $nameKind, $annotations, $inner_sym, $forceable, $initial),
+  (RegOp $clock, $name, $nameKind, $annotations, $inner_sym, $forceable, $initial), [(ZeroConstantOp $reset)]>;
 
 // ref.resolve(ref.send(a)) -> a
 def RefResolveOfRefSend : Pat<

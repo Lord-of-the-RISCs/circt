@@ -136,6 +136,16 @@ static void testTupleType(MlirContext ctx) {
   mlirTypeDump(emptyTupleTy);
 }
 
+static void testStringType(MlirContext ctx) {
+  MlirType stringTy = rtgStringTypeGet(ctx);
+
+  // CHECK: is_string
+  fprintf(stderr,
+          rtgTypeIsAString(stringTy) ? "is_string\n" : "isnot_string\n");
+  // CHECK: !rtg.string
+  mlirTypeDump(stringTy);
+}
+
 static void testLabelVisibilityAttr(MlirContext ctx) {
   MlirAttribute labelVisibility =
       rtgLabelVisibilityAttrGet(ctx, RTG_LABEL_VISIBILITY_GLOBAL);
@@ -181,30 +191,6 @@ static void testContextAttrs(MlirContext ctx) {
   mlirTypeDump(mlirAttributeGetType(anyCtxtAttr));
 }
 
-static void testImmediate(MlirContext ctx) {
-  MlirType immediateTy = rtgImmediateTypeGet(ctx, 32);
-  // CHECK: is_immediate
-  fprintf(stderr, rtgTypeIsAImmediate(immediateTy) ? "is_immediate\n"
-                                                   : "isnot_immediate\n");
-  // CHECK: !rtg.isa.immediate<32>
-  mlirTypeDump(immediateTy);
-  // CHECK: width=32
-  fprintf(stderr, "width=%u\n", rtgImmediateTypeGetWidth(immediateTy));
-
-  MlirAttribute immediateAttr = rtgImmediateAttrGet(ctx, 32, 42);
-  // CHECK: is_immediate_attr
-  fprintf(stderr, rtgAttrIsAImmediate(immediateAttr)
-                      ? "is_immediate_attr\n"
-                      : "isnot_immediate_attr\n");
-  // CHECK: #rtg.isa.immediate<32, 42>
-  mlirAttributeDump(immediateAttr);
-  // CHECK: width=32
-  fprintf(stderr, "width=%u\n", rtgImmediateAttrGetWidth(immediateAttr));
-  // CHECK: value=42
-  fprintf(stderr, "value=%" PRIu64 "\n",
-          rtgImmediateAttrGetValue(immediateAttr));
-}
-
 static void testMemories(MlirContext ctx) {
   MlirType memoryBlockTy = rtgMemoryBlockTypeGet(ctx, 32);
 
@@ -228,6 +214,79 @@ static void testMemories(MlirContext ctx) {
   mlirTypeDump(memoryTy);
 }
 
+static void testLabelAttr(MlirContext ctx) {
+  MlirStringRef labelName = mlirStringRefCreateFromCString("my_label");
+  MlirAttribute labelAttr = rtgLabelAttrGet(ctx, labelName);
+
+  // CHECK: is_label_attr
+  fprintf(stderr, rtgAttrIsALabel(labelAttr) ? "is_label_attr\n"
+                                             : "isnot_label_attr\n");
+  // CHECK: #rtg.isa.label<"my_label">
+  mlirAttributeDump(labelAttr);
+
+  MlirStringRef retrievedName = rtgLabelAttrGetName(labelAttr);
+  // CHECK: name=my_label
+  fprintf(stderr, "name=%.*s\n", (int)retrievedName.length, retrievedName.data);
+}
+
+static void testMapType(MlirContext ctx) {
+  MlirType keyTy = mlirIntegerTypeGet(ctx, 32);
+  MlirType valueTy = mlirIntegerTypeGet(ctx, 64);
+  MlirType mapTy = rtgMapTypeGet(keyTy, valueTy);
+
+  // CHECK: is_map
+  fprintf(stderr, rtgTypeIsAMap(mapTy) ? "is_map\n" : "isnot_map\n");
+  // CHECK: !rtg.map<i32 -> i64>
+  mlirTypeDump(mapTy);
+  // CHECK: i32{{$}}
+  mlirTypeDump(rtgMapTypeGetKeyType(mapTy));
+  // CHECK: i64{{$}}
+  mlirTypeDump(rtgMapTypeGetValueType(mapTy));
+}
+
+static void testMapAttr(MlirContext ctx) {
+  MlirType keyTy = mlirIntegerTypeGet(ctx, 32);
+  MlirType valueTy = mlirIntegerTypeGet(ctx, 64);
+  MlirType mapTy = rtgMapTypeGet(keyTy, valueTy);
+
+  // Create keys and values
+  MlirAttribute key0 = mlirIntegerAttrGet(keyTy, 10);
+  MlirAttribute key1 = mlirIntegerAttrGet(keyTy, 20);
+  MlirAttribute value0 = mlirIntegerAttrGet(valueTy, 100);
+  MlirAttribute value1 = mlirIntegerAttrGet(valueTy, 200);
+
+  const MlirAttribute keys[] = {key0, key1};
+  const MlirAttribute values[] = {value0, value1};
+
+  MlirAttribute mapAttr = rtgMapAttrGet(ctx, mapTy, 2, keys, values);
+
+  // CHECK: is_map_attr
+  fprintf(stderr,
+          rtgAttrIsAMap(mapAttr) ? "is_map_attr\n" : "isnot_map_attr\n");
+  // CHECK: #rtg.map<10 : i32 -> 100 : i64, 20 : i32 -> 200 : i64>
+  mlirAttributeDump(mapAttr);
+
+  // Test key-based lookup
+  MlirAttribute lookedUpValue = rtgMapAttrLookup(mapAttr, key0);
+  // CHECK: 100 : i64
+  mlirAttributeDump(lookedUpValue);
+
+  // Test lookup with non-existent key
+  MlirAttribute key2 = mlirIntegerAttrGet(keyTy, 30);
+  MlirAttribute notFound = rtgMapAttrLookup(mapAttr, key2);
+  // CHECK: key_not_found
+  fprintf(stderr,
+          mlirAttributeIsNull(notFound) ? "key_not_found\n" : "key_found\n");
+
+  // Test empty map
+  MlirAttribute emptyMapAttr = rtgMapAttrGet(ctx, mapTy, 0, NULL, NULL);
+  // CHECK: is_map_attr
+  fprintf(stderr,
+          rtgAttrIsAMap(emptyMapAttr) ? "is_map_attr\n" : "isnot_map_attr\n");
+  // CHECK: #rtg.map<>
+  mlirAttributeDump(emptyMapAttr);
+}
+
 int main(int argc, char **argv) {
   MlirContext ctx = mlirContextCreate();
   mlirDialectHandleLoadDialect(mlirGetDialectHandle__rtg__(), ctx);
@@ -241,11 +300,14 @@ int main(int argc, char **argv) {
   testDictType(ctx);
   testArrayType(ctx);
   testTupleType(ctx);
+  testStringType(ctx);
 
   testLabelVisibilityAttr(ctx);
   testContextAttrs(ctx);
-  testImmediate(ctx);
   testMemories(ctx);
+  testLabelAttr(ctx);
+  testMapType(ctx);
+  testMapAttr(ctx);
 
   mlirContextDestroy(ctx);
 

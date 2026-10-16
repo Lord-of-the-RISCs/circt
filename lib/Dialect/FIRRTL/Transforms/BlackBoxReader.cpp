@@ -189,8 +189,8 @@ void BlackBoxReaderPass::runOnOperation() {
       llvm::dbgs().indent(4) << "annotations:\n";
     });
     AnnotationSet annotations(extmoduleOp);
-    bool isCover =
-        !coverDir.empty() && annotations.hasAnnotation(verifBlackBoxAnnoClass);
+    bool isCover = !coverDir.empty() &&
+                   annotations.hasAnnotation(internalVerifBlackBoxAnnoClass);
     bool foundBBoxAnno = false;
     annotations.removeAnnotations([&](Annotation anno) {
       AnnotationInfo annotationInfo;
@@ -214,8 +214,8 @@ void BlackBoxReaderPass::runOnOperation() {
       } else {
         auto &fileAttr = ptr->second.outputFileAttr;
         SmallString<64> directory(fileAttr.getDirectory());
-        makeCommonPrefix(directory,
-                         annotationInfo.outputFileAttr.getDirectory());
+        makeCommonDirectoryPrefix(directory,
+                                  annotationInfo.outputFileAttr.getDirectory());
         fileAttr = hw::OutputFileAttr::getFromDirectoryAndFilename(
             context, directory, annotationInfo.name.getValue(),
             /*excludeFromFileList=*/

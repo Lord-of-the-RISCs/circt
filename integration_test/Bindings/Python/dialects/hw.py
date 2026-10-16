@@ -17,6 +17,9 @@ with Context() as ctx, Location.unknown():
 
   m = Module.create()
   with InsertionPoint(m.body):
+    int_type_scope = hw.TypeScopeOp.create("intScope")
+    with InsertionPoint(int_type_scope.body):
+      hw.TypedeclOp.create("intAlias", i32)
 
     def build(module):
       constI32 = hw.ConstantOp(IntegerAttr.get(i32, 1))
@@ -35,6 +38,9 @@ with Context() as ctx, Location.unknown():
       except ValueError as e:
         print(e)
 
+      # CHECK: hw.type_scope @intScope {
+      # CHECK:   hw.typedecl @intAlias : i32
+      # CHECK: }
       # CHECK: %[[CONST:.+]] = hw.constant 1 : i32
 
       # CHECK: [[ARRAY1:%.+]] = hw.array_create %[[CONST]], %[[CONST]], %[[CONST]] : i32
@@ -53,11 +59,29 @@ with Context() as ctx, Location.unknown():
       # CHECK: hw.array_get [[ARRAY2]][%c0_i0] : !hw.array<1xi32>
       hw.ArrayGetOp.create(array2, 0)
 
+      array_type_alias = hw.TypeAliasType.get("arrayScope", "arrayAlias",
+                                              hw.ArrayType.get(i32, 1))
+      typed_array = hw.ArrayCreateOp.create([constI32], array_type_alias)
+      # CHECK: !hw.typealias<@arrayScope::@arrayAlias, !hw.array<1xi32>>
+      print(typed_array.result.type)
+
+      mismatch_type = hw.TypeAliasType.get("mismatchScope", "mismatchAlias",
+                                           hw.ArrayType.get(i1, 1))
+      try:
+        hw.ArrayCreateOp.create([constI32], mismatch_type)
+        assert False, "Expected TypeError not raised"
+      except TypeError as e:
+        assert str(e).startswith("result type:")
+
       # CHECK: [[STRUCT1:%.+]] = hw.struct_create (%c1_i32, %true) : !hw.struct<a: i32, b: i1>
       struct1 = hw.StructCreateOp.create([('a', constI32), ('b', constI1)])
 
       # CHECK: hw.struct_extract [[STRUCT1]]["a"] : !hw.struct<a: i32, b: i1>
       hw.StructExtractOp.create(struct1, 'a')
+
+      # CHECK: %c5_intAlias = hw.constant 5 : !hw.typealias<@intScope::@intAlias, i32>
+      int_type_alias = hw.TypeAliasType.get("intScope", "intAlias", i32)
+      hw.ConstantOp.create(int_type_alias, 5)
 
     hw.HWModuleOp(name="test", body_builder=build)
 
@@ -122,10 +146,11 @@ with Context() as ctx, Location.unknown():
       hw.ModulePort(StringAttr.get("out"), i1, hw.ModulePortDirection.OUTPUT),
       hw.ModulePort(StringAttr.get("in1"), i2, hw.ModulePortDirection.INPUT),
       hw.ModulePort(StringAttr.get("in2"), i32, hw.ModulePortDirection.INPUT),
-      hw.ModulePort(StringAttr.get("in3"), i32, hw.ModulePortDirection.INOUT)
+      hw.ModulePort(StringAttr.get("in3"), hw.InOutType.get(i32),
+                    hw.ModulePortDirection.INPUT)
   ]
   module_type = hw.ModuleType.get(ports)
-  # CHECK: !hw.modty<output out : i1, input in1 : i2, input in2 : i32, inout in3 : i32>
+  # CHECK: !hw.modty<output out : i1, input in1 : i2, input in2 : i32, input in3 : !hw.inout<i32>>
   print(module_type)
   # CHECK-NEXT:  [IntegerType(i2), IntegerType(i32), Type(!hw.inout<i32>)]
   print(module_type.input_types)
@@ -135,6 +160,10 @@ with Context() as ctx, Location.unknown():
   print(module_type.input_names)
   # CHECK-NEXT:  ['out']
   print(module_type.output_names)
+
+  # Test StructType
+  # CHECK: !hw.struct<>
+  print(hw.StructType.get([]))
 
   # Test UnionType
   union_type = hw.UnionType.get([('a', i32, 0), ('b', i1, 4), ('c', i2, 0)])

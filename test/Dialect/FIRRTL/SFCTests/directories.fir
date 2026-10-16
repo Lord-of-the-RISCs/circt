@@ -10,6 +10,7 @@ FIRRTL version 4.0.0
 circuit TestHarness:
   ; Foo* are instantiated only by the TestHarness
   module Foo:
+    input reset : AsyncReset
 
     mem foo_m :
       data-type => UInt<8>
@@ -37,6 +38,7 @@ circuit TestHarness:
 
   ; Bar* are instantiated only by the DUT
   module Bar:
+    input reset : AsyncReset
 
     mem bar_m :
       data-type => UInt<8>
@@ -64,6 +66,7 @@ circuit TestHarness:
 
   ; Baz* are instantiated by both the TestHarness and the DUT
   module Baz:
+    input reset : AsyncReset
 
     mem baz_m :
       data-type => UInt<8>
@@ -92,33 +95,40 @@ circuit TestHarness:
   ; This is the design-under-test.  This is marked as such by a separate,
   ; optional annotation file.
   module DUT:
+    input reset : AsyncReset
 
     inst bar of Bar
+    connect bar.reset, reset
     inst bar_bbox of Bar_BlackBox
     inst baz of Baz
+    connect baz.reset, reset
     inst baz_bbox of Baz_BlackBox
 
   ; This is the Test Harness, i.e., the top of the design.
   public module TestHarness:
+    input reset : AsyncReset
 
     inst foo of Foo
+    connect foo.reset, reset
     inst foo_bbox of Foo_BlackBox
     inst dut of DUT
+    connect dut.reset, reset
     inst baz of Baz
+    connect baz.reset, reset
     inst baz_bbox of Baz_BlackBox
 
 
-; CHECK:            module Foo()
+; CHECK:            module Foo(
 ; MEMTOREG_DUT-NOT:   reg [7:0] foo_combmem
 ; MEMTOREG_NODUT:     reg [7:0] foo_combmem
 ; CHECK:            endmodule
 
-; CHECK:            module Bar()
+; CHECK:            module Bar(
 ; MEMTOREG_DUT:       reg [7:0] bar_combmem
 ; MEMTOREG_NODUT:     reg [7:0] bar_combmem
 ; CHECK:            endmodule
 
-; CHECK:            module Baz()
+; CHECK:            module Baz(
 ; MEMTOREG_DUT:       reg [7:0] baz_combmem
 ; MEMTOREG_NODUT:     reg [7:0] baz_combmem
 ; CHECK:            endmodule
@@ -157,25 +167,25 @@ circuit TestHarness:
 
 ; MLIR_OUT:  om.class @MemorySchema(%basepath: !om.basepath, %name_in: !om.string, %depth_in: !om.integer, %width_in: !om.integer, %maskBits_in: !om.integer, %readPorts_in: !om.integer, %writePorts_in: !om.integer, %readwritePorts_in: !om.integer, %writeLatency_in: !om.integer, %readLatency_in: !om.integer, %ruwBehavior_in: !om.string, %hierarchy_in: !om.list<!om.path>, %inDut_in: i1, %extraPorts_in: !om.list<!om.class.type<@ExtraPortsMemorySchema>>, %preExtInstName_in: !om.list<!om.string>)  -> (name: !om.string, depth: !om.integer, width: !om.integer, maskBits: !om.integer, readPorts: !om.integer, writePorts: !om.integer, readwritePorts: !om.integer, writeLatency: !om.integer, readLatency: !om.integer, ruwBehavior: !om.string, hierarchy: !om.list<!om.path>, inDut: i1, extraPorts: !om.list<!om.class.type<@ExtraPortsMemorySchema>>, preExtInstName: !om.list<!om.string>)
 ; MLIR_OUT:    om.class.fields %name_in, %depth_in, %width_in, %maskBits_in, %readPorts_in, %writePorts_in, %readwritePorts_in, %writeLatency_in, %readLatency_in, %ruwBehavior_in, %hierarchy_in, %inDut_in, %extraPorts_in, %preExtInstName_in : !om.string, !om.integer, !om.integer, !om.integer, !om.integer, !om.integer, !om.integer, !om.integer, !om.integer, !om.string, !om.list<!om.path>, i1, !om.list<!om.class.type<@ExtraPortsMemorySchema>>, !om.list<!om.string>
-; MLIR_OUT-DAG: om.path_create instance %basepath @memNLA
+; MLIR_OUT-DAG: om.path_create instance %basepath @memHier
 ; MLIR_OUT-DAG: om.list_create
 ; MLIR_OUT-DAG: [[OBJ1:%.+]] = om.object @MemorySchema
 ; MLIR_OUT-DAG: om.constant "foo_m_ext" : !om.string
-; MLIR_OUT-DAG: om.constant #om.integer<1 : ui64> : !om.integer
-; MLIR_OUT-DAG: om.constant #om.integer<8 : ui32> : !om.integer
-; MLIR_OUT-DAG: om.constant #om.integer<1 : ui32> : !om.integer
-; MLIR_OUT-DAG: om.constant #om.integer<0 : ui32> : !om.integer
-; MLIR_OUT-DAG: om.path_create instance %basepath @memNLA_0
+; MLIR_OUT-DAG: om.constant #om.integer<1 : si64> : !om.integer
+; MLIR_OUT-DAG: om.constant #om.integer<8 : si32> : !om.integer
+; MLIR_OUT-DAG: om.constant #om.integer<1 : si32> : !om.integer
+; MLIR_OUT-DAG: om.constant #om.integer<0 : si32> : !om.integer
+; MLIR_OUT-DAG: om.path_create instance %basepath @memHier_0
 ; MLIR_OUT-DAG: om.list_create
 ; MLIR_OUT-DAG: [[OBJ2:%.+]] = om.object @MemorySchema
 ; MLIR_OUT-DAG: om.constant "bar_m_ext" : !om.string
-; MLIR_OUT-DAG: om.constant #om.integer<2 : ui64> : !om.integer
-; MLIR_OUT-DAG: om.path_create instance %basepath @memNLA_1
-; MLIR_OUT-DAG: om.path_create instance %basepath @memNLA_2
+; MLIR_OUT-DAG: om.constant #om.integer<2 : si64> : !om.integer
+; MLIR_OUT-DAG: om.path_create instance %basepath @memHier_1
+; MLIR_OUT-DAG: om.path_create instance %basepath @memHier_2
 ; MLIR_OUT-DAG: om.list_create
 ; MLIR_OUT-DAG: [[OBJ3:%.+]] = om.object @MemorySchema
 ; MLIR_OUT-DAG: om.constant "baz_m_ext" : !om.string
-; MLIR_OUT-DAG: om.constant #om.integer<3 : ui64> : !om.integer
+; MLIR_OUT-DAG: om.constant #om.integer<3 : si64> : !om.integer
 ; MLIR_OUT:     om.class.fields [[OBJ1]], [[OBJ2]], [[OBJ3]] : !om.class.type<@MemorySchema>, !om.class.type<@MemorySchema>, !om.class.type<@MemorySchema>
 
 ; SITEST_NODUT:     FILE "design.sitest.json"

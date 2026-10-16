@@ -13,11 +13,11 @@
 #ifndef CIRCT_DIALECT_FIRRTL_FIRRTLDECLARATIONS_TD
 #define CIRCT_DIALECT_FIRRTL_FIRRTLDECLARATIONS_TD
 
-include "FIRRTLAttributes.td"
-include "FIRRTLDialect.td"
-include "FIRRTLEnums.td"
-include "FIRRTLOpInterfaces.td"
-include "FIRRTLTypes.td"
+include "circt/Dialect/FIRRTL/FIRRTLAttributes.td"
+include "circt/Dialect/FIRRTL/FIRRTLDialect.td"
+include "circt/Dialect/FIRRTL/FIRRTLEnums.td"
+include "circt/Dialect/FIRRTL/FIRRTLOpInterfaces.td"
+include "circt/Dialect/FIRRTL/FIRRTLTypes.td"
 include "circt/Dialect/HW/HWOpInterfaces.td"
 include "circt/Dialect/HW/HWTypes.td"
 include "mlir/IR/OpBase.td"
@@ -119,51 +119,24 @@ def InstanceOp : HardwareDeclOp<"instance", [
            CArg<"hw::InnerSymAttr", "hw::InnerSymAttr()">:$innerSym)>];
 
   let extraClassDeclaration = [{
-    /// Return the number of ports for this instance.
-    size_t getNumPorts() {
-      return getNumResults();
+    //===------------------------------------------------------------------===//
+    // Single-module methods
+    //===------------------------------------------------------------------===//
+
+    /// Get the name of the instantiated module.
+    StringRef getReferencedModuleName() {
+      return getModuleNameAttr().getAttr().getValue();
     }
 
-    /// Return the port direction for the specified result number.
-    Direction getPortDirection(size_t resultNo) {
-      return direction::get(getPortDirections()[resultNo]);
+    /// Get the name of the instantiated module.
+    StringAttr getReferencedModuleNameAttr() {
+      return getModuleNameAttr().getAttr();
     }
 
-    /// Return the port name for the specified result number.
-    StringAttr getPortNameAttr(size_t resultNo) {
-      return cast<StringAttr>(getPortNames()[resultNo]);
+    /// Get the referenced module via a symbol table.
+    Operation *getReferencedOperation(const SymbolTable &symtbl) {
+      return symtbl.lookup(getReferencedModuleName());
     }
-
-    StringRef getPortName(size_t resultNo) {
-      return getPortNameAttr(resultNo).getValue();
-    }
-
-    /// Returns the port location for the specified result number.
-    Location getPortLocation(size_t) {
-      return getLoc();
-    }
-
-    /// Hooks for port annotations.
-    ArrayAttr getPortAnnotation(unsigned portIdx);
-    void setAllPortAnnotations(ArrayRef<Attribute> annotations);
-
-    /// Hooks for domain information.
-    Attribute getPortDomain(unsigned portIdx);
-
-    /// Clone this instance with inserted ports.
-    InstanceOp cloneWithInsertedPorts(
-      ArrayRef<std::pair<unsigned, PortInfo>> insertions);
-
-    /// Clone this instance with inserted ports, then replaces uses.
-    InstanceOp cloneWithInsertedPortsAndReplaceUses(
-      ArrayRef<std::pair<unsigned, PortInfo>> insertions);
-
-    /// Clone this instance with erased ports.
-    InstanceOp cloneWithErasedPorts(const llvm::BitVector &erasures);
-
-    /// Clone this instance with erased ports, then replaces uses.
-    InstanceOp cloneWithErasedPortsAndReplaceUses(
-      const llvm::BitVector &erasures);
 
     //===------------------------------------------------------------------===//
     // Instance graph methods
@@ -179,13 +152,25 @@ def InstanceOp : HardwareDeclOp<"instance", [
       Operation *moduleOp = node->getModule();
       return dyn_cast_or_null<T>(moduleOp);
     }
+
+    //===------------------------------------------------------------------===//
+    // Port Annotations
+    //===------------------------------------------------------------------===//
+
+    ArrayAttr getPortAnnotation(unsigned portIdx);
+
+    void setAllPortAnnotations(ArrayRef<Attribute> annotations);
   }];
 
   let hasVerifier = true;
 }
 
 def InstanceChoiceOp : HardwareDeclOp<"instance_choice", [
-    DeclareOpInterfaceMethods<SymbolUserOpInterface>
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+    DeclareOpInterfaceMethods<FInstanceLike>,
+    DeclareOpInterfaceMethods<InstanceGraphInstanceOpInterface, [
+      "getInstanceName", "getInstanceNameAttr", "getReferencedModuleNamesAttr"
+    ]>
   ]> {
   let summary = "Creates an instance of a module based on a option";
 
@@ -211,7 +196,8 @@ def InstanceChoiceOp : HardwareDeclOp<"instance_choice", [
                        AnnotationArrayAttr:$annotations,
                        PortAnnotationsAttr:$portAnnotations,
                        LayerArrayAttr:$layers,
-                       OptionalAttr<InnerSymAttr>:$inner_sym);
+                       OptionalAttr<InnerSymAttr>:$inner_sym,
+                       OptionalAttr<FlatSymbolRefAttr>:$instance_macro);
 
   let results = (outs Variadic<AnyType>:$results);
 
@@ -219,30 +205,6 @@ def InstanceChoiceOp : HardwareDeclOp<"instance_choice", [
   let hasCustomAssemblyFormat = 1;
 
   let extraClassDeclaration = [{
-    /// Return the number of ports for this instance.
-    size_t getNumPorts() {
-      return getNumResults();
-    }
-
-    /// Return the port direction for the specified result number.
-    Direction getPortDirection(size_t resultNo) {
-      return direction::get(getPortDirections()[resultNo]);
-    }
-
-    /// Return the port name for the specified result number.
-    StringAttr getPortNameAttr(size_t resultNo) {
-      return cast<StringAttr>(getPortNames()[resultNo]);
-    }
-
-    StringRef getPortName(size_t resultNo) {
-      return getPortNameAttr(resultNo).getValue();
-    }
-
-    /// Returns the port location for the specified result number.
-    Location getPortLocation(size_t resultNo) {
-      return getLoc();
-    }
-
     /// Return the default target attribute.
     FlatSymbolRefAttr getDefaultTargetAttr() {
       return llvm::cast<FlatSymbolRefAttr>(getModuleNamesAttr()[0]);
@@ -259,21 +221,6 @@ def InstanceChoiceOp : HardwareDeclOp<"instance_choice", [
     /// Return the list of case-module mappings.
     SmallVector<std::pair<SymbolRefAttr, FlatSymbolRefAttr>, 1>
     getTargetChoices();
-
-    /// Clone this instance with inserted ports.
-    InstanceChoiceOp cloneWithInsertedPorts(
-      ArrayRef<std::pair<unsigned, PortInfo>> insertions);
-
-    /// Clone this instance with inserted ports, then replaces uses.
-    InstanceChoiceOp cloneWithInsertedPortsAndReplaceUses(
-      ArrayRef<std::pair<unsigned, PortInfo>> insertions);
-
-    /// Clone this instance with erased ports.
-    InstanceChoiceOp cloneWithErasedPorts(const llvm::BitVector &erasures);
-
-    /// Clone this instance with erased ports, then replaces uses.
-    InstanceChoiceOp cloneWithErasedPortsAndReplaceUses(
-      const llvm::BitVector &erasures);
   }];
 
   let builders = [
@@ -283,7 +230,17 @@ def InstanceChoiceOp : HardwareDeclOp<"instance_choice", [
                    CArg<"NameKindEnum", "NameKindEnum::DroppableName">:$nameKind,
                    CArg<"ArrayRef<Attribute>", "{}">:$annotations,
                    CArg<"ArrayRef<Attribute>", "{}">:$portAnnotations,
-                   CArg<"StringAttr", "StringAttr()">:$innerSym)>
+                   CArg<"StringAttr", "StringAttr()">:$innerSym,
+                   CArg<"FlatSymbolRefAttr", "FlatSymbolRefAttr()">:$instanceMacro)>,
+    OpBuilder<(ins "ArrayRef<PortInfo>":$ports,
+                   "ArrayAttr":$moduleNames,
+                   "ArrayAttr":$caseNames,
+                   "mlir::StringRef":$name,
+                   CArg<"NameKindEnum", "NameKindEnum::DroppableName">:$nameKind,
+                   CArg<"ArrayAttr", "{}">:$annotations,
+                   CArg<"ArrayAttr", "{}">:$layers,
+                   CArg<"hw::InnerSymAttr", "hw::InnerSymAttr()">:$innerSym,
+                   CArg<"FlatSymbolRefAttr", "FlatSymbolRefAttr()">:$instanceMacro)>
   ];
 }
 
@@ -438,7 +395,8 @@ def RegOp : HardwareDeclOp<"reg", [Forceable, DeclareOpInterfaceMethods<CombData
     ins ClockType:$clockVal, StrAttr:$name, NameKindAttr:$nameKind,
         AnnotationArrayAttr:$annotations,
         OptionalAttr<InnerSymAttr>:$inner_sym,
-        UnitAttr:$forceable);
+        UnitAttr:$forceable,
+        OptionalAttr<APSIntAttr>:$initial);
   let results = (outs AnyRegisterType:$result, Optional<RefType>:$ref);
 
   let skipDefaultBuilders = true;
@@ -465,13 +423,17 @@ def RegOp : HardwareDeclOp<"reg", [Forceable, DeclareOpInterfaceMethods<CombData
                    "::circt::firrtl::NameKindEnumAttr":$nameKind,
                    "::mlir::ArrayAttr":$annotations,
                    "::circt::hw::InnerSymAttr":$innerSym,
-                   "::mlir::UnitAttr":$forceable), [{
+                   "::mlir::UnitAttr":$forceable,
+                   "::mlir::IntegerAttr":$initial), [{
       $_state.addOperands(clockVal);
       $_state.addAttribute(getNameAttrName($_state.name), name);
       $_state.addAttribute(getNameKindAttrName($_state.name), nameKind);
       $_state.addAttribute(getAnnotationsAttrName($_state.name), annotations);
       if (innerSym) {
         $_state.addAttribute(getInnerSymAttrName($_state.name), innerSym);
+      }
+      if (initial) {
+        $_state.addAttribute(getInitialAttrName($_state.name), initial);
       }
       $_state.addTypes(elementType);
       if (forceable) {
@@ -486,33 +448,36 @@ def RegOp : HardwareDeclOp<"reg", [Forceable, DeclareOpInterfaceMethods<CombData
                    "::circt::firrtl::NameKindEnum":$nameKind,
                    "::mlir::ArrayAttr":$annotations,
                    "::circt::hw::InnerSymAttr":$innerSym,
-                   "bool":$forceable), [{
+                   "bool":$forceable,
+                   "::mlir::IntegerAttr":$initial), [{
       return build($_builder, $_state, elementType, clockVal,
                    $_builder.getStringAttr(name),
                    ::circt::firrtl::NameKindEnumAttr::get(odsBuilder.getContext(), nameKind),
                    annotations, innerSym,
-                   forceable ? $_builder.getUnitAttr() : nullptr);
+                   forceable ? $_builder.getUnitAttr() : nullptr, initial);
     }]>,
     OpBuilder<(ins "::mlir::Type":$elementType, "::mlir::Value":$clockVal,
                    CArg<"StringRef", "{}">:$name,
                    CArg<"NameKindEnum", "NameKindEnum::DroppableName">:$nameKind,
                    CArg<"ArrayRef<Attribute>","{}">:$annotations,
                    CArg<"StringAttr", "StringAttr()">:$innerSym,
-                   CArg<"bool", "false">:$forceable), [{
+                   CArg<"bool", "false">:$forceable,
+                   CArg<"::mlir::IntegerAttr", "{}">:$initial), [{
       return build($_builder, $_state, elementType,
                    clockVal, $_builder.getStringAttr(name), nameKind,
                    $_builder.getArrayAttr(annotations),
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable);
+                   forceable, initial);
     }]>,
     OpBuilder<(ins "::mlir::Type":$elementType, "::mlir::Value":$clockVal,
                    "StringRef":$name, "NameKindEnum":$nameKind,
                    "::mlir::ArrayAttr":$annotation, "StringAttr":$innerSym,
-                   CArg<"bool", "false">:$forceable), [{
+                   CArg<"bool", "false">:$forceable,
+                   CArg<"::mlir::IntegerAttr", "{}">:$initial), [{
       return build($_builder, $_state, elementType,
                    clockVal, $_builder.getStringAttr(name), nameKind, annotation,
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable);
+                   forceable, initial);
     }]>
   ];
 
@@ -522,6 +487,7 @@ def RegOp : HardwareDeclOp<"reg", [Forceable, DeclareOpInterfaceMethods<CombData
 
   }];
   let hasCanonicalizeMethod = true;
+  let hasVerifier = 1;
 }
 
 def RegResetOp : HardwareDeclOp<"regreset", [Forceable, DeclareOpInterfaceMethods<CombDataflow>]> {
@@ -539,7 +505,8 @@ def RegResetOp : HardwareDeclOp<"regreset", [Forceable, DeclareOpInterfaceMethod
         StrAttr:$name, NameKindAttr:$nameKind,
         AnnotationArrayAttr:$annotations,
         OptionalAttr<InnerSymAttr>:$inner_sym,
-        UnitAttr:$forceable);
+        UnitAttr:$forceable,
+        OptionalAttr<APSIntAttr>:$initial);
   let results = (outs AnyRegisterType:$result, Optional<RefType>:$ref);
 
   let skipDefaultBuilders = true;
@@ -559,7 +526,8 @@ def RegResetOp : HardwareDeclOp<"regreset", [Forceable, DeclareOpInterfaceMethod
                    "::circt::firrtl::NameKindEnumAttr":$nameKind,
                    "::mlir::ArrayAttr":$annotations,
                    "::circt::hw::InnerSymAttr":$innerSym,
-                   "::mlir::UnitAttr":$forceable), [{
+                   "::mlir::UnitAttr":$forceable,
+                   "::mlir::IntegerAttr":$initial), [{
       $_state.addOperands(clockVal);
       odsState.addOperands(resetSignal);
       odsState.addOperands(resetValue);
@@ -568,6 +536,9 @@ def RegResetOp : HardwareDeclOp<"regreset", [Forceable, DeclareOpInterfaceMethod
       $_state.addAttribute(getAnnotationsAttrName($_state.name), annotations);
       if (innerSym) {
         $_state.addAttribute(getInnerSymAttrName($_state.name), innerSym);
+      }
+      if (initial) {
+        $_state.addAttribute(getInitialAttrName($_state.name), initial);
       }
       $_state.addTypes(elementType);
       if (forceable) {
@@ -582,27 +553,29 @@ def RegResetOp : HardwareDeclOp<"regreset", [Forceable, DeclareOpInterfaceMethod
                    CArg<"NameKindEnum", "NameKindEnum::DroppableName">:$nameKind,
                    CArg<"ArrayRef<Attribute>","{}">:$annotations,
                    CArg<"StringAttr", "StringAttr()">:$innerSym,
-                   CArg<"bool", "false">:$forceable), [{
+                   CArg<"bool", "false">:$forceable,
+                   CArg<"::mlir::IntegerAttr", "{}">:$initial), [{
       return build($_builder, $_state, elementType,
                    clockVal, resetSignal, resetValue,
                    $_builder.getStringAttr(name),
                    ::circt::firrtl::NameKindEnumAttr::get(odsBuilder.getContext(), nameKind),
                    $_builder.getArrayAttr(annotations),
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable ? $_builder.getUnitAttr() : nullptr);
+                   forceable ? $_builder.getUnitAttr() : nullptr, initial);
     }]>,
     OpBuilder<(ins "::mlir::Type":$elementType, "::mlir::Value":$clockVal,
                    "::mlir::Value":$resetSignal, "::mlir::Value":$resetValue,
                    "StringRef":$name, "NameKindEnum":$nameKind,
                     "::mlir::ArrayAttr":$annotation, "StringAttr":$innerSym,
-                    CArg<"bool", "false">:$forceable), [{
+                    CArg<"bool", "false">:$forceable,
+                    CArg<"::mlir::IntegerAttr", "{}">:$initial), [{
       return build($_builder, $_state, elementType,
                    clockVal, resetSignal, resetValue,
                    $_builder.getStringAttr(name),
                    ::circt::firrtl::NameKindEnumAttr::get(odsBuilder.getContext(), nameKind),
                    annotation,
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable ? $_builder.getUnitAttr() : nullptr);
+                   forceable ? $_builder.getUnitAttr() : nullptr, initial);
     }]>
   ];
 
@@ -632,16 +605,17 @@ def WireOp : HardwareDeclOp<"wire", [
   let arguments = (ins StrAttr:$name, NameKindAttr:$nameKind,
                        AnnotationArrayAttr:$annotations,
                        OptionalAttr<InnerSymAttr>:$inner_sym,
-                       UnitAttr:$forceable); // ReferenceKinds
+                       UnitAttr:$forceable, // ReferenceKinds
+                       Variadic<DomainType>:$domains);
   let results = (outs AnyType:$result, Optional<RefType>:$ref);
 
+  let hasVerifier = 1;
   let hasCanonicalizer = true;
   let skipDefaultBuilders = true;
 
   let builders = [
     OpBuilder<(ins "::mlir::TypeRange":$resultTypes, "::mlir::ValueRange":$operands,
                    CArg<"::llvm::ArrayRef<::mlir::NamedAttribute>","{}">:$attributes), [{
-      assert(operands.size() == 0u && "mismatched number of parameters");
       odsState.addOperands(operands);
       odsState.addAttributes(attributes);
       assert(resultTypes.size() >= 1u && "mismatched number of return types");
@@ -652,16 +626,20 @@ def WireOp : HardwareDeclOp<"wire", [
                    "::circt::firrtl::NameKindEnumAttr":$nameKind,
                    "::mlir::ArrayAttr":$annotations,
                    "::circt::hw::InnerSymAttr":$innerSym,
-                   "::mlir::UnitAttr":$forceable), [{
+                   "::mlir::UnitAttr":$forceable,
+                   CArg<"::mlir::ValueRange", "{}">:$domains), [{
       $_state.addAttribute(getNameAttrName($_state.name), name);
       $_state.addAttribute(getNameKindAttrName($_state.name), nameKind);
       $_state.addAttribute(getAnnotationsAttrName($_state.name), annotations);
       if (innerSym) {
         $_state.addAttribute(getInnerSymAttrName($_state.name), innerSym);
       }
-      $_state.addTypes(elementType);
       if (forceable) {
         $_state.addAttribute(getForceableAttrName($_state.name), forceable);
+      }
+      $_state.addOperands(domains);
+      $_state.addTypes(elementType);
+      if (forceable) {
         if (auto type = detail::getForceableResultType(true, elementType))
           $_state.addTypes(type);
       }
@@ -671,40 +649,48 @@ def WireOp : HardwareDeclOp<"wire", [
                    "::circt::firrtl::NameKindEnum":$nameKind,
                    "::mlir::ArrayAttr":$annotations,
                    "::circt::hw::InnerSymAttr":$innerSym,
-                   "bool":$forceable), [{
+                   "bool":$forceable,
+                   CArg<"::mlir::ValueRange", "{}">:$domains), [{
       return build($_builder, $_state, elementType,
                    $_builder.getStringAttr(name),
                    ::circt::firrtl::NameKindEnumAttr::get(odsBuilder.getContext(), nameKind),
                    annotations, innerSym,
-                   forceable ? $_builder.getUnitAttr() : nullptr);
+                   forceable ? $_builder.getUnitAttr() : nullptr,
+                   domains);
     }]>,
     OpBuilder<(ins "::mlir::Type":$elementType,
                       CArg<"StringRef", "{}">:$name,
                       CArg<"NameKindEnum", "NameKindEnum::DroppableName">:$nameKind,
                       CArg<"ArrayRef<Attribute>","{}">:$annotations,
                       CArg<"StringAttr", "StringAttr()">:$innerSym,
-                      CArg<"bool", "false">:$forceable), [{
+                      CArg<"bool", "false">:$forceable,
+                      CArg<"::mlir::ValueRange", "{}">:$domains), [{
       return build($_builder, $_state, elementType,
                    name, nameKind,
                    $_builder.getArrayAttr(annotations),
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable);
+                   forceable,
+                   domains);
     }]>,
     OpBuilder<(ins "::mlir::Type":$elementType, "StringRef":$name,
                    "NameKindEnum":$nameKind, "::mlir::ArrayAttr":$annotations,
                    CArg<"StringAttr", "StringAttr()">:$innerSym,
-                   CArg<"bool", "false">:$forceable), [{
+                   CArg<"bool", "false">:$forceable,
+                   CArg<"::mlir::ValueRange", "{}">:$domains), [{
       return build($_builder, $_state, elementType,
                    name, nameKind, annotations,
                    innerSym ? hw::InnerSymAttr::get(innerSym) : hw::InnerSymAttr(),
-                   forceable);
+                   forceable,
+                   domains);
     }]>
   ];
 
   let assemblyFormat = [{
     (`sym` $inner_sym^)? `` custom<NameKind>($nameKind)
-    (`forceable` $forceable^)? `` custom<FIRRTLImplicitSSAName>(attr-dict) `:`
+    (`forceable` $forceable^)? `` custom<FIRRTLImplicitSSAName>(attr-dict)
+    (`domains` `[` $domains^ `]`)? `:`
     qualified(type($result)) (`,` qualified(type($ref))^)?
+    (`domains` `[` qualified(type($domains))^ `]`)?
   }];
 }
 
@@ -736,11 +722,6 @@ def ContractOp : FIRRTLOp<"contract", [
 def ObjectOp :  FIRRTLOp<"object", [
     ParentOneOf<["firrtl::FModuleOp, firrtl::ClassOp"]>,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    DeclareOpInterfaceMethods<FInstanceLike, [
-      "getReferencedOperation",
-      "getReferencedModuleName",
-      "getReferencedModuleNameAttr",
-    ]>,
     DeclareOpInterfaceMethods<InstanceGraphInstanceOpInterface, [
       "getReferencedModuleSlow"
     ]>,
@@ -760,7 +741,6 @@ def ObjectOp :  FIRRTLOp<"object", [
   }];
   let arguments = (ins StrAttr:$name);
   let results = (outs ClassType:$result);
-  let hasVerifier = 1;
   let builders = [
     OpBuilder<(ins "ClassLike":$klass, "StringRef":$name)>
   ];
@@ -771,6 +751,11 @@ def ObjectOp :  FIRRTLOp<"object", [
 
     StringAttr getClassNameAttr();
     StringRef getClassName();
+
+    Operation *getReferencedOperation(const SymbolTable &symtbl);
+
+    // Required by InstanceGraphInstanceOpInterface default implementation
+    StringAttr getReferencedModuleNameAttr();
   }];
   let assemblyFormat = [{
     `` custom<ImplicitSSAName>(attr-dict) custom<ClassInterface>(type($result))
@@ -783,12 +768,71 @@ def DomainCreateAnonOp
                              "firrtl::LayerBlockOp", "firrtl::MatchOp",
                              "firrtl::WhenOp", "sv::IfDefOp"]>,
                 DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-                DeclareOpInterfaceMethods<InferTypeOpInterface>,
+                HasCustomSSAName
 ]> {
   let summary = "Create an anonymous domain, without parameters set";
-  let arguments = (ins FlatSymbolRefAttr:$domain);
-  let results = (outs DomainType:$result);
-  let assemblyFormat = [{ attr-dict `:` type($result) `of` $domain }];
+  let arguments = (ins StrAttr:$name);
+  let results = (outs Res<DomainType, "", [MemAlloc]>:$result);
+  let assemblyFormat = [{
+    custom<ImplicitSSAName>(attr-dict) `:` type($result)
+  }];
+
+  let extraClassDeclaration = [{
+    FlatSymbolRefAttr getDomainAttr() {
+      return getResult().getType().getName();
+    }
+
+    StringRef getDomain() {
+      return getDomainAttr().getValue();
+    }
+  }];
+}
+
+def DomainCreateOp : FIRRTLOp<"domain.create", [
+    ParentOneOf<["firrtl::ContractOp", "firrtl::FModuleOp",
+                 "firrtl::LayerBlockOp", "firrtl::MatchOp",
+                 "firrtl::WhenOp", "sv::IfDefOp"]>,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+    HasCustomSSAName
+]> {
+  let summary = "Create a named domain instance";
+  let description = [{
+    Create a domain instance from a domain type. Unlike domain.anon, this
+    represents an explicit user-created domain instance that will be emitted
+    back to FIRRTL text.
+
+    Example:
+    ```mlir
+    %my_clock = firrtl.domain.create : !firrtl.domain of @ClockDomain
+    ```
+
+    With field values:
+    ```mlir
+    %name = firrtl.string "A"
+    %period = firrtl.integer 42
+    %my_clock = firrtl.domain.create(%name, %period) : !firrtl.domain<@ClockDomain(name: !firrtl.string, period: !firrtl.integer)>
+    ```
+  }];
+  let arguments = (ins
+    StrAttr:$name,
+    Variadic<PropertyType>:$fieldValues
+  );
+  let results = (outs Res<DomainType, "", [MemAlloc]>:$result);
+  let assemblyFormat = [{
+    (`(` $fieldValues^ `)`)? `` custom<ImplicitSSAName>(attr-dict) `:` custom<FieldsFromDomain>(ref($fieldValues), type($fieldValues), type($result))
+  }];
+
+  let hasVerifier = 1;
+
+  let extraClassDeclaration = [{
+    FlatSymbolRefAttr getDomainAttr() {
+      return getResult().getType().getName();
+    }
+
+    StringRef getDomain() {
+      return getDomainAttr().getValue();
+    }
+  }];
 }
 
 #endif // CIRCT_DIALECT_FIRRTL_FIRRTLDECLARATIONS_TD

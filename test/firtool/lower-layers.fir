@@ -54,7 +54,6 @@ circuit Foo: %[[
   ; CHECK: FILE "testbench{{[/\]}}Bar_Verification.sv"
   ; CHECK: module Bar_Verification();
   ; CHECK:   wire c = 1'h0;
-  ; CHECK:   wire c_probe = c;
   ; CHECK:   VerificationHelper helper ();
   ; CHECK: endmodule
 
@@ -66,7 +65,7 @@ circuit Foo: %[[
 
   ; CHECK: FILE "testbench{{[/\]}}Foo.sv"
   ; CHECK: module Foo();
-  ; CHECK:  wire d = Foo.bar.verification.c_probe;
+  ; CHECK:  wire d = Foo.bar.verification.c;
   ; CHECK:   Bar bar (
   ; CHECK:   .a (d)
   ; CHECK:   );
@@ -92,7 +91,6 @@ circuit TestHarness:
 
   ; CHECK: module DUT_Verification();
   ; CHECK:   reg  [31:0] pc_d;
-  ; CHECK:   wire [31:0] pc_d_probe = pc_d;
   ; CHECK:   always @(posedge DUT.clock)
   ; CHECK:     pc_d <= DUT.a;
   ; CHECK: endmodule
@@ -132,7 +130,7 @@ circuit TestHarness:
   ; CHECK:   `ifndef SYNTHESIS
   ; CHECK:     always @(posedge TestHarness.clock) begin
   ; CHECK:       if ((`PRINTF_COND_) & TestHarness.reset)
-  ; CHECK:         $fwrite(32'h80000002, "The last PC was: %x", TestHarness.dut.verification.pc_d_probe);
+  ; CHECK:         $fwrite(32'h80000002, "The last PC was: %x", TestHarness.dut.verification.pc_d);
   ; CHECK:     end // always @(posedge)
   ; CHECK:   `endif // not def SYNTHESIS
   ; CHECK: endmodule
@@ -296,13 +294,13 @@ circuit Foo:
 ; Check that when bindfiles include eachother, the include directive uses a path
 ; relative to the output directory (or absolute).
 
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 circuit Foo:
 
   layer A, bind, "A":
   layer B, bind, "B":
 
-  extmodule Baz:
+  extmodule Baz knownlayer A knownlayer B:
 
   public module Bar:
     ; This instance of an extmodule prevents Foo/bar from being DCE'd.
@@ -322,7 +320,7 @@ circuit Foo:
 ; Check that bindfile for Top should include layers-Bar-A, not layers-Foo-A,
 ; respecting the defname of an extmodule.
 
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 circuit Top:
   layer A, bind:
 
@@ -339,7 +337,7 @@ circuit Top:
 ; Check that bindfile for Top should include layers-MyExt-A when defname is
 ; empty, falling back to the module name.
 
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 circuit TopEmptyDefname:
   layer A, bind:
 

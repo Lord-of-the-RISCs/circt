@@ -26,7 +26,8 @@
 #include "circt/Dialect/Emit/EmitDialect.h"
 #include "circt/Dialect/Emit/EmitPasses.h"
 #include "circt/Dialect/HW/HWPasses.h"
-#include "circt/Dialect/LLHD/IR/LLHDDialect.h"
+#include "circt/Dialect/LLHD/LLHDDialect.h"
+#include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMPasses.h"
 #include "circt/Dialect/SV/SVDialect.h"
@@ -49,6 +50,7 @@
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/Dialect/LLVMIR/Transforms/Passes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
 #include "mlir/ExecutionEngine/OptUtils.h"
 #include "mlir/IR/AsmState.h"
@@ -59,12 +61,15 @@
 #include "mlir/Pass/PassInstrumentation.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/FileUtilities.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/Timing.h"
 #include "mlir/Support/ToolUtilities.h"
 #include "mlir/Target/LLVMIR/Dialect/All.h"
 #include "mlir/Target/LLVMIR/Export.h"
+#include "mlir/Target/LLVMIR/Import.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
@@ -74,6 +79,16 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ToolOutputFile.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
+
+#ifdef ARCILATOR_ENABLE_JIT
+#define ARC_RUNTIME_JITBIND_FNDECL
+#include "circt/Dialect/Arc/Runtime/Common.h"
+#include "circt/Dialect/Arc/Runtime/JITBind.h"
+#include "llvm/InitializePasses.h"
+#include "llvm/PassRegistry.h"
+#endif
 
 #include <optional>
 
@@ -188,6 +203,24 @@ static llvm::cl::opt<bool> asyncResetsAsSync(
     llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
     llvm::cl::init(false), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> traceTaps(
+    "trace-taps",
+    llvm::cl::desc("Insert trace instrumentation for observed values"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> shouldAddDataLayoutAttribute(
+    "add-data-layout-information",
+    llvm::cl::desc(
+        "Add Data Layout and Target Information (DLTI) to the module"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> dltiTargetTriple(
+    "target-triple",
+    llvm::cl::desc("Target Triple for creating DLTI. If unspecified, the DLTI "
+                   "of the current process is used."),
+    llvm::cl::value_desc("triple"), llvm::cl::init(""),
+    llvm::cl::cat(mainCategory));
+
 // Options to control early-out from pipeline.
 enum Until {
   UntilPreprocessing,
@@ -241,6 +274,46 @@ static llvm::cl::list<std::string>
             llvm::cl::ZeroOrMore, llvm::cl::CommaSeparated,
             llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> noGenerateDriver(
+    "no-generate-driver",
+    llvm::cl::desc("Don't emit a simulation driver function for each model"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool>
+    noRuntime("no-runtime",
+              llvm::cl::desc("Don't emit calls to the runtime library"),
+              llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> noJitRuntime(
+    "no-jit-runtime",
+    llvm::cl::desc("Don't bind the statically linked JIT Runtime Library"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> extraRuntimeArgs(
+    "extra-runtime-args",
+    llvm::cl::desc(
+        "Extra arguments passed to the runtime library for JIT runs"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> jitVcdFile(
+    "jit-vcd-file",
+    llvm::cl::desc(
+        "Create a VCD trace for JIT runs and output it to the specified file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> jitObjectFile(
+    "jit-object-file",
+    llvm::cl::desc("Write the JIT-compiled object code to the specified file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+#ifdef CIRCT_LIBFST_ENABLED
+static llvm::cl::opt<std::string> jitFstFile(
+    "jit-fst-file",
+    llvm::cl::desc(
+        "Create an FST trace for JIT runs and output it to the specified file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+#endif
+
 //===----------------------------------------------------------------------===//
 // Main Tool Logic
 //===----------------------------------------------------------------------===//
@@ -248,6 +321,54 @@ static llvm::cl::list<std::string>
 static bool untilReached(Until until) {
   return until >= runUntilBefore || until > runUntilAfter;
 }
+
+#ifdef ARCILATOR_ENABLE_JIT
+
+// Manually bind the IR API of the ArcRuntime to the JIT execution engine
+
+template <typename PtrTy>
+static void bindExecutionEngineSymbol(llvm::orc::SymbolMap &symbolMap,
+                                      llvm::orc::MangleAndInterner &interner,
+                                      StringRef symName, PtrTy symTarget) {
+  symbolMap[interner(symName)] = {llvm::orc::ExecutorAddr::fromPtr(symTarget),
+                                  llvm::JITSymbolFlags::Exported};
+}
+
+static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
+  auto &runtimeCallbacks = runtime::getArcRuntimeAPICallbacks();
+  executionEngine.registerSymbols([&](llvm::orc::MangleAndInterner interner) {
+    llvm::orc::SymbolMap symbolMap;
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAllocInstance,
+                              runtimeCallbacks.fnAllocInstance);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameDeleteInstance,
+                              runtimeCallbacks.fnDeleteInstance);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameOnEval,
+                              runtimeCallbacks.fnOnEval);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameOnInitialized,
+                              runtimeCallbacks.fnOnInitialized);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameFormat,
+                              runtimeCallbacks.fnFormat);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameFormatToStream,
+                              runtimeCallbacks.fnFormatToStream);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameGetStdoutStream,
+                              runtimeCallbacks.fnGetStdoutStream);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameGetStderrStream,
+                              runtimeCallbacks.fnGetStderrStream);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameSwapTraceBuffer,
+                              runtimeCallbacks.fnSwapTraceBuffer);
+    return symbolMap;
+  });
+}
+#endif
 
 /// Populate a pass manager with the arc simulator pipeline for the given
 /// command line options. This pipeline lowers modules to the Arc dialect.
@@ -263,10 +384,14 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   if (untilReached(UntilPreprocessing))
     return;
 
+  bool hasTrace = !jitVcdFile.empty();
+#ifdef CIRCT_LIBFST_ENABLED
+  hasTrace = hasTrace || !jitFstFile.empty();
+#endif
   ArcPreprocessingOptions preprocessingOpt;
-  preprocessingOpt.observePorts = observePorts;
-  preprocessingOpt.observeWires = observeWires;
-  preprocessingOpt.observeNamedValues = observeNamedValues;
+  preprocessingOpt.observePorts = observePorts || hasTrace;
+  preprocessingOpt.observeWires = observeWires || hasTrace;
+  preprocessingOpt.observeNamedValues = observeNamedValues || hasTrace;
   preprocessingOpt.observeMemories = observeMemories;
   preprocessingOpt.asyncResetsAsSync = asyncResetsAsSync;
   populateArcPreprocessingPipeline(pm, preprocessingOpt);
@@ -276,7 +401,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
     return;
 
   ArcConversionOptions conversionOpt;
-  conversionOpt.observeRegisters = observeRegisters;
+  conversionOpt.observeRegisters = observeRegisters || hasTrace;
   conversionOpt.shouldDedup = shouldDedup;
   populateArcConversionPipeline(pm, conversionOpt);
 
@@ -305,7 +430,40 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
 
   ArcStateAllocationOptions allocationOpt;
   allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
+  allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
+}
+
+static LogicalResult addDataLayoutAttribute(ModuleOp moduleOp) {
+  moduleOp.getContext()->loadDialect<DLTIDialect, LLVM::LLVMDialect>();
+
+  auto tripleStr = dltiTargetTriple.empty() ? llvm::sys::getProcessTriple()
+                                            : dltiTargetTriple;
+  auto triple = llvm::Triple(tripleStr);
+  if (triple.getArch() == llvm::Triple::UnknownArch) {
+    llvm::errs() << "Failed to determine architecture for target triple \""
+                 << tripleStr << "\".\n";
+    return failure();
+  }
+
+  // These assumptions are hardcoded in various passes:
+  if (!triple.isArch64Bit() || !triple.isLittleEndian()) {
+    llvm::errs() << "Unsupported target architecture \"" << tripleStr
+                 << "\".\n";
+    return failure();
+  }
+
+  // Check if there already is an DLTI attribute.
+  if (moduleOp->getAttr(DLTIDialect::kDataLayoutAttrName))
+    moduleOp.emitWarning("Existing DLTI specification will be overridden. Use "
+                         "`--add-data-layout-information=false` to retain it.");
+
+  // Create the attribute.
+  auto dataLayout = llvm::DataLayout(triple.computeDataLayout());
+  auto dataLayoutSpec =
+      mlir::translateDataLayout(dataLayout, moduleOp->getContext());
+  moduleOp->setAttr(DLTIDialect::kDataLayoutAttrName, dataLayoutSpec);
+  return success();
 }
 
 static LogicalResult processBuffer(
@@ -317,6 +475,8 @@ static LogicalResult processBuffer(
     module = parseSourceFile<ModuleOp>(sourceMgr, &context);
   }
   if (!module)
+    return failure();
+  if (shouldAddDataLayoutAttribute && failed(addDataLayoutAttribute(*module)))
     return failure();
 
   // Lower HwModule to Arc model.
@@ -359,7 +519,32 @@ static LogicalResult processBuffer(
             "arcilator"));
 
   if (!untilReached(UntilLLVMLowering)) {
-    populateArcToLLVMPipeline(pmLlvm);
+    ArcToLLVMOptions opts;
+    opts.noGenerateDriver = noGenerateDriver;
+    opts.noRuntime = noRuntime;
+    std::string runtimeArgs;
+    if (!jitVcdFile.empty()) {
+      runtimeArgs += "vcd";
+      if (!extraRuntimeArgs.empty()) {
+        runtimeArgs += ';';
+        runtimeArgs += extraRuntimeArgs;
+      }
+      opts.traceFileName = jitVcdFile;
+#ifdef CIRCT_LIBFST_ENABLED
+    } else if (!jitFstFile.empty()) {
+      runtimeArgs += "fst";
+      if (!extraRuntimeArgs.empty()) {
+        runtimeArgs += ';';
+        runtimeArgs += extraRuntimeArgs;
+      }
+      opts.traceFileName = jitFstFile;
+#endif
+    } else {
+      runtimeArgs = extraRuntimeArgs;
+      opts.traceFileName = "";
+    }
+    opts.extraRuntimeArgs = runtimeArgs;
+    populateArcToLLVMPipeline(pmLlvm, opts);
   }
 
   if (printDebugInfo && outputFormat == OutputLLVM)
@@ -423,6 +608,8 @@ static LogicalResult processBuffer(
             /*targetMachine=*/nullptr);
     engineOptions.transformer = transformer;
     engineOptions.sharedLibPaths = sharedLibraries;
+    if (!jitObjectFile.empty())
+      engineOptions.enableObjectDump = true;
 
     auto tsCompile = tsJit.nest("Compile");
     auto executionEngine =
@@ -435,6 +622,12 @@ static LogicalResult processBuffer(
           });
       return failure();
     }
+
+    if (!noJitRuntime)
+      bindArcRuntimeSymbols(**executionEngine);
+
+    if (!jitObjectFile.empty())
+      (*executionEngine)->dumpToObjectFile(jitObjectFile);
 
     auto expectedFunc = (*executionEngine)->lookupPacked(jitEntryPoint);
     if (!expectedFunc) {
@@ -477,9 +670,9 @@ static LogicalResult processBuffer(
           llvm::errs() << "invalid integer argument: '" << val << "'\n";
           return failure();
         }
-        if (apVal.getBitWidth() > width) {
+        if (apVal.getActiveBits() > width) {
           llvm::errs() << "integer argument '" << val << "' (required width "
-                       << apVal.getBitWidth() << ") is too large for type '"
+                       << apVal.getActiveBits() << ") is too large for type '"
                        << type << "'\n";
           return failure();
         }
@@ -601,6 +794,7 @@ static LogicalResult executeArcilator(MLIRContext &context) {
     emit::EmitDialect,
     hw::HWDialect,
     llhd::LLHDDialect,
+    ltl::LTLDialect,
     mlir::arith::ArithDialect,
     mlir::cf::ControlFlowDialect,
     mlir::DLTIDialect,
@@ -608,6 +802,7 @@ static LogicalResult executeArcilator(MLIRContext &context) {
     mlir::index::IndexDialect,
     mlir::LLVM::LLVMDialect,
     mlir::scf::SCFDialect,
+    mlir::ub::UBDialect,
     om::OMDialect,
     seq::SeqDialect,
     sim::SimDialect,
@@ -642,6 +837,10 @@ static LogicalResult executeArcilator(MLIRContext &context) {
 /// and modules inside of it (reducing compile time).
 int main(int argc, char **argv) {
   llvm::InitLLVM y(argc, argv);
+
+  // Set the bug report message to indicate users should file issues on
+  // llvm/circt and not llvm/llvm-project.
+  llvm::setBugReportMsg(circt::circtBugReportMsg);
 
   // Hide default LLVM options, other than for this tool.
   // MLIR options are added below.
@@ -678,6 +877,7 @@ int main(int argc, char **argv) {
 #ifdef ARCILATOR_ENABLE_JIT
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
+    llvm::initializeCodeGen(*llvm::PassRegistry::getPassRegistry());
 #else
     llvm::errs() << "This arcilator binary was not built with JIT support.\n";
     llvm::errs() << "To enable JIT features, build arcilator with MLIR's "

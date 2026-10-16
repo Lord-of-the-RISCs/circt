@@ -15,21 +15,56 @@
 using namespace circt;
 using namespace circt::reduce;
 
-void reduce::pruneUnusedOps(Operation *initialOp, Reduction &reduction) {
-  SmallVector<Operation *> worklist;
+//===----------------------------------------------------------------------===//
+// MetasyntacticNameGenerator
+//===----------------------------------------------------------------------===//
+
+const char *MetasyntacticNameGenerator::getNextName() {
+  if (index >= std::size(names))
+    index = 0;
+  return names[index++];
+}
+
+StringRef MetasyntacticNameGenerator::getNextName(Namespace &ns) {
+  return ns.newName(getNextName());
+}
+
+bool MetasyntacticNameGenerator::isMetasyntacticName(StringRef name) {
+  // Build a set of all metasyntactic names on first use.
+  static const llvm::StringSet<> nameSet = [] {
+    llvm::StringSet<> s;
+    for (auto *n : names)
+      s.insert(n);
+    return s;
+  }();
+  // The prefix is everything before the first '_', or the whole name.
+  return nameSet.contains(name.split('_').first);
+}
+
+//===----------------------------------------------------------------------===//
+// Utilities
+//===----------------------------------------------------------------------===//
+
+void reduce::pruneUnusedOps(SmallVectorImpl<Operation *> &worklist,
+                            Reduction &reduction) {
   SmallSet<Operation *, 4> handled;
-  worklist.push_back(initialOp);
   while (!worklist.empty()) {
     auto *op = worklist.pop_back_val();
-    if (!op->use_empty() || op->hasAttr("inner_sym"))
+    if (!op || handled.contains(op) || !op->use_empty() ||
+        op->hasAttr("inner_sym"))
       continue;
+    handled.insert(op);
     for (auto arg : op->getOperands())
       if (auto *argOp = arg.getDefiningOp())
-        if (handled.insert(argOp).second)
-          worklist.push_back(argOp);
+        worklist.push_back(argOp);
     reduction.notifyOpErased(op);
     op->erase();
   }
+}
+
+void reduce::pruneUnusedOps(Operation *initialOp, Reduction &reduction) {
+  SmallVector<Operation *> worklist({initialOp});
+  pruneUnusedOps(worklist, reduction);
 }
 
 //===----------------------------------------------------------------------===//
@@ -37,7 +72,9 @@ void reduce::pruneUnusedOps(Operation *initialOp, Reduction &reduction) {
 //===----------------------------------------------------------------------===//
 
 static StringAttr getSymbolName(Operation *op) {
-  return op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+  if (auto symbol = dyn_cast<mlir::SymbolOpInterface>(op))
+    return symbol.getNameAttr();
+  return {};
 }
 
 InnerSymbolUses::InnerSymbolUses(Operation *root) {

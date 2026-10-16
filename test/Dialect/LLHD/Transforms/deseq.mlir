@@ -18,9 +18,35 @@ hw.module @ClockPosEdge(in %clock: i1, in %d: i42) {
     %7 = comb.and bin %6, %clock : i1  // posedge clock
     cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// Explicit source initializers become register presets. The signal without an
+// initializer in ClockPosEdge above produces a register without a preset.
+// CHECK-LABEL: @ClockPosEdgeExplicitInit(
+hw.module @ClockPosEdgeExplicitInit(in %clock: i1, in %d: i42) {
+  %zero = hw.constant 0 : i42
+  %init = hw.constant 7 : i42
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK:%.+]] = seq.to_clock %clock
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] preset 7 {name = "sig"} : i42
+  %value, %enable = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zero, %false : i42, i1)
+  ^bb1(%data: i42, %en: i1):
+    llhd.wait yield (%data, %en : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%d, %true : i42, i1), ^bb1(%zero, %false : i42, i1)
+  }
+  %sig = llhd.sig %init : <i42>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %value after %time if %enable : i42
 }
 
 // CHECK-LABEL: @ClockNegEdge(
@@ -42,7 +68,7 @@ hw.module @ClockNegEdge(in %clock: i1, in %d: i42) {
     %7 = comb.and bin %5, %6 : i1  // negedge clock
     cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -72,7 +98,7 @@ hw.module @ClockPosEdgeWithActiveLowReset(in %clock: i1, in %reset: i1, in %d: i
   ^bb3:
     cf.cond_br %reset, ^bb1(%d, %true : i42, i1), ^bb1(%c42_i42, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -102,7 +128,7 @@ hw.module @ClockNegEdgeWithActiveHighReset(in %clock: i1, in %reset: i1, in %d: 
   ^bb3:
     cf.cond_br %reset, ^bb1(%c42_i42, %true : i42, i1), ^bb1(%d, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -130,7 +156,7 @@ hw.module @ClockWithEnable(in %clock: i1, in %d: i42, in %en: i1) {
   ^bb3:
     cf.cond_br %en, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
   // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] : i42
@@ -167,7 +193,7 @@ hw.module @ClockWithEnableAndReset(in %clock: i1, in %reset: i1, in %d: i42, in 
   ^bb4:
     cf.cond_br %en, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
   // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] reset async %reset, %c42_i42 : i42
@@ -194,7 +220,7 @@ hw.module @ChasePastValuesThroughControlFlow(in %clock: i1, in %d: i42) {
   ^bb3:
     cf.cond_br %clock, ^bb1(%d, %true, %true : i42, i1, i1), ^bb1(%d, %true, %false : i42, i1, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -215,7 +241,7 @@ hw.module @AbortIfPastValueUnobserved(in %clock: i1, in %d: i42) {
     %7 = comb.and bin %6, %clock : i1  // posedge clock
     cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -236,7 +262,7 @@ hw.module @AbortIfPastValueNotI1(in %clock: i1, in %d: i42) {
     %8 = comb.and bin %7, %clock : i1  // posedge clock
     cf.cond_br %8, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -257,7 +283,7 @@ hw.module @AbortIfPastValueLocal(in %clock: i1, in %d: i42) {
     %7 = comb.and bin %6, %clock : i1  // posedge clock
     cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -281,7 +307,7 @@ hw.module @AbortIfMultipleClocks(in %clock1: i1, in %clock2: i1, in %d: i42) {
     %11 = comb.or bin %8, %10 : i1
     cf.cond_br %11, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -313,7 +339,7 @@ hw.module @AbortIfMultipleResets(in %clock: i1, in %reset1: i1, in %reset2: i1, 
   ^bb4:
     cf.cond_br %reset2, ^bb1(%c43_i42, %true : i42, i1), ^bb1(%d, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -340,7 +366,7 @@ hw.module @AbortOnAndOfMultipleEdges(in %clock: i1, in %reset: i1, in %d: i42, i
   ^bb3:
     cf.cond_br %reset, ^bb1(%c42_i42, %true : i42, i1), ^bb1(%d, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
@@ -369,7 +395,7 @@ hw.module @AcceptMuxForReset(in %clock: i1, in %reset: i1, in %d: i42) {
     %12 = comb.mux %reset, %c42_i42, %d : i42
     cf.br ^bb1(%12, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -420,7 +446,7 @@ hw.module @ComplexControlFlow(in %clock: i1, in %d: i42) {
     %15 = comb.icmp ult %14, %c42_i42 : i42
     cf.cond_br %15, ^bb4(%14, %13 : i42, i42), ^bb1(%13, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
   // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] : i42
@@ -452,7 +478,7 @@ hw.module @ClockAndResetSameConst(in %clock: i1, in %reset: i1) {
   ^bb3:
     cf.cond_br %reset, ^bb1(%c42_i42, %true : i42, i1), ^bb1(%c42_i42, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -481,7 +507,7 @@ hw.module @ClockAndResetDifferentConst(in %clock: i1, in %reset: i1) {
   ^bb3:
     cf.cond_br %reset, ^bb1(%c0_i42, %true : i42, i1), ^bb1(%c42_i42, %true : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -512,7 +538,7 @@ hw.module @NonConstButStaticReset(in %clock: i1, in %reset: i1, in %d: i42) {
   ^bb3:
     cf.cond_br %reset, ^bb1(%2, %true : i42, i1), ^bb1(%d, %true : i42, i1)
   }
-  %5 = llhd.sig %c0_i42 : i42
+  %5 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %5, %3 after %0 if %4 : i42
 }
@@ -560,41 +586,41 @@ hw.module @LargeControlFlowRegression(in %clk: i1, in %rstn: i1, in %a: i6, in %
   %c0_i6 = hw.constant 0 : i6
   %false = hw.constant false
   %c-31_i6 = hw.constant -31 : i6
-  %mem0 = llhd.sig %c0_i15 : i15
-  %mem1 = llhd.sig %c0_i15 : i15
-  %mem2 = llhd.sig %c0_i15 : i15
-  %mem3 = llhd.sig %c0_i15 : i15
-  %mem4 = llhd.sig %c0_i15 : i15
-  %mem5 = llhd.sig %c0_i15 : i15
-  %mem6 = llhd.sig %c0_i15 : i15
-  %mem7 = llhd.sig %c0_i15 : i15
-  %mem8 = llhd.sig %c0_i15 : i15
-  %mem9 = llhd.sig %c0_i15 : i15
-  %mem10 = llhd.sig %c0_i15 : i15
-  %mem11 = llhd.sig %c0_i15 : i15
-  %mem12 = llhd.sig %c0_i15 : i15
-  %mem13 = llhd.sig %c0_i15 : i15
-  %mem14 = llhd.sig %c0_i15 : i15
-  %mem15 = llhd.sig %c0_i15 : i15
-  %mem16 = llhd.sig %c0_i15 : i15
-  %mem17 = llhd.sig %c0_i15 : i15
-  %mem18 = llhd.sig %c0_i15 : i15
-  %mem19 = llhd.sig %c0_i15 : i15
-  %mem20 = llhd.sig %c0_i15 : i15
-  %mem21 = llhd.sig %c0_i15 : i15
-  %mem22 = llhd.sig %c0_i15 : i15
-  %mem23 = llhd.sig %c0_i15 : i15
-  %mem24 = llhd.sig %c0_i15 : i15
-  %mem25 = llhd.sig %c0_i15 : i15
-  %mem26 = llhd.sig %c0_i15 : i15
-  %mem27 = llhd.sig %c0_i15 : i15
-  %mem28 = llhd.sig %c0_i15 : i15
-  %mem29 = llhd.sig %c0_i15 : i15
-  %mem30 = llhd.sig %c0_i15 : i15
-  %mem31 = llhd.sig %c0_i15 : i15
-  %mem32 = llhd.sig %c0_i15 : i15
-  %mem33 = llhd.sig %c0_i15 : i15
-  %mem34 = llhd.sig %c0_i15 : i15
+  %mem0 = llhd.sig : <i15>
+  %mem1 = llhd.sig : <i15>
+  %mem2 = llhd.sig : <i15>
+  %mem3 = llhd.sig : <i15>
+  %mem4 = llhd.sig : <i15>
+  %mem5 = llhd.sig : <i15>
+  %mem6 = llhd.sig : <i15>
+  %mem7 = llhd.sig : <i15>
+  %mem8 = llhd.sig : <i15>
+  %mem9 = llhd.sig : <i15>
+  %mem10 = llhd.sig : <i15>
+  %mem11 = llhd.sig : <i15>
+  %mem12 = llhd.sig : <i15>
+  %mem13 = llhd.sig : <i15>
+  %mem14 = llhd.sig : <i15>
+  %mem15 = llhd.sig : <i15>
+  %mem16 = llhd.sig : <i15>
+  %mem17 = llhd.sig : <i15>
+  %mem18 = llhd.sig : <i15>
+  %mem19 = llhd.sig : <i15>
+  %mem20 = llhd.sig : <i15>
+  %mem21 = llhd.sig : <i15>
+  %mem22 = llhd.sig : <i15>
+  %mem23 = llhd.sig : <i15>
+  %mem24 = llhd.sig : <i15>
+  %mem25 = llhd.sig : <i15>
+  %mem26 = llhd.sig : <i15>
+  %mem27 = llhd.sig : <i15>
+  %mem28 = llhd.sig : <i15>
+  %mem29 = llhd.sig : <i15>
+  %mem30 = llhd.sig : <i15>
+  %mem31 = llhd.sig : <i15>
+  %mem32 = llhd.sig : <i15>
+  %mem33 = llhd.sig : <i15>
+  %mem34 = llhd.sig : <i15>
   // CHECK-NOT: llhd.process
   // CHECK: [[ER:%.+]]:70 = llhd.combinational ->
   %1:70 = llhd.process -> i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1, i15, i1 {
@@ -956,7 +982,383 @@ hw.module @OpOnConstantInputsMistakenlyPoison(in %clock: i1, in %d: i42) {
     %10 = comb.xor %8, %9 : i1
     cf.cond_br %10, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
-  %3 = llhd.sig %c0_i42 : i42
+  %3 = llhd.sig : <i42>
   // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
   llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// Test clock extraction from a multi-bit bus: the observed value is a wide
+// integer, but the actual clock trigger is a single bit extracted from it
+// (e.g., `always @(posedge bus[N])`).
+
+// CHECK-LABEL: @ClockExtractedFromBusPosEdge(
+hw.module @ClockExtractedFromBusPosEdge(in %bus: i8, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK:%.+]] = seq.to_clock {{%.+}}
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %pastSlice = comb.extract %bus from 2 : (i8) -> i4
+    %clkBit = comb.extract %pastSlice from 3 : (i4) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%bus : i8), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %presentSlice = comb.extract %bus from 5 : (i8) -> i2
+    %presentClk = comb.extract %presentSlice from 0 : (i2) -> i1
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ProcessResultAsDriveTime(
+hw.module @ProcessResultAsDriveTime(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %true = hw.constant true
+  %false = hw.constant false
+  %zero = llhd.constant_time <0ns, 1d, 0e>
+  %one = llhd.constant_time <1ns, 0d, 0e>
+  // CHECK: llhd.process
+  // CHECK-NOT: seq.firreg
+  %value, %time, %enable = llhd.process -> i42, !llhd.time, i1 {
+    cf.br ^bb1(%c0_i42, %zero, %false : i42, !llhd.time, i1)
+  ^bb1(%past_value: i42, %past_time: !llhd.time, %past_enable: i1):
+    llhd.wait yield (%past_value, %past_time, %past_enable : i42, !llhd.time, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%past_clock: i1):
+    %not_past = comb.xor bin %past_clock, %true : i1
+    %posedge = comb.and bin %not_past, %clock : i1
+    cf.cond_br %posedge, ^bb1(%d, %one, %true : i42, !llhd.time, i1), ^bb1(%c0_i42, %zero, %false : i42, !llhd.time, i1)
+  }
+  %sig = llhd.sig : <i42>
+  // CHECK: llhd.drv {{%.+}}, {{%.+}} after {{%.+}} if {{%.+}} : i42
+  llhd.drv %sig, %value after %time if %enable : i42
+}
+
+// CHECK-LABEL: @ClockExtractedFromBusNegEdge(
+hw.module @ClockExtractedFromBusNegEdge(in %bus: i8, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK:%.+]] = seq.to_clock {{%.+}}
+  // CHECK: [[CLK_INV:%.+]] = seq.clock_inv [[CLK]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK_INV]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %pastSlice = comb.extract %bus from 1 : (i8) -> i5
+    %clkBit = comb.extract %pastSlice from 3 : (i5) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%bus : i8), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %presentSlice = comb.extract %bus from 4 : (i8) -> i2
+    %presentClk = comb.extract %presentSlice from 0 : (i2) -> i1
+    %notPresent = comb.xor bin %presentClk, %true : i1
+    %negedge = comb.and bin %notPresent, %pastClk : i1
+    cf.cond_br %negedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// Test clock extraction from chained projections. The observed value can be an
+// aggregate (struct/array) or a wide integer, while the actual clock is a bit
+// selected through one or more projections.
+
+// CHECK-LABEL: @ClockExtractedFromChainedExtractPosEdge(
+hw.module @ClockExtractedFromChainedExtractPosEdge(in %bus: i16, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK:%.+]] = seq.to_clock {{%.+}}
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %inner = comb.extract %bus from 4 : (i16) -> i8
+    %clkBit = comb.extract %inner from 2 : (i8) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%bus : i16), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %inner2 = comb.extract %bus from 5 : (i16) -> i4
+    %presentClk = comb.extract %inner2 from 1 : (i4) -> i1
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromOverlappingExtractWidthsPosEdge(
+hw.module @ClockExtractedFromOverlappingExtractWidthsPosEdge(in %bus: i42, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK:%.+]] = seq.to_clock {{%.+}}
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %widePast = comb.extract %bus from 4 : (i42) -> i2
+    %clkBit = comb.extract %widePast from 1 : (i2) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%bus : i42), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %widePresent = comb.extract %bus from 4 : (i42) -> i4
+    %presentClk = comb.extract %widePresent from 1 : (i4) -> i1
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromArrayGetPosEdge(
+hw.module @ClockExtractedFromArrayGetPosEdge(in %arr: !hw.array<4xi1>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %c2_i2 = hw.constant 2 : i2
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK_BIT:%.+]] = hw.array_get %arr[{{%c-?2_i2}}] : !hw.array<4xi1>, i2
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %clkBit = hw.array_get %arr[%c2_i2] : !hw.array<4xi1>, i2
+    llhd.wait yield (%a, %b : i4, i1), (%arr : !hw.array<4xi1>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %presentClk = hw.array_get %arr[%c2_i2] : !hw.array<4xi1>, i2
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromStructExtractPosEdge(
+hw.module @ClockExtractedFromStructExtractPosEdge(in %st: !hw.struct<a: i1, b: i1>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK_BIT:%.+]] = hw.struct_extract %st["a"] : !hw.struct<a: i1, b: i1>
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %clkBit = hw.struct_extract %st["a"] : !hw.struct<a: i1, b: i1>
+    llhd.wait yield (%a, %b : i4, i1), (%st : !hw.struct<a: i1, b: i1>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %presentClk = hw.struct_extract %st["a"] : !hw.struct<a: i1, b: i1>
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromArraySlicePosEdge(
+hw.module @ClockExtractedFromArraySlicePosEdge(in %arr: !hw.array<8xi1>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %c2_i3 = hw.constant 2 : i3
+  %c1_i2 = hw.constant 1 : i2
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[SLICE:%.+]] = hw.array_slice %arr[%c2_i3] : (!hw.array<8xi1>) -> !hw.array<3xi1>
+  // CHECK: [[CLK_BIT:%.+]] = hw.array_get [[SLICE]][%c1_i2] : !hw.array<3xi1>, i2
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %slice = hw.array_slice %arr[%c2_i3] : (!hw.array<8xi1>) -> !hw.array<3xi1>
+    %clkBit = hw.array_get %slice[%c1_i2] : !hw.array<3xi1>, i2
+    llhd.wait yield (%a, %b : i4, i1), (%arr : !hw.array<8xi1>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %slice2 = hw.array_slice %arr[%c2_i3] : (!hw.array<8xi1>) -> !hw.array<3xi1>
+    %presentClk = hw.array_get %slice2[%c1_i2] : !hw.array<3xi1>, i2
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromArrayGetThenExtractPosEdge(
+hw.module @ClockExtractedFromArrayGetThenExtractPosEdge(in %arr: !hw.array<4xi8>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %c2_i2 = hw.constant 2 : i2
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[ELEM:%.+]] = hw.array_get %arr[{{%c-?2_i2}}] : !hw.array<4xi8>, i2
+  // CHECK: [[CLK_SLICE:%.+]] = comb.extract [[ELEM]] from 4 : (i8) -> i4
+  // CHECK: [[CLK_BIT:%.+]] = comb.extract [[CLK_SLICE]] from 1 : (i4) -> i1
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %elem = hw.array_get %arr[%c2_i2] : !hw.array<4xi8>, i2
+    %pastSlice = comb.extract %elem from 4 : (i8) -> i4
+    %clkBit = comb.extract %pastSlice from 1 : (i4) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%arr : !hw.array<4xi8>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %elem2 = hw.array_get %arr[%c2_i2] : !hw.array<4xi8>, i2
+    %presentSlice = comb.extract %elem2 from 5 : (i8) -> i2
+    %presentClk = comb.extract %presentSlice from 0 : (i2) -> i1
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromStructArrayGetThenExtractPosEdge(
+hw.module @ClockExtractedFromStructArrayGetThenExtractPosEdge(in %st: !hw.struct<clkarr: !hw.array<4xi8>, pad: i4>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %c2_i2 = hw.constant 2 : i2
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[ARR:%.+]] = hw.struct_extract %st["clkarr"] : !hw.struct<clkarr: !hw.array<4xi8>, pad: i4>
+  // CHECK: [[ELEM:%.+]] = hw.array_get [[ARR]][{{%c-?2_i2}}] : !hw.array<4xi8>, i2
+  // CHECK: [[CLK_SLICE:%.+]] = comb.extract [[ELEM]] from 4 : (i8) -> i4
+  // CHECK: [[CLK_BIT:%.+]] = comb.extract [[CLK_SLICE]] from 1 : (i4) -> i1
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %arr = hw.struct_extract %st["clkarr"] : !hw.struct<clkarr: !hw.array<4xi8>, pad: i4>
+    %elem = hw.array_get %arr[%c2_i2] : !hw.array<4xi8>, i2
+    %pastSlice = comb.extract %elem from 4 : (i8) -> i4
+    %clkBit = comb.extract %pastSlice from 1 : (i4) -> i1
+    llhd.wait yield (%a, %b : i4, i1), (%st : !hw.struct<clkarr: !hw.array<4xi8>, pad: i4>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %arr2 = hw.struct_extract %st["clkarr"] : !hw.struct<clkarr: !hw.array<4xi8>, pad: i4>
+    %elem2 = hw.array_get %arr2[%c2_i2] : !hw.array<4xi8>, i2
+    %presentSlice = comb.extract %elem2 from 5 : (i8) -> i2
+    %presentClk = comb.extract %presentSlice from 0 : (i2) -> i1
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+// CHECK-LABEL: @ClockExtractedFromAliasedStructExtractPosEdge(
+hw.module @ClockExtractedFromAliasedStructExtractPosEdge(in %st: !hw.typealias<@symbols::@my_struct, !hw.struct<a: i1, b: i1>>, in %data: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK-NOT: llhd.process
+  // CHECK: [[CLK_BIT:%.+]] = hw.struct_extract %st["a"] : !hw.typealias<@symbols::@my_struct, !hw.struct<a: i1, b: i1>>
+  // CHECK: [[CLK:%.+]] = seq.to_clock [[CLK_BIT]]
+  // CHECK: [[REG:%.+]] = seq.firreg %data clock [[CLK]]{{.*}} : i4
+  %out, %en = llhd.process -> i4, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i4, %false : i4, i1)
+  ^bb1(%a: i4, %b: i1):
+    %clkBit = hw.struct_extract %st["a"] : !hw.typealias<@symbols::@my_struct, !hw.struct<a: i1, b: i1>>
+    llhd.wait yield (%a, %b : i4, i1), (%st : !hw.typealias<@symbols::@my_struct, !hw.struct<a: i1, b: i1>>), ^bb2(%clkBit : i1)
+  ^bb2(%pastClk: i1):
+    %presentClk = hw.struct_extract %st["a"] : !hw.typealias<@symbols::@my_struct, !hw.struct<a: i1, b: i1>>
+    %notPast = comb.xor bin %pastClk, %true : i1
+    %posedge = comb.and bin %notPast, %presentClk : i1
+    cf.cond_br %posedge, ^bb1(%data, %true : i4, i1), ^bb1(%c0_i4, %false : i4, i1)
+  }
+  %sig = llhd.sig : <i4>
+  // CHECK: llhd.drv {{%.+}}, [[REG]] after {{%.+}} :
+  llhd.drv %sig, %out after %time if %en : i4
+}
+
+
+// CHECK-LABEL: @PresetFromInitialDrive
+hw.module @PresetFromInitialDrive(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %c123_i42 = hw.constant 123 : i42
+  %0 = llhd.constant_time <0ns, 1d, 0e>
+  %e = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK-NOT: shouldBeErased
+  // CHECK: seq.firreg
+  // CHECK-SAME: preset 123
+  // CHECK-NOT: shouldBeErased
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+  // Two initial drives of the same value should be both merged
+  llhd.drv %3, %c123_i42 after %e {testAttr = "shouldBeErased"} : i42
+  llhd.drv %3, %c123_i42 after %e {testAttr = "shouldBeErased"} : i42
+}
+
+// CHECK-LABEL: @FalseInitialDrives
+hw.module @FalseInitialDrives(in %clock: i1, in %d: i42, in %c: i1) {
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK: [[CST123:%.+]] = hw.constant 123 : i42
+  %c123_i42 = hw.constant 123 : i42
+  %0 = llhd.constant_time <0ns, 1d, 0e>
+  %e = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK-NOT: seq.firreg {{.*}} preset
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+  // CHECK-COUNT-2: llhd.drv %{{.*}}, [[CST123]]
+  // Don't initialize from conditional drive
+  llhd.drv %3, %c123_i42 after %e if %c : i42
+  // Don't initialize from drive at different time
+  llhd.drv %3, %c123_i42 after %0 : i42
 }

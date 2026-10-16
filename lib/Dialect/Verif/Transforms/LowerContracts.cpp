@@ -84,8 +84,8 @@ void assumeContractHolds(OpBuilder &builder, IRMapping &mapping,
   // the contract ops into the worklist, by default the clone logic replaces
   // contract ops with the assume variant
   for (auto result : contract.getResults()) {
-    auto sym =
-        SymbolicValueOp::create(builder, result.getLoc(), result.getType());
+    auto sym = SymbolicValueOp::create(builder, result.getLoc(),
+                                       result.getType(), StringAttr({}));
     mapping.map(result, sym);
   }
   auto &contractOps = contract.getBody().front().getOperations();
@@ -107,8 +107,8 @@ void buildOpsToClone(OpBuilder &builder, IRMapping &mapping, Operation *op,
       workList.push(definingOp);
     } else {
       // Create symbolic values for arguments
-      auto sym = verif::SymbolicValueOp::create(builder, operand.getLoc(),
-                                                operand.getType());
+      auto sym = verif::SymbolicValueOp::create(
+          builder, operand.getLoc(), operand.getType(), StringAttr({}));
       mapping.map(operand, sym);
     }
   }
@@ -189,8 +189,8 @@ LogicalResult inlineContract(ContractOp &contract, OpBuilder &builder,
   if (assumeContract) {
     // Create symbolic values for results
     for (auto result : contract.getResults()) {
-      auto sym =
-          SymbolicValueOp::create(builder, result.getLoc(), result.getType());
+      auto sym = SymbolicValueOp::create(builder, result.getLoc(),
+                                         result.getType(), StringAttr({}));
       mapping.map(result, sym);
     }
   } else {
@@ -230,9 +230,9 @@ LogicalResult runOnHWModule(HWModuleOp hwModule, ModuleOp mlirModule) {
     // Create verif.formal op
     auto name = mlirModuleBuilder.getStringAttr(
         hwModule.getNameAttr().getValue() + "_CheckContract_" + Twine(i));
-    auto formalOp =
-        verif::FormalOp::create(mlirModuleBuilder, contract.getLoc(), name,
-                                mlirModuleBuilder.getDictionaryAttr({}));
+    auto formalOp = verif::FormalOp::create(
+        mlirModuleBuilder, contract.getLoc(), name, /*sym_visibility=*/{},
+        mlirModuleBuilder.getDictionaryAttr({}));
 
     // Fill in verif.formal body
     OpBuilder formalBuilder(formalOp);

@@ -17,6 +17,8 @@ include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "circt/Dialect/OM/OMDialect.td"
 include "circt/Dialect/OM/OMEnums.td"
 include "circt/Dialect/OM/OMOpInterfaces.td"
+include "circt/Dialect/OM/OMTypes.td"
+include "circt/Dialect/OM/OMAttributes.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/IR/BuiltinAttributeInterfaces.td"
@@ -34,12 +36,15 @@ class OMOp<string mnemonic, list<Trait> traits = []> :
 
 class OMClassLike<string mnemonic, list<Trait> traits = []> :
   OMOp<mnemonic, traits # [
-    Symbol, RegionKindInterface, IsolatedFromAbove,
+    SymbolName, SymbolVisibility, Symbol,
+    RegionKindInterface,
+    IsolatedFromAbove,
     DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmBlockArgumentNames"]>,
     DeclareOpInterfaceMethods<ClassLike>]> {
 
   let arguments = (ins
     SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
     StrArrayAttr:$formalParamNames,
     ArrayAttr:$fieldNames,
     DictionaryAttr:$fieldTypes
@@ -54,37 +59,39 @@ class OMClassLike<string mnemonic, list<Trait> traits = []> :
                    "::mlir::ArrayRef<::mlir::StringRef>":$formalParamNames,
                    "::mlir::ArrayRef<::mlir::Attribute>":$fieldNames,
                    "::mlir::ArrayRef<::mlir::NamedAttribute>":$fieldTypes), [{
-      build(odsBuilder, odsState, odsBuilder.getStringAttr(name),
+      build(odsBuilder, odsState, odsBuilder.getStringAttr(name), {},
             odsBuilder.getStrArrayAttr(formalParamNames),
             odsBuilder.getArrayAttr(fieldNames),
             odsBuilder.getDictionaryAttr(fieldTypes));
     }]>,
     OpBuilder<(ins "::mlir::Twine":$name,
                    "::mlir::ArrayRef<::mlir::StringRef>":$formalParamNames), [{
-      build(odsBuilder, odsState, odsBuilder.getStringAttr(name),
-            odsBuilder.getStrArrayAttr(formalParamNames));
+      build(odsBuilder, odsState, odsBuilder.getStringAttr(name), {},
+            odsBuilder.getStrArrayAttr(formalParamNames),
+            odsBuilder.getArrayAttr({}), odsBuilder.getDictionaryAttr({}));
     }]>,
     OpBuilder<(ins "::mlir::Twine":$name), [{
-      build(odsBuilder, odsState, odsBuilder.getStringAttr(name),
-            odsBuilder.getStrArrayAttr({}));
+      build(odsBuilder, odsState, odsBuilder.getStringAttr(name), {},
+            odsBuilder.getStrArrayAttr({}), odsBuilder.getArrayAttr({}),
+            odsBuilder.getDictionaryAttr({}));
     }]>,
     OpBuilder<(ins "::mlir::Twine":$name,
                    "::mlir::ArrayAttr":$fieldNames,
                    "::mlir::DictionaryAttr":$fieldTypes), [{
-      build(odsBuilder, odsState, odsBuilder.getStringAttr(name),
+      build(odsBuilder, odsState, odsBuilder.getStringAttr(name), {},
             odsBuilder.getStrArrayAttr({}), fieldNames, fieldTypes);
     }]>,
     OpBuilder<(ins "::mlir::Twine":$name,
                    "::mlir::ArrayRef<::mlir::StringRef>":$formalParamNames,
                    "::mlir::ArrayAttr":$fieldNames,
                    "::mlir::DictionaryAttr":$fieldTypes), [{
-      build(odsBuilder, odsState, odsBuilder.getStringAttr(name),
+      build(odsBuilder, odsState, odsBuilder.getStringAttr(name), {},
             odsBuilder.getStrArrayAttr(formalParamNames), fieldNames,
             fieldTypes);
     }]>,
     OpBuilder<(ins "::mlir::StringAttr":$name,
                    "::mlir::ArrayAttr":$formalParamNames), [{
-      build(odsBuilder, odsState, name, formalParamNames,
+      build(odsBuilder, odsState, name, {}, formalParamNames,
             odsBuilder.getArrayAttr({}), odsBuilder.getDictionaryAttr({}));
 
     }]>
@@ -155,7 +162,7 @@ def ClassOp : OMClassLike<"class", [
 
 def ClassFieldsOp : OMOp<"class.fields", [Terminator, ReturnLike, Pure,
       HasParent<"ClassOp">]> {
-  let arguments = (ins Variadic<AnyType>:$fields, 
+  let arguments = (ins Variadic<AnyType>:$fields,
                        OptionalAttr<LocationArrayAttr>:$field_locs);
   let assemblyFormat = [{
     attr-dict ($fields^ `:` qualified(type($fields)))?
@@ -188,12 +195,12 @@ def ObjectOp : OMOp<"object", [
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
 ]> {
   let arguments = (ins
-    SymbolNameAttr:$className,
+    FlatSymbolRefAttr:$className,
     Variadic<AnyType>:$actualParams
   );
 
   let results = (outs
-    Res<ClassType, "", [MemAlloc]>:$result
+    ClassType:$result
   );
 
   let builders = [
@@ -206,10 +213,45 @@ def ObjectOp : OMOp<"object", [
   }];
 }
 
-def ObjectFieldOp : OMOp<"object.field", [Pure]> {
+def ElaboratedObjectOp : OMOp<"elaborated_object", [
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+]> {
+  let summary = "Object value with explicit field operands";
+  let description = [{
+    `om.elaborated_object` denotes an object value whose fields are given
+    explicitly as operands. The operands correspond to the referenced class
+    fields in their declared order.
+
+    This operation is for internal use only and is not intended to be created
+    by frontends. It is generated by optimization and elaboration passes.
+  }];
+
+  let arguments = (ins
+    FlatSymbolRefAttr:$className,
+    Variadic<AnyType>:$fieldValues
+  );
+
+  let results = (outs
+    Res<ClassType, "", [MemAlloc]>:$result
+  );
+
+  let builders = [
+    OpBuilder<(ins "om::ClassLike":$classOp, "::mlir::ValueRange":$fieldValues)>
+  ];
+
+  let assemblyFormat = [{
+    $className `(` $fieldValues `)` attr-dict `:`
+      functional-type($fieldValues, $result)
+  }];
+}
+
+def ObjectFieldOp : OMOp<"object.field", [
+    Pure,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>
+  ]> {
   let arguments = (ins
     ClassType:$object,
-    FlatSymbolRefArrayAttr:$fieldPath
+    StrAttr:$field
   );
 
   let results = (outs
@@ -217,7 +259,7 @@ def ObjectFieldOp : OMOp<"object.field", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $object `,` $fieldPath attr-dict `:` functional-type($object, $result)
+    $object `[` $field `]` attr-dict `:` functional-type($object, $result)
   }];
 }
 
@@ -415,6 +457,23 @@ def FrozenEmptyPathOp : OMOp<"frozenpath_empty", [Pure]> {
   let assemblyFormat = "attr-dict";
 }
 
+def UnknownValueOp : OMOp<"unknown", [
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+]> {
+  let summary = "An operation with an unknown value used to tie-off connections";
+  let description = [{
+
+    An operation that is used to tie-off connections to objects for which we do
+    not care about the value being used.
+
+    This is used in situations where a class exists and is instantiated, but the
+    instantiator has no reasonable value that it can or should drive.
+  }];
+  let arguments = (ins);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+}
+
 def AnyCastOp : OMOp<"any_cast", [Pure]> {
   let summary = "Cast any value to any type.";
 
@@ -433,19 +492,19 @@ def AnyCastOp : OMOp<"any_cast", [Pure]> {
      "$input attr-dict `:` functional-type($input, $result)";
 }
 
-class IntegerBinaryArithmeticOp<string mnemonic, list<Trait> traits = []> :
+class IntegerBinaryOp<string mnemonic, list<Trait> traits = []> :
     OMOp<mnemonic, [
-      Pure,
-      DeclareOpInterfaceMethods<IntegerBinaryArithmeticInterface>
+      Pure
     ] # traits> {
   let arguments = (ins OMIntegerType:$lhs, OMIntegerType:$rhs);
 
   let results = (outs OMIntegerType:$result);
 
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasFolder = 1;
 }
 
-def IntegerAddOp : IntegerBinaryArithmeticOp<"integer.add", [Commutative]> {
+def IntegerAddOp : IntegerBinaryOp<"integer.add", [Commutative]> {
   let summary = "Add two OMIntegerType values";
   let description = [{
     Perform arbitrary precision signed integer addition of two OMIntegerType
@@ -458,7 +517,7 @@ def IntegerAddOp : IntegerBinaryArithmeticOp<"integer.add", [Commutative]> {
   }];
 }
 
-def IntegerMulOp : IntegerBinaryArithmeticOp<"integer.mul", [Commutative]> {
+def IntegerMulOp : IntegerBinaryOp<"integer.mul", [Commutative]> {
   let summary = "Multiply two OMIntegerType values";
   let description = [{
     Perform arbitrary prevision signed integer multiplication of two
@@ -471,7 +530,7 @@ def IntegerMulOp : IntegerBinaryArithmeticOp<"integer.mul", [Commutative]> {
   }];
 }
 
-def IntegerShrOp : IntegerBinaryArithmeticOp<"integer.shr"> {
+def IntegerShrOp : IntegerBinaryOp<"integer.shr"> {
   let summary = "Shift an OMIntegerType value right by an OMIntegerType value";
   let description = [{
     Perform arbitrary precision signed integer arithmetic shift right of the lhs
@@ -485,7 +544,7 @@ def IntegerShrOp : IntegerBinaryArithmeticOp<"integer.shr"> {
   }];
 }
 
-def IntegerShlOp : IntegerBinaryArithmeticOp<"integer.shl"> {
+def IntegerShlOp : IntegerBinaryOp<"integer.shl"> {
   let summary = "Shift an OMIntegerType value left by an OMIntegerType value";
   let description = [{
     Perform arbitrary precision signed integer arithmetic shift left of the lhs
@@ -496,6 +555,180 @@ def IntegerShlOp : IntegerBinaryArithmeticOp<"integer.shl"> {
     ```mlir
     %2 = om.integer.shl %0, %1 : !om.integer
     ```
+  }];
+}
+
+def IntegerBitAndOp : IntegerBinaryOp<"integer.bitand", [Commutative]> {
+  let summary = "Compute the bitwise AND of two OMIntegerType values";
+  let description = [{
+    Perform arbitrary precision signed integer bitwise AND of two OMIntegerType
+    values.
+
+    Example:
+    ```mlir
+    %2 = om.integer.bitand %0, %1 : !om.integer
+    ```
+  }];
+}
+
+def IntegerBitOrOp : IntegerBinaryOp<"integer.bitor", [Commutative]> {
+  let summary = "Compute the bitwise OR of two OMIntegerType values";
+  let description = [{
+    Perform arbitrary precision signed integer bitwise OR of two OMIntegerType
+    values.
+
+    Example:
+    ```mlir
+    %2 = om.integer.bitor %0, %1 : !om.integer
+    ```
+  }];
+}
+
+def IntegerBitNotOp : OMOp<"integer.bitnot", [Pure]> {
+  let summary = "Compute the bitwise NOT of an OMIntegerType value";
+  let description = [{
+    Perform arbitrary precision signed integer bitwise NOT of an OMIntegerType
+    value.
+
+    Example:
+    ```mlir
+    %1 = om.integer.bitnot %0 : !om.integer
+    ```
+  }];
+
+  let arguments = (ins OMIntegerType:$input);
+
+  let results = (outs OMIntegerType:$result);
+
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
+def StringConcatOp : OMOp<"string.concat", [Pure, SameOperandsAndResultType]> {
+  let summary = "Concatenate multiple string values";
+  let description = [{
+    Perform string concatenation of multiple OM string values.
+
+    Example:
+    ```mlir
+    %3 = om.string.concat %0, %1, %2 : !om.string
+    ```
+  }];
+
+  let arguments = (ins Variadic<StringType>:$strings);
+  let results = (outs StringType:$result);
+
+  let assemblyFormat = "$strings attr-dict `:` type($result)";
+
+  let hasFolder = 1;
+  let hasCanonicalizer = 1;
+}
+
+class BinaryEqualityOpBase<string mnemonic, list<Trait> traits = []> :
+    OMOp<mnemonic, [
+      Pure,
+      AllTypesMatch<["lhs", "rhs"]>
+    ] # traits> {
+  let arguments = (ins AnyTypeOf<[StringType, OMIntegerType, I1]>:$lhs,
+                       AnyTypeOf<[StringType, OMIntegerType, I1]>:$rhs);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs)";
+}
+
+def PropEqOp : BinaryEqualityOpBase<"prop.eq"> {
+  let summary = "Compare two OM property values for equality";
+  let description = [{
+    Compare two OM property values (String, Integer, or Bool) for equality,
+    returning a 1-bit integer (i1) result. Returns 1 if the values are equal,
+    0 otherwise. Both operands must have the same type.
+
+    Example:
+    ```mlir
+    %2 = om.prop.eq %0, %1 : !om.string
+    %3 = om.prop.eq %4, %5 : !om.integer
+    %6 = om.prop.eq %7, %8 : i1
+    ```
+  }];
+
+  let results = (outs I1:$result);
+
+  let hasFolder = 1;
+}
+
+class IntegerBitwiseOpBase<string mnemonic, list<Trait> traits = []> :
+    OMOp<mnemonic, [
+      Pure,
+      SameOperandsAndResultType
+    ] # traits> {
+  let arguments = (ins AnyInteger:$lhs, AnyInteger:$rhs);
+  let results = (outs AnyInteger:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
+def IntegerAndOp : IntegerBitwiseOpBase<"integer.and", [Commutative]> {
+  let summary = "Bitwise AND of two integer OM values";
+  let description = [{
+    Compute the bitwise AND of two integer OM values of the same width,
+    returning an integer result of the same width.
+
+    Example:
+    ```mlir
+    %2 = om.integer.and %0, %1 : i1
+    %3 = om.integer.and %4, %5 : i8
+    ```
+  }];
+}
+
+def IntegerOrOp : IntegerBitwiseOpBase<"integer.or", [Commutative]> {
+  let summary = "Bitwise OR of two integer OM values";
+  let description = [{
+    Compute the bitwise OR of two integer OM values of the same width,
+    returning an integer result of the same width.
+
+    Example:
+    ```mlir
+    %2 = om.integer.or %0, %1 : i1
+    %3 = om.integer.or %4, %5 : i8
+    ```
+  }];
+}
+
+def IntegerXorOp : IntegerBitwiseOpBase<"integer.xor", [Commutative]> {
+  let summary = "Bitwise XOR of two integer OM values";
+  let description = [{
+    Compute the bitwise XOR of two integer OM values of the same width,
+    returning an integer result of the same width.  NOT can be expressed
+    as \`xor(a, all-ones)\`.
+
+    Example:
+    ```mlir
+    %2 = om.integer.xor %0, %1 : i1
+    %3 = om.integer.xor %4, %5 : i8
+    ```
+  }];
+}
+
+def PropertyAssertOp : OMOp<"property_assert"> {
+  let summary = "Assert that a boolean property holds at evaluation time";
+  let description = [{
+    Asserts that `$condition` (a 1-bit integer) is non-zero when evaluated by
+    the OM evaluator. If the evaluator resolves the condition to zero,
+    evaluation fails with `$message`.
+
+    Example:
+    ```mlir
+    om.property_assert %cond, %message : i1
+    ```
+  }];
+
+  let arguments = (ins
+    I1:$condition,
+    StringType:$message
+  );
+  let results = (outs);
+
+  let assemblyFormat = [{
+    $condition `,` $message attr-dict `:` type($condition)
   }];
 }
 

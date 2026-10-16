@@ -15,6 +15,8 @@
 #include "circt/Support/ParsingUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/PatternMatch.h"
 #include "llvm/ADT/SmallString.h"
 
 using namespace mlir;
@@ -28,7 +30,7 @@ using namespace rtg;
 LogicalResult
 ConstantOp::inferReturnTypes(MLIRContext *context, std::optional<Location> loc,
                              ValueRange operands, DictionaryAttr attributes,
-                             OpaqueProperties properties, RegionRange regions,
+                             PropertyRef properties, RegionRange regions,
                              SmallVectorImpl<Type> &inferredReturnTypes) {
   inferredReturnTypes.push_back(
       properties.as<Properties *>()->getValue().getType());
@@ -115,6 +117,8 @@ void SequenceOp::print(OpAsmPrinter &p) {
   p.printRegion(getBodyRegion(), /*printEntryBlockArgs=*/false);
 }
 
+StringAttr SequenceOp::getNameAttr() { return getSymNameAttr(); }
+
 mlir::SymbolTable::Visibility SequenceOp::getVisibility() {
   return mlir::SymbolTable::Visibility::Private;
 }
@@ -167,7 +171,7 @@ LogicalResult SubstituteSequenceOp::verify() {
 
 LogicalResult SubstituteSequenceOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   ArrayRef<Type> argTypes =
       cast<SequenceType>(operands[0].getType()).getElementTypes();
@@ -290,7 +294,7 @@ LogicalResult SetCreateOp::verify() {
 
 LogicalResult SetCartesianProductOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   if (operands.empty()) {
     if (loc)
@@ -384,7 +388,7 @@ LogicalResult BagCreateOp::verify() {
 
 LogicalResult TupleCreateOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   SmallVector<Type> elementTypes;
   for (auto operand : operands)
@@ -399,7 +403,7 @@ LogicalResult TupleCreateOp::inferReturnTypes(
 
 LogicalResult TupleExtractOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   assert(operands.size() == 1 && "must have exactly one operand");
 
@@ -425,16 +429,72 @@ LogicalResult TupleExtractOp::inferReturnTypes(
 }
 
 //===----------------------------------------------------------------------===//
+// ConstraintOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult ConstraintOp::canonicalize(ConstraintOp op,
+                                         PatternRewriter &rewriter) {
+  if (mlir::matchPattern(op.getCondition(), mlir::m_One())) {
+    rewriter.eraseOp(op);
+    return success();
+  }
+
+  return failure();
+}
+
+//===----------------------------------------------------------------------===//
 // VirtualRegisterOp
 //===----------------------------------------------------------------------===//
 
 LogicalResult VirtualRegisterOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   auto allowedRegs = properties.as<Properties *>()->getAllowedRegs();
   inferredReturnTypes.push_back(allowedRegs.getType());
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// RegisterToIndexOp
+//===----------------------------------------------------------------------===//
+
+OpFoldResult RegisterToIndexOp::fold(FoldAdaptor adaptor) {
+  if (auto reg = dyn_cast_or_null<rtg::RegisterAttrInterface>(adaptor.getReg()))
+    return IntegerAttr::get(IndexType::get(getContext()), reg.getClassIndex());
+
+  if (auto indexToRegOp = getReg().getDefiningOp<IndexToRegisterOp>())
+    return indexToRegOp.getIndex();
+
+  return {};
+}
+
+//===----------------------------------------------------------------------===//
+// IndexToRegisterOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult IndexToRegisterOp::verify() {
+  // Check if the index is a constant and if it's within valid range
+  APInt indexValue;
+  if (matchPattern(getIndex(), m_ConstantInt(&indexValue))) {
+    if (indexValue.uge(getType().getRegisterClassSize())) {
+      SmallString<16> indexStr;
+      indexValue.toString(indexStr, 10, false);
+      return emitOpError() << "index " << indexStr
+                           << " is out of range for register class "
+                           << getReg().getType();
+    }
+  }
+
+  return success();
+}
+
+OpFoldResult IndexToRegisterOp::fold(FoldAdaptor adaptor) {
+  if (auto indexAttr = dyn_cast_or_null<IntegerAttr>(adaptor.getIndex()))
+    return getType().getRegisterAttrForClassIndex(
+        getContext(), indexAttr.getValue().getZExtValue());
+
+  return {};
 }
 
 //===----------------------------------------------------------------------===//
@@ -665,6 +725,14 @@ LogicalResult ValidateOp::verify() {
   return success();
 }
 
+bool ValidateOp::isSourceRegister(unsigned index) {
+  if (index == 0)
+    return isa<RegisterTypeInterface>(getRef().getType());
+  return false;
+}
+
+bool ValidateOp::isDestinationRegister(unsigned index) { return false; }
+
 //===----------------------------------------------------------------------===//
 // ArrayCreateOp
 //===----------------------------------------------------------------------===//
@@ -701,6 +769,22 @@ void ArrayCreateOp::print(OpAsmPrinter &p) {
   p.printOperands(getElements());
   p << " : " << getType().getElementType();
   p.printOptionalAttrDict((*this)->getAttrs(), {});
+}
+
+//===----------------------------------------------------------------------===//
+// ArrayAppendOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult ArrayAppendOp::canonicalize(ArrayAppendOp op,
+                                          PatternRewriter &rewriter) {
+  auto createOp = op.getArray().getDefiningOp<ArrayCreateOp>();
+  if (!createOp)
+    return failure();
+
+  SmallVector<Value> newElements(createOp.getElements());
+  newElements.push_back(op.getElement());
+  rewriter.replaceOpWithNewOp<ArrayCreateOp>(op, op.getType(), newElements);
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -796,7 +880,7 @@ void MemoryBlockDeclareOp::print(OpAsmPrinter &p) {
 
 LogicalResult MemoryBaseAddressOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   if (operands.empty())
     return failure();
@@ -804,7 +888,7 @@ LogicalResult MemoryBaseAddressOp::inferReturnTypes(
   if (!memTy)
     return failure();
   inferredReturnTypes.push_back(
-      ImmediateType::get(context, memTy.getAddressWidth()));
+      IntegerType::get(context, memTy.getAddressWidth()));
   return success();
 }
 
@@ -814,7 +898,7 @@ LogicalResult MemoryBaseAddressOp::inferReturnTypes(
 
 LogicalResult ConcatImmediateOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attributes, OpaqueProperties properties, RegionRange regions,
+    DictionaryAttr attributes, PropertyRef properties, RegionRange regions,
     SmallVectorImpl<Type> &inferredReturnTypes) {
   if (operands.empty()) {
     if (loc)
@@ -824,7 +908,7 @@ LogicalResult ConcatImmediateOp::inferReturnTypes(
 
   unsigned totalWidth = 0;
   for (auto operand : operands) {
-    auto immType = dyn_cast<ImmediateType>(operand.getType());
+    auto immType = dyn_cast<IntegerType>(operand.getType());
     if (!immType) {
       if (loc)
         return mlir::emitError(*loc)
@@ -834,7 +918,7 @@ LogicalResult ConcatImmediateOp::inferReturnTypes(
     totalWidth += immType.getWidth();
   }
 
-  inferredReturnTypes.push_back(ImmediateType::get(context, totalWidth));
+  inferredReturnTypes.push_back(IntegerType::get(context, totalWidth));
   return success();
 }
 
@@ -845,13 +929,14 @@ OpFoldResult ConcatImmediateOp::fold(FoldAdaptor adaptor) {
 
   // If all operands are constants, fold into a single constant
   if (llvm::all_of(adaptor.getOperands(), [](Attribute attr) {
-        return isa_and_nonnull<ImmediateAttr>(attr);
+        return isa_and_nonnull<IntegerAttr>(attr);
       })) {
     auto result = APInt::getZeroWidth();
     for (auto attr : adaptor.getOperands())
-      result = result.concat(cast<ImmediateAttr>(attr).getValue());
+      result = result.concat(cast<IntegerAttr>(attr).getValue());
 
-    return ImmediateAttr::get(getContext(), result);
+    return IntegerAttr::get(
+        IntegerType::get(getContext(), result.getBitWidth()), result);
   }
 
   return {};
@@ -879,73 +964,420 @@ LogicalResult SliceImmediateOp::verify() {
 }
 
 OpFoldResult SliceImmediateOp::fold(FoldAdaptor adaptor) {
-  if (auto inputAttr = dyn_cast_or_null<ImmediateAttr>(adaptor.getInput())) {
+  if (auto inputAttr = dyn_cast_or_null<IntegerAttr>(adaptor.getInput())) {
     auto resultWidth = getType().getWidth();
     APInt sliced = inputAttr.getValue().extractBits(resultWidth, getLowBit());
-    return ImmediateAttr::get(getContext(), sliced);
+    return IntegerAttr::get(
+        IntegerType::get(getContext(), sliced.getBitWidth()), sliced);
   }
 
   return {};
 }
 
 //===----------------------------------------------------------------------===//
-// LabelUniqueDeclOp and LabelDeclOp
+// StringConcatOp
 //===----------------------------------------------------------------------===//
 
-static StringAttr substituteFormatString(StringAttr formatString,
-                                         ArrayRef<Attribute> substitutes) {
-  if (substitutes.empty() || formatString.empty())
-    return formatString;
+OpFoldResult StringConcatOp::fold(FoldAdaptor adaptor) {
+  SmallString<32> result;
+  for (auto attr : adaptor.getStrings()) {
+    auto stringAttr = dyn_cast_or_null<StringAttr>(attr);
+    if (!stringAttr)
+      return {};
 
-  auto original = formatString.getValue().str();
-  size_t curr = 0;
-  for (auto [i, subst] : llvm::enumerate(substitutes)) {
-    auto substInt = dyn_cast_or_null<IntegerAttr>(subst);
-    std::string substString;
-    if (!substInt && curr == i) {
-      ++curr;
-      continue;
-    }
-    if (!substInt)
-      substString = "{{" + std::to_string(curr++) + "}}";
-    else
-      substString = std::to_string(substInt.getValue().getZExtValue());
-
-    size_t startPos = 0;
-    std::string from = "{{" + std::to_string(i) + "}}";
-    while ((startPos = original.find(from, startPos)) != std::string::npos) {
-      original.replace(startPos, from.length(), substString);
-    }
+    result += stringAttr.getValue();
   }
 
-  return StringAttr::get(formatString.getContext(), original);
+  return StringAttr::get(result, StringType::get(getContext()));
 }
 
-template <typename OpTy>
-OpFoldResult labelDeclFolder(OpTy op, typename OpTy::FoldAdaptor adaptor) {
-  auto newFormatString =
-      substituteFormatString(op.getFormatStringAttr(), adaptor.getArgs());
-  if (newFormatString == op.getFormatStringAttr())
+//===----------------------------------------------------------------------===//
+// IntFormatOp
+//===----------------------------------------------------------------------===//
+
+OpFoldResult IntFormatOp::fold(FoldAdaptor adaptor) {
+  auto intAttr = dyn_cast_or_null<IntegerAttr>(adaptor.getValue());
+  if (!intAttr)
     return {};
+  if (!intAttr.getType().isIndex())
+    return {};
+  return StringAttr::get(Twine(intAttr.getValue().getZExtValue()),
+                         StringType::get(getContext()));
+}
 
-  op.setFormatStringAttr(newFormatString);
+//===----------------------------------------------------------------------===//
+// ImmediateFormatOp
+//===----------------------------------------------------------------------===//
 
-  SmallVector<Value> newArgs;
-  for (auto [arg, attr] : llvm::zip(op.getArgs(), adaptor.getArgs())) {
-    if (!attr)
-      newArgs.push_back(arg);
+OpFoldResult ImmediateFormatOp::fold(FoldAdaptor adaptor) {
+  auto immAttr = dyn_cast_or_null<IntegerAttr>(adaptor.getValue());
+  if (!immAttr)
+    return {};
+  SmallString<16> strBuf("0x");
+  immAttr.getValue().toString(strBuf, 16, /*Signed=*/false);
+  return StringAttr::get(strBuf, StringType::get(getContext()));
+}
+
+//===----------------------------------------------------------------------===//
+// RegisterFormatOp
+//===----------------------------------------------------------------------===//
+
+OpFoldResult RegisterFormatOp::fold(FoldAdaptor adaptor) {
+  auto regAttr = dyn_cast_or_null<RegisterAttrInterface>(adaptor.getValue());
+  if (!regAttr)
+    return {};
+  return StringAttr::get(regAttr.getRegisterAssembly(),
+                         StringType::get(getContext()));
+}
+
+//===----------------------------------------------------------------------===//
+// StringToLabelOp
+//===----------------------------------------------------------------------===//
+
+OpFoldResult StringToLabelOp::fold(FoldAdaptor adaptor) {
+  if (auto stringAttr = dyn_cast_or_null<StringAttr>(adaptor.getString()))
+    return LabelAttr::get(getContext(), stringAttr.getValue());
+
+  return {};
+}
+
+//===----------------------------------------------------------------------===//
+// StringToASCIIArrayOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult StringToASCIIArrayOp::canonicalize(StringToASCIIArrayOp op,
+                                                 PatternRewriter &rewriter) {
+  auto constOp = op.getString().getDefiningOp<ConstantOp>();
+  if (!constOp)
+    return failure();
+
+  auto strAttr = dyn_cast<StringAttr>(constOp.getValue());
+  if (!strAttr)
+    return failure();
+
+  auto i8Ty = rewriter.getIntegerType(8);
+  SmallVector<Value> bytes;
+  bytes.reserve(strAttr.getValue().size());
+  for (unsigned char c : strAttr.getValue())
+    bytes.push_back(ConstantOp::create(rewriter, op.getLoc(),
+                                       rewriter.getIntegerAttr(i8Ty, c)));
+
+  rewriter.replaceOpWithNewOp<ArrayCreateOp>(op, op.getType(), bytes);
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// WithHandlersOp (algebraic effects)
+//===----------------------------------------------------------------------===//
+
+ParseResult WithHandlersOp::parse(OpAsmParser &parser, OperationState &result) {
+  // Syntax:
+  //   rtg.with_handlers {
+  //     handle @effect(arg: type, ...) { region }
+  //     ...
+  //     do { region }
+  //   }
+  SmallVector<Attribute> effectSymbols;
+  SmallVector<std::unique_ptr<Region>> handlerRegions;
+
+  if (parser.parseLBrace())
+    return failure();
+
+  while (true) {
+    // Stop when we see the 'do' keyword.
+    if (succeeded(parser.parseOptionalKeyword("do")))
+      break;
+
+    // 'handle' keyword
+    if (parser.parseKeyword("handle"))
+      return failure();
+
+    // @effect-symbol
+    FlatSymbolRefAttr sym;
+    if (parser.parseAttribute(sym))
+      return failure();
+    effectSymbols.push_back(sym);
+
+    // (arg: type, ...)  — these become the entry block args of the handler.
+    SmallVector<OpAsmParser::Argument> args;
+    if (parser.parseArgumentList(args, OpAsmParser::Delimiter::Paren,
+                                 /*allowType=*/true))
+      return failure();
+
+    // { handler-body }
+    auto handler = std::make_unique<Region>();
+    if (parser.parseRegion(*handler, args))
+      return failure();
+    if (handler->empty())
+      handler->emplaceBlock();
+    handlerRegions.push_back(std::move(handler));
   }
-  op.getArgsMutable().assign(newArgs);
 
-  return op.getLabel();
+  // Set property (inherent attribute)
+  auto &props = result.getOrAddProperties<WithHandlersOp::Properties>();
+  props.effects = ArrayAttr::get(parser.getContext(), effectSymbols);
+
+  // Parse the do-body region (the 'do' keyword was already consumed above).
+  Region *body = result.addRegion();
+  if (parser.parseRegion(*body))
+    return failure();
+  if (body->empty())
+    body->emplaceBlock();
+
+  // Move handler regions into the op (body is region[0], handlers follow).
+  for (auto &h : handlerRegions) {
+    Region *hr = result.addRegion();
+    hr->takeBody(*h);
+  }
+
+  if (parser.parseRBrace() || parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  return success();
 }
 
-OpFoldResult LabelUniqueDeclOp::fold(FoldAdaptor adaptor) {
-  return labelDeclFolder(*this, adaptor);
+void WithHandlersOp::print(OpAsmPrinter &printer) {
+  printer << " {";
+  printer.increaseIndent();
+  for (auto [symAttr, handlerRegion] :
+       llvm::zip(getEffects(), getHandlerRegions())) {
+    printer.printNewline();
+    printer << "handle " << symAttr << "(";
+    bool first = true;
+    for (BlockArgument arg : handlerRegion.front().getArguments()) {
+      if (!first)
+        printer << ", ";
+      first = false;
+      printer.printRegionArgument(arg);
+    }
+    printer << ") ";
+    printer.printRegion(handlerRegion, /*printEntryBlockArgs=*/false);
+  }
+  printer.printNewline();
+  printer << "do ";
+  printer.printRegion(getBody());
+  printer.decreaseIndent();
+  printer.printNewline();
+  printer << "}";
+  // effects is a property (inherent), print discardable attributes only
+  printer.printOptionalAttrDict(
+      (*this)->getDiscardableAttrDictionary().getValue());
 }
 
-OpFoldResult LabelDeclOp::fold(FoldAdaptor adaptor) {
-  return labelDeclFolder(*this, adaptor);
+LogicalResult WithHandlersOp::verify() {
+  auto effects = getEffects();
+  if (effects.size() != getHandlerRegions().size())
+    return emitOpError("effects.size() (")
+           << effects.size() << ") != handlerRegions.size() ("
+           << getHandlerRegions().size() << ")";
+
+  llvm::SmallDenseSet<StringAttr> seen;
+  for (auto attr : effects) {
+    auto sym = cast<FlatSymbolRefAttr>(attr).getAttr();
+    if (!seen.insert(sym).second)
+      return emitOpError("duplicate handler for effect '")
+             << sym.getValue() << "'";
+  }
+  return success();
+}
+
+LogicalResult
+WithHandlersOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto moduleOp = (*this)->getParentOfType<ModuleOp>();
+  if (!moduleOp)
+    return emitOpError("must be inside a module");
+
+  for (auto [idx, symAttr] : llvm::enumerate(getEffects())) {
+    auto ref = dyn_cast<FlatSymbolRefAttr>(symAttr);
+    if (!ref)
+      return emitOpError("effects[") << idx << "] is not a symbol reference";
+
+    auto decl = symbolTable.lookupNearestSymbolFrom<EffectOp>(moduleOp, ref);
+    if (!decl)
+      return emitOpError("unresolved effect symbol '") << ref.getValue() << "'";
+
+    // Verify handler region block argument types.
+    Region &handlerRegion = getHandlerRegions()[idx];
+    if (handlerRegion.empty())
+      return emitOpError("handler region ") << idx << " is empty";
+
+    Block &handlerBlock = handlerRegion.front();
+    FunctionType ft = decl.getFunctionType();
+    auto inputTypes = ft.getInputs();
+    auto resultTypes = ft.getResults();
+
+    // Expected: input types + continuation<result>
+    Type resumeType =
+        resultTypes.empty() ? NoneType::get(getContext()) : resultTypes[0];
+    size_t expectedArgs = inputTypes.size() + 1;
+
+    if (handlerBlock.getNumArguments() != expectedArgs)
+      return emitOpError("handler region ")
+             << idx << " expects " << expectedArgs << " block args but has "
+             << handlerBlock.getNumArguments();
+
+    for (auto [argIdx, argType] : llvm::enumerate(inputTypes)) {
+      if (handlerBlock.getArgument(argIdx).getType() != argType)
+        return emitOpError("handler region ")
+               << idx << " block arg " << argIdx << " has type "
+               << handlerBlock.getArgument(argIdx).getType() << " but expected "
+               << argType;
+    }
+
+    auto contTy = ContinuationType::get(getContext(), resumeType);
+    if (handlerBlock.getArgument(inputTypes.size()).getType() != contTy)
+      return emitOpError("handler region ")
+             << idx << " continuation arg has type "
+             << handlerBlock.getArgument(inputTypes.size()).getType()
+             << " but expected " << contTy;
+  }
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// PerformOp
+//===----------------------------------------------------------------------===//
+
+ParseResult PerformOp::parse(OpAsmParser &parser, OperationState &result) {
+  // Parse: @effect `(` operands `)` `:` `(` inputTypes `)` `->` resultType
+  FlatSymbolRefAttr effectAttr;
+  if (parser.parseAttribute(effectAttr))
+    return failure();
+  result.getOrAddProperties<PerformOp::Properties>().effect = effectAttr;
+
+  SmallVector<OpAsmParser::UnresolvedOperand> operands;
+  if (parser.parseOperandList(operands, OpAsmParser::Delimiter::Paren))
+    return failure();
+
+  if (parser.parseColon())
+    return failure();
+
+  SmallVector<Type> operandTypes;
+  if (parser.parseLParen())
+    return failure();
+  if (succeeded(parser.parseOptionalRParen())) {
+    // empty operand list
+  } else {
+    if (parser.parseTypeList(operandTypes) || parser.parseRParen())
+      return failure();
+  }
+
+  if (parser.parseArrow())
+    return failure();
+
+  Type resultType;
+  if (parser.parseType(resultType))
+    return failure();
+
+  if (parser.resolveOperands(operands, operandTypes,
+                             parser.getCurrentLocation(), result.operands))
+    return failure();
+
+  if (!isa<NoneType>(resultType))
+    result.addTypes(resultType);
+
+  if (parser.parseOptionalAttrDict(result.attributes))
+    return failure();
+
+  return success();
+}
+
+void PerformOp::print(OpAsmPrinter &printer) {
+  printer << " " << getEffectAttr() << "(";
+  llvm::interleaveComma(getOperands(), printer, [&](Value v) { printer << v; });
+  printer << ") : (";
+  llvm::interleaveComma(getOperands(), printer,
+                        [&](Value v) { printer << v.getType(); });
+  printer << ") -> ";
+  if (getResult())
+    printer << getResult().getType();
+  else
+    printer << NoneType::get(getContext());
+  // effect is a property (inherent), print discardable attributes only
+  printer.printOptionalAttrDict(
+      (*this)->getDiscardableAttrDictionary().getValue());
+}
+
+void PerformOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Write::get(), MutResource::get());
+}
+
+LogicalResult PerformOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  auto moduleOp = (*this)->getParentOfType<ModuleOp>();
+  if (!moduleOp)
+    return emitOpError("must be inside a module");
+
+  auto decl =
+      symbolTable.lookupNearestSymbolFrom<EffectOp>(moduleOp, getEffectAttr());
+  if (!decl)
+    return emitOpError("unresolved effect symbol '") << getEffect() << "'";
+
+  FunctionType ft = decl.getFunctionType();
+  auto inputTypes = ft.getInputs();
+  auto resultTypes = ft.getResults();
+
+  if (getOperands().size() != inputTypes.size())
+    return emitOpError("effect '")
+           << getEffect() << "' expects " << inputTypes.size()
+           << " inputs but got " << getOperands().size();
+
+  for (auto [idx, opType, declType] :
+       llvm::enumerate(getOperandTypes(), inputTypes)) {
+    if (opType != declType)
+      return emitOpError("operand ") << idx << " has type " << opType
+                                     << " but effect declares " << declType;
+  }
+
+  if (resultTypes.empty()) {
+    if (getResult())
+      return emitOpError("effect '")
+             << getEffect() << "' returns none but perform has a result";
+  } else {
+    if (!getResult())
+      return emitOpError("effect '")
+             << getEffect() << "' returns " << resultTypes[0]
+             << " but perform has no result";
+    if (getResult().getType() != resultTypes[0])
+      return emitOpError("result type ")
+             << getResult().getType() << " does not match effect result type "
+             << resultTypes[0];
+  }
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// ResumeOp
+//===----------------------------------------------------------------------===//
+
+void ResumeOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  effects.emplace_back(MemoryEffects::Write::get(), MutResource::get());
+}
+
+LogicalResult ResumeOp::verify() {
+  auto contTy = cast<ContinuationType>(getContinuation().getType());
+  Type resumeType = contTy.getResumeType();
+
+  if (isa<NoneType>(resumeType)) {
+    if (getValue())
+      return emitOpError(
+          "continuation expects none but resume provides a value");
+  } else {
+    if (!getValue())
+      return emitOpError("continuation expects ")
+             << resumeType << " but resume provides no value";
+    if (getValue().getType() != resumeType)
+      return emitOpError("resume value type ")
+             << getValue().getType()
+             << " does not match continuation resume type " << resumeType;
+  }
+
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

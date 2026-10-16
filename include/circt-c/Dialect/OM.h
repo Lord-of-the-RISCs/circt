@@ -197,14 +197,17 @@ omEvaluatorValueIsAPath(OMEvaluatorValue evaluatorValue);
 MLIR_CAPI_EXPORTED MlirAttribute
 omEvaluatorPathGetAsString(OMEvaluatorValue evaluatorValue);
 
-/// Query if the EvaluatorValue is a Reference.
+/// Query if the EvaluatorValue is Unknown.
 MLIR_CAPI_EXPORTED bool
-omEvaluatorValueIsAReference(OMEvaluatorValue evaluatorValue);
+omEvaluatorValueIsUnknown(OMEvaluatorValue evaluatorValue);
 
-/// Dereference a Reference EvaluatorValue. Emits an error and returns null if
-/// the Reference cannot be dereferenced.
-MLIR_CAPI_EXPORTED OMEvaluatorValue
-omEvaluatorValueGetReferenceValue(OMEvaluatorValue evaluatorValue);
+/// Create an Unknown EvaluatorValue with the given type.
+MLIR_CAPI_EXPORTED OMEvaluatorValue omEvaluatorUnknownGet(MlirContext context,
+                                                          MlirType type);
+
+/// Get the type of an EvaluatorValue.
+MLIR_CAPI_EXPORTED MlirType
+omEvaluatorValueGetType(OMEvaluatorValue evaluatorValue);
 
 //===----------------------------------------------------------------------===//
 // ReferenceAttr API

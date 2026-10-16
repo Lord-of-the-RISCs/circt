@@ -11,7 +11,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Dialect/FIRRTL/FIRParser.h"
-#include "FIRAnnotations.h"
 #include "FIRLexer.h"
 #include "circt/Dialect/FIRRTL/AnnotationDetails.h"
 #include "circt/Dialect/FIRRTL/CHIRRTLDialect.h"
@@ -87,6 +86,9 @@ struct SharedParserConstants {
 
   /// A map from identifiers to class ops.
   llvm::DenseMap<StringRef, ClassLike> classMap;
+
+  /// A map from identifiers to domain ops.
+  llvm::DenseMap<StringRef, DomainOp> domainMap;
 
   /// An empty array attribute.
   const ArrayAttr emptyArrayAttr;
@@ -271,9 +273,8 @@ struct FIRParser {
   // Parse 'verLit' into specified value
   ParseResult parseVersionLit(const Twine &message);
 
-  // Parse ('<' intLit '>')? setting result to -1 if not present.
-  template <typename T>
-  ParseResult parseOptionalWidth(T &result);
+  // Parse 'intLit' '>' assuming '<' was already consumed.
+  ParseResult parseWidth(int32_t &result);
 
   // Parse the 'id' grammar, which is an identifier or an allowed keyword.
   ParseResult parseId(StringRef &result, const Twine &message);
@@ -283,6 +284,7 @@ struct FIRParser {
                               const Twine &message);
   ParseResult parseEnumType(FIRRTLType &result);
   ParseResult parseListType(FIRRTLType &result);
+  ParseResult parseRegistryType(FIRRTLType &result);
   ParseResult parseType(FIRRTLType &result, const Twine &message);
   // Parse a property type specifically.
   ParseResult parsePropertyType(PropertyType &result, const Twine &message);
@@ -663,18 +665,10 @@ ParseResult FIRParser::parseVersionLit(const Twine &message) {
   auto spelling = getTokenSpelling();
   if (getToken().getKind() != FIRToken::version)
     return emitError(message), failure();
-  // form a.b.c
-  auto [a, d] = spelling.split(".");
-  auto [b, c] = d.split(".");
-  APInt aInt, bInt, cInt;
-  if (a.getAsInteger(10, aInt) || b.getAsInteger(10, bInt) ||
-      c.getAsInteger(10, cInt))
+  auto ver = FIRVersion::fromString(spelling);
+  if (!ver)
     return emitError("failed to parse version string"), failure();
-  version.major = aInt.getLimitedValue(UINT32_MAX);
-  version.minor = bInt.getLimitedValue(UINT32_MAX);
-  version.patch = cInt.getLimitedValue(UINT32_MAX);
-  if (version.major != aInt || version.minor != bInt || version.patch != cInt)
-    return emitError("integers out of range"), failure();
+  version = *ver;
   if (version < minimumFIRVersion)
     return emitError() << "FIRRTL version must be >=" << minimumFIRVersion,
            failure();
@@ -682,23 +676,15 @@ ParseResult FIRParser::parseVersionLit(const Twine &message) {
   return success();
 }
 
-// optional-width ::= ('<' intLit '>')?
-//
-// This returns with result equal to -1 if not present.
-template <typename T>
-ParseResult FIRParser::parseOptionalWidth(T &result) {
-  if (!consumeIf(FIRToken::less))
-    return result = -1, success();
-
-  // Parse a width specifier if present.
+/// Parse a width specifier: intLit '>'
+/// This is used when the '<' has already been consumed.
+ParseResult FIRParser::parseWidth(int32_t &result) {
   auto widthLoc = getToken().getLoc();
   if (parseIntLit(result, "expected width") ||
-      parseToken(FIRToken::greater, "expected >"))
+      parseToken(FIRToken::greater, "expected '>'"))
     return failure();
-
   if (result < 0)
     return emitError(widthLoc, "invalid width specifier"), failure();
-
   return success();
 }
 
@@ -913,12 +899,14 @@ ParseResult FIRParser::parseEnumType(FIRRTLType &result) {
 
 ParseResult FIRParser::parsePropertyType(PropertyType &result,
                                          const Twine &message) {
+  auto loc = getToken().getLoc();
+
   FIRRTLType type;
   if (parseType(type, message))
     return failure();
   auto prop = type_dyn_cast<PropertyType>(type);
   if (!prop)
-    return emitError("expected property type");
+    return emitError(loc, "expected property type");
   result = prop;
   return success();
 }
@@ -937,6 +925,20 @@ ParseResult FIRParser::parseListType(FIRRTLType &result) {
   return success();
 }
 
+/// registry-type ::= 'Registry' '<' type '>'
+ParseResult FIRParser::parseRegistryType(FIRRTLType &result) {
+  consumeToken(FIRToken::kw_Registry);
+
+  PropertyType elementType;
+  if (parseToken(FIRToken::less, "expected '<' in Registry type") ||
+      parsePropertyType(elementType, "expected Registry element type") ||
+      parseToken(FIRToken::greater, "expected '>' in Registry type"))
+    return failure();
+
+  result = RegistryType::get(getContext(), elementType);
+  return success();
+}
+
 /// type ::= 'Clock'
 ///      ::= 'Reset'
 ///      ::= 'AsyncReset'
@@ -951,12 +953,14 @@ ParseResult FIRParser::parseListType(FIRRTLType &result) {
 ///      ::= 'const' type
 ///      ::= 'String'
 ///      ::= list-type
+///      ::= registry-type
 ///      ::= id
 ///
 /// field: 'flip'? fieldId ':' type
 ///
 // NOLINTNEXTLINE(misc-no-recursion)
 ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
+  auto typeLoc = getToken().getLoc();
   switch (getToken().getKind()) {
   default:
     return emitError(message), failure();
@@ -967,7 +971,7 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     break;
 
   case FIRToken::kw_Inst: {
-    if (requireFeature(missingSpecFIRVersion, "Inst types"))
+    if (requireFeature({6, 0, 0}, "Inst types"))
       return failure();
 
     consumeToken(FIRToken::kw_Inst);
@@ -995,7 +999,7 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
   }
 
   case FIRToken::kw_AnyRef: {
-    if (requireFeature(missingSpecFIRVersion, "AnyRef types"))
+    if (requireFeature({6, 0, 0}, "AnyRef types"))
       return failure();
 
     consumeToken(FIRToken::kw_AnyRef);
@@ -1014,22 +1018,41 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     break;
 
   case FIRToken::kw_UInt:
+    consumeToken(FIRToken::kw_UInt);
+    // Width is not present since langle_UInt would have been lexed instead.
+    result = UIntType::get(getContext(), -1);
+    break;
+
   case FIRToken::kw_SInt:
-  case FIRToken::kw_Analog: {
+    consumeToken(FIRToken::kw_SInt);
+    // Width is not present since langle_SInt would have been lexed instead.
+    result = SIntType::get(getContext(), -1);
+    break;
+
+  case FIRToken::kw_Analog:
+    consumeToken(FIRToken::kw_Analog);
+    // Width is not present since langle_Analog would have been lexed instead.
+    result = AnalogType::get(getContext(), -1);
+    break;
+
+  case FIRToken::langle_UInt:
+  case FIRToken::langle_SInt:
+  case FIRToken::langle_Analog: {
+    // The '<' has already been consumed by the lexer, so we need to parse
+    // the mandatory width and the trailing '>'.
     auto kind = getToken().getKind();
     consumeToken();
 
-    // Parse a width specifier if present.
     int32_t width;
-    if (parseOptionalWidth(width))
+    if (parseWidth(width))
       return failure();
 
-    if (kind == FIRToken::kw_SInt)
+    if (kind == FIRToken::langle_SInt)
       result = SIntType::get(getContext(), width);
-    else if (kind == FIRToken::kw_UInt)
+    else if (kind == FIRToken::langle_UInt)
       result = UIntType::get(getContext(), width);
     else {
-      assert(kind == FIRToken::kw_Analog);
+      assert(kind == FIRToken::langle_Analog);
       result = AnalogType::get(getContext(), width);
     }
     break;
@@ -1039,7 +1062,21 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     if (requireFeature(missingSpecFIRVersion, "domains"))
       return failure();
     consumeToken();
-    result = DomainType::get(getContext());
+
+    // Parse: Domain of SymbolName
+    auto loc = getToken().getLoc();
+    StringRef domainKindStr;
+    if (parseToken(FIRToken::kw_of, "expected 'of' after Domain type") ||
+        parseId(domainKindStr, "expected domain kind"))
+      return failure();
+
+    // Look up the domain to get its fields
+    const auto &domainMap = getConstants().domainMap;
+    auto lookup = domainMap.find(domainKindStr);
+    if (lookup == domainMap.end())
+      return emitError(loc) << "unknown domain '" << domainKindStr << "'";
+
+    result = DomainType::getFromDomainOp(lookup->second);
     break;
   }
 
@@ -1138,8 +1175,13 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
             cast<BundleType::ElementType>(element.type)};
       });
       result = BundleType::get(getContext(), llvm::to_vector(bundleElements));
-    } else
-      result = OpenBundleType::get(getContext(), elements);
+    } else {
+      result = OpenBundleType::getChecked(
+          [&]() { return emitError(typeLoc); }, getContext(),
+          ArrayRef<OpenBundleType::BundleElement>(elements));
+      if (!result)
+        return failure();
+    }
     break;
   }
 
@@ -1196,19 +1238,19 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     result = FIntegerType::get(getContext());
     break;
   case FIRToken::kw_Bool:
-    if (requireFeature(missingSpecFIRVersion, "Bools"))
+    if (requireFeature({6, 0, 0}, "Bools"))
       return failure();
     consumeToken(FIRToken::kw_Bool);
     result = BoolType::get(getContext());
     break;
   case FIRToken::kw_Double:
-    if (requireFeature(missingSpecFIRVersion, "Doubles"))
+    if (requireFeature({6, 0, 0}, "Doubles"))
       return failure();
     consumeToken(FIRToken::kw_Double);
     result = DoubleType::get(getContext());
     break;
   case FIRToken::kw_Path:
-    if (requireFeature(missingSpecFIRVersion, "Paths"))
+    if (requireFeature({6, 0, 0}, "Paths"))
       return failure();
     consumeToken(FIRToken::kw_Path);
     result = PathType::get(getContext());
@@ -1217,6 +1259,44 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     if (requireFeature({4, 0, 0}, "Lists") || parseListType(result))
       return failure();
     break;
+
+  case FIRToken::langle_List: {
+    // The '<' has already been consumed by the lexer, so we need to parse
+    // the element type and the trailing '>'.
+    if (requireFeature({4, 0, 0}, "Lists"))
+      return failure();
+    consumeToken();
+
+    PropertyType elementType;
+    if (parsePropertyType(elementType, "expected List element type") ||
+        parseToken(FIRToken::greater, "expected '>' in List type"))
+      return failure();
+
+    result = ListType::get(getContext(), elementType);
+    break;
+  }
+
+  case FIRToken::kw_Registry:
+    if (requireFeature(missingSpecFIRVersion, "Registries") ||
+        parseRegistryType(result))
+      return failure();
+    break;
+
+  case FIRToken::langle_Registry: {
+    // The '<' has already been consumed by the lexer, so we need to parse
+    // the element type and the trailing '>'.
+    if (requireFeature(missingSpecFIRVersion, "Registries"))
+      return failure();
+    consumeToken();
+
+    PropertyType elementType;
+    if (parsePropertyType(elementType, "expected Registry element type") ||
+        parseToken(FIRToken::greater, "expected '>' in Registry type"))
+      return failure();
+
+    result = RegistryType::get(getContext(), elementType);
+    break;
+  }
   }
 
   // Handle postfix vector sizes.
@@ -1233,8 +1313,12 @@ ParseResult FIRParser::parseType(FIRRTLType &result, const Twine &message) {
     auto baseType = type_dyn_cast<FIRRTLBaseType>(result);
     if (baseType)
       result = FVectorType::get(baseType, size);
-    else
-      result = OpenVectorType::get(result, size);
+    else {
+      result = OpenVectorType::getChecked([&]() { return emitError(typeLoc); },
+                                          result, size);
+      if (!result)
+        return failure();
+    }
   }
 
   return success();
@@ -1750,38 +1834,39 @@ struct LazyLocationListener : public OpBuilder::Listener {
     isActive = true;
   }
 
+  /// Compute the location an operation created at `loc` should be given,
+  /// or that a diagnostic about it should be emitted on, honoring the
+  /// the @info handling policy. This will only translate the SMLoc when the
+  /// policy actually needs it, since that will intern a location into the
+  /// context permanently.
+  Location getLoc(FIRParser &parser, SMLoc loc) {
+    using ILH = FIRParserOptions::InfoLocHandling;
+    switch (parser.getConstants().options.infoLocatorHandling) {
+    case ILH::IgnoreInfo:
+      // Shouldn't have an infoLoc, but if we do ignore it.
+      break;
+    case ILH::PreferInfo:
+      if (infoLoc)
+        return infoLoc;
+      break;
+    case ILH::FusedInfo:
+      if (infoLoc)
+        return FusedLoc::get(infoLoc.getContext(),
+                             {infoLoc, parser.translateLocation(loc)});
+      break;
+    }
+    return parser.translateLocation(loc);
+  }
+
   /// This is called when done with each statement.  This applies the locations
   /// to each statement.
   void endStatement(FIRParser &parser) {
     assert(isActive && "Not parsing a statement");
 
-    // If we have a symbolic location, apply it to any subOps specified.
-    if (infoLoc) {
-      for (auto opAndSMLoc : subOps) {
-        // Follow user preference to either only use @info locations,
-        // or apply a fused location with @info and file loc.
-        using ILH = FIRParserOptions::InfoLocHandling;
-        switch (parser.getConstants().options.infoLocatorHandling) {
-        case ILH::IgnoreInfo:
-          // Shouldn't have an infoLoc, but if we do ignore it.
-          opAndSMLoc.first->setLoc(parser.translateLocation(opAndSMLoc.second));
-          break;
-        case ILH::PreferInfo:
-          opAndSMLoc.first->setLoc(infoLoc);
-          break;
-        case ILH::FusedInfo:
-          opAndSMLoc.first->setLoc(FusedLoc::get(
-              infoLoc.getContext(),
-              {infoLoc, parser.translateLocation(opAndSMLoc.second)}));
-          break;
-        }
-      }
-    } else {
-      // If we don't, translate all the individual SMLoc's to Location objects
-      // in the .fir file.
-      for (auto opAndSMLoc : subOps)
-        opAndSMLoc.first->setLoc(parser.translateLocation(opAndSMLoc.second));
-    }
+    // Apply a location to each subop, following user preference to use the
+    // @info location, a fused location, or the location in the .fir file.
+    for (auto opAndSMLoc : subOps)
+      opAndSMLoc.first->setLoc(getLoc(parser, opAndSMLoc.second));
 
     // Reset our state.
     isActive = false;
@@ -1957,11 +2042,16 @@ private:
   ParseResult parsePostFixFieldId(Value &result);
   ParseResult parsePostFixIntSubscript(Value &result);
   ParseResult parsePostFixDynamicSubscript(Value &result);
-  ParseResult parseIntegerLiteralExp(Value &result);
+  ParseResult
+  parseIntegerLiteralExp(Value &result, bool isSigned,
+                         std::optional<int32_t> allocatedWidth = {});
   ParseResult parseListExp(Value &result);
   ParseResult parseListConcatExp(Value &result);
   ParseResult parseCatExp(Value &result);
+  ParseResult parseStringConcatExp(Value &result);
+  ParseResult parsePropEqExp(Value &result);
   ParseResult parseUnsafeDomainCast(Value &result);
+  ParseResult parseUnknownProperty(Value &result);
 
   template <typename T, size_t M, size_t N, size_t... Ms, size_t... Ns>
   ParseResult parsePrim(std::index_sequence<Ms...>, std::index_sequence<Ns...>,
@@ -2045,6 +2135,7 @@ private:
   ParseResult parseCover();
   ParseResult parseWhen(unsigned whenIndent);
   ParseResult parseMatch(unsigned matchIndent);
+  ParseResult parseDomainInstantiation();
   ParseResult parseDomainDefine();
   ParseResult parseRefDefine();
   ParseResult parseRefForce();
@@ -2053,6 +2144,7 @@ private:
   ParseResult parseRefReleaseInitial();
   ParseResult parseRefRead(Value &result);
   ParseResult parseProbe(Value &result);
+  ParseResult parsePropAssert();
   ParseResult parsePropAssign();
   ParseResult parseRWProbe(Value &result);
   ParseResult parseLeadingExpStmt(Value lhs);
@@ -2109,7 +2201,8 @@ void FIRStmtParser::emitInvalidate(Value val, Flow flow) {
   if (props.isPassive && !props.containsAnalog) {
     if (flow == Flow::Source)
       return;
-    emitConnect(builder, val, InvalidValueOp::create(builder, tpe));
+    emitConnect(builder, val, InvalidValueOp::create(builder, tpe),
+                getConstants().options.warnOnTruncation);
     return;
   }
 
@@ -2223,19 +2316,37 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
       return failure();
     break;
 
-  case FIRToken::kw_UInt:
-  case FIRToken::kw_SInt:
-    if (parseIntegerLiteralExp(result))
+  case FIRToken::langle_UInt:
+  case FIRToken::langle_SInt: {
+    // The '<' has already been consumed by the lexer, so we need to parse
+    // the mandatory width and '>'.
+    bool isSigned = getToken().is(FIRToken::langle_SInt);
+    consumeToken();
+    int32_t width;
+    if (parseWidth(width))
+      return failure();
+
+    // Now parse the '(' intLit ')' part.
+    if (parseIntegerLiteralExp(result, isSigned, width))
       return failure();
     break;
-  case FIRToken::kw_String: {
+  }
+
+  case FIRToken::lp_UInt:
+    if (parseIntegerLiteralExp(result, /*isSigned=*/false))
+      return failure();
+    break;
+  case FIRToken::lp_SInt:
+    if (parseIntegerLiteralExp(result, /*isSigned=*/true))
+      return failure();
+    break;
+  case FIRToken::lp_String: {
     if (requireFeature({3, 1, 0}, "Strings"))
       return failure();
     locationProcessor.setLoc(getToken().getLoc());
-    consumeToken(FIRToken::kw_String);
+    consumeToken(FIRToken::lp_String);
     StringRef spelling;
-    if (parseToken(FIRToken::l_paren, "expected '(' in String expression") ||
-        parseGetSpelling(spelling) ||
+    if (parseGetSpelling(spelling) ||
         parseToken(FIRToken::string,
                    "expected string literal in String expression") ||
         parseToken(FIRToken::r_paren, "expected ')' in String expression"))
@@ -2245,14 +2356,13 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
         builder, attr, builder.getType<StringType>(), attr);
     break;
   }
-  case FIRToken::kw_Integer: {
+  case FIRToken::lp_Integer: {
     if (requireFeature({3, 1, 0}, "Integers"))
       return failure();
     locationProcessor.setLoc(getToken().getLoc());
-    consumeToken(FIRToken::kw_Integer);
+    consumeToken(FIRToken::lp_Integer);
     APInt value;
-    if (parseToken(FIRToken::l_paren, "expected '(' in Integer expression") ||
-        parseIntLit(value, "expected integer literal in Integer expression") ||
+    if (parseIntLit(value, "expected integer literal in Integer expression") ||
         parseToken(FIRToken::r_paren, "expected ')' in Integer expression"))
       return failure();
     APSInt apint(value, /*isUnsigned=*/false);
@@ -2261,13 +2371,11 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
         builder.getType<FIntegerType>(), apint);
     break;
   }
-  case FIRToken::kw_Bool: {
-    if (requireFeature(missingSpecFIRVersion, "Bools"))
+  case FIRToken::lp_Bool: {
+    if (requireFeature({6, 0, 0}, "Bools"))
       return failure();
     locationProcessor.setLoc(getToken().getLoc());
-    consumeToken(FIRToken::kw_Bool);
-    if (parseToken(FIRToken::l_paren, "expected '(' in Bool expression"))
-      return failure();
+    consumeToken(FIRToken::lp_Bool);
     bool value;
     if (consumeIf(FIRToken::kw_true))
       value = true;
@@ -2282,13 +2390,11 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
         builder, attr, builder.getType<BoolType>(), value);
     break;
   }
-  case FIRToken::kw_Double: {
-    if (requireFeature(missingSpecFIRVersion, "Doubles"))
+  case FIRToken::lp_Double: {
+    if (requireFeature({6, 0, 0}, "Doubles"))
       return failure();
     locationProcessor.setLoc(getToken().getLoc());
-    consumeToken(FIRToken::kw_Double);
-    if (parseToken(FIRToken::l_paren, "expected '(' in Double expression"))
-      return failure();
+    consumeToken(FIRToken::lp_Double);
     auto spelling = getTokenSpelling();
     if (parseToken(FIRToken::floatingpoint,
                    "expected floating point in Double expression") ||
@@ -2304,7 +2410,8 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
         builder, attr, builder.getType<DoubleType>(), attr);
     break;
   }
-  case FIRToken::kw_List: {
+  case FIRToken::lp_List:
+  case FIRToken::langle_List: {
     if (requireFeature({4, 0, 0}, "Lists"))
       return failure();
     if (isLeadingStmt)
@@ -2325,7 +2432,7 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
   case FIRToken::lp_path:
     if (isLeadingStmt)
       return emitError("unexpected path() as start of statement");
-    if (requireFeature(missingSpecFIRVersion, "Paths") || parsePathExp(result))
+    if (requireFeature({6, 0, 0}, "Paths") || parsePathExp(result))
       return failure();
     break;
 
@@ -2340,9 +2447,25 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
       return failure();
     break;
 
+  case FIRToken::lp_string_concat:
+    if (parseStringConcatExp(result))
+      return failure();
+    break;
+
+  case FIRToken::lp_prop_eq:
+    if (requireFeature({6, 0, 0}, "property equality") ||
+        parsePropEqExp(result))
+      return failure();
+    break;
+
   case FIRToken::lp_unsafe_domain_cast:
     if (requireFeature(nextFIRVersion, "unsafe_domain_cast") ||
         parseUnsafeDomainCast(result))
+      return failure();
+    break;
+  case FIRToken::lp_Unknown:
+    if (requireFeature(nextFIRVersion, "unknown property expressions") ||
+        parseUnknownProperty(result))
       return failure();
     break;
 
@@ -2350,6 +2473,13 @@ ParseResult FIRStmtParser::parseExpImpl(Value &result, const Twine &message,
     // try them.
   case FIRToken::identifier: // exp ::= id
   case FIRToken::literal_identifier:
+  case FIRToken::kw_UInt:
+  case FIRToken::kw_SInt:
+  case FIRToken::kw_String:
+  case FIRToken::kw_Integer:
+  case FIRToken::kw_Bool:
+  case FIRToken::kw_Double:
+  case FIRToken::kw_List:
   default: {
     StringRef name;
     auto loc = getToken().getLoc();
@@ -2498,8 +2628,11 @@ ParseResult FIRStmtParser::parsePostFixFieldId(Value &result) {
       indexV = bundle.getElementIndex(fieldName);
     else if (auto klass = type_dyn_cast<ClassType>(type))
       indexV = klass.getElementIndex(fieldName);
+    else if (auto domain = type_dyn_cast<DomainType>(type))
+      indexV = domain.getFieldIndex(fieldName);
     else
-      return emitError(loc, "subfield requires bundle or object operand ");
+      return emitError(loc,
+                       "subfield requires bundle, object, or domain operand ");
     if (!indexV)
       return emitError(loc, "unknown field '" + fieldName + "' in type ")
              << result.getType();
@@ -2510,6 +2643,8 @@ ParseResult FIRStmtParser::parsePostFixFieldId(Value &result) {
       subResult = emitCachedSubAccess<RefSubOp>(result, indexNo, loc);
     else if (type_isa<ClassType>(type))
       subResult = emitCachedSubAccess<ObjectSubfieldOp>(result, indexNo, loc);
+    else if (type_isa<DomainType>(type))
+      subResult = emitCachedSubAccess<DomainSubfieldOp>(result, indexNo, loc);
     else if (type_isa<BundleType>(type))
       subResult = emitCachedSubAccess<SubfieldOp>(result, indexNo, loc);
     else
@@ -2587,17 +2722,31 @@ ParseResult FIRStmtParser::parsePostFixDynamicSubscript(Value &result) {
 
 /// integer-literal-exp ::= 'UInt' optional-width '(' intLit ')'
 ///                     ::= 'SInt' optional-width '(' intLit ')'
-ParseResult FIRStmtParser::parseIntegerLiteralExp(Value &result) {
-  bool isSigned = getToken().is(FIRToken::kw_SInt);
+///
+/// If allocatedWidth is provided, it means the width was already parsed
+/// (e.g., from a langle_UInt token) and should be used instead of parsing
+/// it from the token stream.
+ParseResult
+FIRStmtParser::parseIntegerLiteralExp(Value &result, bool isSigned,
+                                      std::optional<int32_t> allocatedWidth) {
   auto loc = getToken().getLoc();
-  consumeToken();
 
-  // Parse a width specifier if present.
-  int32_t width;
+  // Determine if '(' was already consumed by the lexer.
+  bool hasLParen = getToken().isAny(FIRToken::lp_UInt, FIRToken::lp_SInt);
+  if (hasLParen)
+    consumeToken();
+
+  // Parse a width specifier if not already provided.
+  int32_t width = allocatedWidth.value_or(-1);
   APInt value;
-  if (parseOptionalWidth(width) ||
-      parseToken(FIRToken::l_paren, "expected '(' in integer expression") ||
-      parseIntLit(value, "expected integer value") ||
+
+  // If we consumed an lp_ token, the '(' was already consumed by the lexer.
+  // Otherwise, we need to parse it.
+  if (!hasLParen &&
+      parseToken(FIRToken::l_paren, "expected '(' in integer expression"))
+    return failure();
+
+  if (parseIntLit(value, "expected integer value") ||
       parseToken(FIRToken::r_paren, "expected ')' in integer expression"))
     return failure();
 
@@ -2631,13 +2780,24 @@ ParseResult FIRStmtParser::parseIntegerLiteralExp(Value &result) {
 /// list-exp ::= list-type '(' exp* ')'
 ParseResult FIRStmtParser::parseListExp(Value &result) {
   auto loc = getToken().getLoc();
-  FIRRTLType type;
-  if (parseListType(type))
-    return failure();
-  auto listType = type_cast<ListType>(type);
-  auto elementType = listType.getElementType();
+  bool hasLAngle = getToken().is(FIRToken::langle_List);
+  bool hasLParen = getToken().is(FIRToken::lp_List);
+  consumeToken();
 
-  if (parseToken(FIRToken::l_paren, "expected '(' in List expression"))
+  PropertyType elementType;
+  // If we consumed a langle_ token, the '<' was already consumed by the lexer.
+  if (!hasLAngle && parseToken(FIRToken::less, "expected '<' in List type"))
+    return failure();
+
+  if (parsePropertyType(elementType, "expected List element type") ||
+      parseToken(FIRToken::greater, "expected '>' in List type"))
+    return failure();
+
+  auto listType = ListType::get(getContext(), elementType);
+
+  // If we consumed an lp_ token, the '(' was already consumed by the lexer.
+  if (!hasLParen &&
+      parseToken(FIRToken::l_paren, "expected '(' in List expression"))
     return failure();
 
   SmallVector<Value, 3> operands;
@@ -2738,12 +2898,71 @@ ParseResult FIRStmtParser::parseCatExp(Value &result) {
     return failure();
 
   if (operands.size() != 2) {
-    if (requireFeature(nextFIRVersion, "variadic cat", loc))
+    if (requireFeature({6, 0, 0}, "variadic cat", loc))
       return failure();
   }
 
   locationProcessor.setLoc(loc);
   result = CatPrimOp::create(builder, operands);
+  return success();
+}
+
+/// string_concat-exp ::= 'string_concat(' exp* ')'
+ParseResult FIRStmtParser::parseStringConcatExp(Value &result) {
+  consumeToken(FIRToken::lp_string_concat);
+
+  auto loc = getToken().getLoc();
+  SmallVector<Value, 3> operands;
+  if (parseListUntil(FIRToken::r_paren, [&]() -> ParseResult {
+        Value operand;
+        locationProcessor.setLoc(loc);
+        if (parseExp(operand,
+                     "expected expression in string_concat expression"))
+          return failure();
+        if (!type_isa<StringType>(operand.getType()))
+          return emitError(loc, "all operands must be String type");
+        operands.push_back(operand);
+        return success();
+      }))
+    return failure();
+
+  if (operands.empty())
+    return emitError(loc, "need at least one String to concatenate");
+
+  locationProcessor.setLoc(loc);
+  auto type = StringType::get(builder.getContext());
+  result = builder.create<StringConcatOp>(type, operands);
+  return success();
+}
+
+/// prop_eq-exp ::= 'prop_eq(' expr ',' expr ')'
+ParseResult FIRStmtParser::parsePropEqExp(Value &result) {
+  consumeToken(FIRToken::lp_prop_eq);
+
+  auto loc = getToken().getLoc();
+  Value lhs, rhs;
+  locationProcessor.setLoc(loc);
+  if (parseExp(lhs, "expected lhs expression in prop_eq expression") ||
+      parseToken(FIRToken::comma, "expected ','") ||
+      parseExp(rhs, "expected rhs expression in prop_eq expression") ||
+      parseToken(FIRToken::r_paren, "expected ')'"))
+    return failure();
+
+  auto isValidType = [](Type t) {
+    return type_isa<StringType>(t) || type_isa<BoolType>(t) ||
+           type_isa<FIntegerType>(t);
+  };
+  if (!isValidType(lhs.getType()))
+    return emitError(loc,
+                     "lhs of prop_eq must be String, Bool, or Integer type");
+  if (!isValidType(rhs.getType()))
+    return emitError(loc,
+                     "rhs of prop_eq must be String, Bool, or Integer type");
+  if (lhs.getType() != rhs.getType())
+    return emitError(loc, "prop_eq operands must have the same type");
+
+  locationProcessor.setLoc(loc);
+  result = PropEqOp::create(builder, lhs, rhs);
   return success();
 }
 
@@ -2771,6 +2990,21 @@ ParseResult FIRStmtParser::parseUnsafeDomainCast(Value &result) {
 
   locationProcessor.setLoc(loc);
   result = UnsafeDomainCastOp::create(builder, input, domains);
+  return success();
+}
+
+ParseResult FIRStmtParser::parseUnknownProperty(Value &result) {
+  auto loc = getToken().getLoc();
+  consumeToken(FIRToken::lp_Unknown);
+  // The '(' has already been consumed by the lexer.
+
+  PropertyType type;
+  if (parsePropertyType(type, "expected property type") ||
+      parseToken(FIRToken::r_paren, "expected ')' in unknown property"))
+    return failure();
+
+  locationProcessor.setLoc(loc);
+  result = UnknownValueOp::create(builder, type);
   return success();
 }
 
@@ -2874,6 +3108,7 @@ ParseResult FIRStmtParser::parseSimpleStmt(unsigned stmtIndent) {
 ///      ::= when
 ///      ::= leading-exp-stmt
 ///      ::= define
+///      ::= propassert
 ///      ::= propassign
 ///
 /// stmt ::= instance
@@ -2911,6 +3146,10 @@ ParseResult FIRStmtParser::parseSimpleStmtImpl(unsigned stmtIndent) {
     return parseMemPort(MemDirAttr::ReadWrite);
   case FIRToken::kw_connect:
     return parseConnect();
+  case FIRToken::kw_propassert:
+    if (requireFeature({6, 0, 0}, "property assertions"))
+      return failure();
+    return parsePropAssert();
   case FIRToken::kw_propassign:
     if (requireFeature({3, 1, 0}, "properties"))
       return failure();
@@ -2937,6 +3176,9 @@ ParseResult FIRStmtParser::parseSimpleStmtImpl(unsigned stmtIndent) {
     return parseWhen(stmtIndent);
   case FIRToken::kw_match:
     return parseMatch(stmtIndent);
+  case FIRToken::kw_domain:
+    // In module context, 'domain' is only valid for domain instantiation
+    return parseDomainInstantiation();
   case FIRToken::kw_domain_define:
     return parseDomainDefine();
   case FIRToken::kw_define:
@@ -3130,107 +3372,20 @@ ParseResult FIRStmtParser::parseFormatString(SMLoc formatStringLoc,
                                              ArrayRef<Value> specOperands,
                                              StringAttr &formatStringResult,
                                              SmallVectorImpl<Value> &operands) {
-  // Validate the format string and remove any "special" substitutions.  Only do
-  // this for FIRRTL versions > 5.0.0.  If at a different FIRRTL version, then
-  // just parse this as if it was a string.
-  SmallVector<Attribute, 4> specialSubstitutions;
-  SmallString<64> validatedFormatString;
+  // For FIRRTL versions < 5.0.0, don't process special substitutions
   if (version < FIRVersion(5, 0, 0)) {
-    validatedFormatString = formatString;
     operands.append(specOperands.begin(), specOperands.end());
-  } else {
-    for (size_t i = 0, e = formatString.size(), opIdx = 0; i != e; ++i) {
-      auto c = formatString[i];
-      switch (c) {
-      // FIRRTL percent format strings.  If this is actually a format string,
-      // then grab one of the "spec" operands.
-      case '%': {
-        validatedFormatString.push_back(c);
-
-        // Parse the width specifier.
-        SmallString<6> width;
-        c = formatString[++i];
-        while (isdigit(c)) {
-          width.push_back(c);
-          c = formatString[++i];
-        }
-
-        // Parse the radix.
-        switch (c) {
-        case 'c':
-          if (!width.empty()) {
-            emitError(formatStringLoc) << "ASCII character format specifiers "
-                                          "('%c') may not specify a width";
-            return failure();
-          }
-          [[fallthrough]];
-        case 'b':
-        case 'd':
-        case 'x':
-          if (!width.empty())
-            validatedFormatString.append(width);
-          operands.push_back(specOperands[opIdx++]);
-          break;
-        case '%':
-          if (!width.empty()) {
-            emitError(formatStringLoc)
-                << "literal percents ('%%') may not specify a width";
-            return failure();
-          }
-          break;
-        // Anything else is illegal.
-        default:
-          emitError(formatStringLoc)
-              << "unknown printf substitution '%" << width << c << "'";
-          return failure();
-        }
-        validatedFormatString.push_back(c);
-        break;
-      }
-      // FIRRTL special format strings.  If this is a special format string,
-      // then create an operation for it and put its result in the operand list.
-      // This will cause the operands to interleave with the spec operands.
-      // Replace any special format string with the generic '{{}}' placeholder.
-      case '{': {
-        if (formatString[i + 1] != '{') {
-          validatedFormatString.push_back(c);
-          break;
-        }
-        // Handle a special substitution.
-        i += 2;
-        size_t start = i;
-        while (formatString[i] != '}')
-          ++i;
-        if (formatString[i] != '}') {
-          llvm::errs() << "expected '}' to terminate special substitution";
-          return failure();
-        }
-
-        auto specialString = formatString.slice(start, i);
-        if (specialString == "SimulationTime") {
-          operands.push_back(TimeOp::create(builder));
-        } else if (specialString == "HierarchicalModuleName") {
-          operands.push_back(HierarchicalModuleNameOp::create(builder));
-        } else {
-          emitError(formatStringLoc)
-              << "unknown printf substitution '" << specialString
-              << "' (did you misspell it?)";
-          return failure();
-        }
-
-        validatedFormatString.append("{{}}");
-        ++i;
-        break;
-      }
-      default:
-        validatedFormatString.push_back(c);
-      }
-    }
+    formatStringResult =
+        builder.getStringAttr(FIRToken::getStringValue(formatString));
+    return success();
   }
 
-  formatStringResult =
-      builder.getStringAttr(FIRToken::getStringValue(validatedFormatString));
-  return success();
+  // Use the utility function to parse the format string
+  auto loc = translateLocation(formatStringLoc);
+  auto result = circt::firrtl::parseFormatString(
+      builder, loc, FIRToken::getStringValue(formatString), specOperands,
+      formatStringResult, operands);
+  return result;
 }
 
 /// printf ::= 'printf(' exp exp StringLit exp* ')' name? info?
@@ -3277,7 +3432,7 @@ ParseResult FIRStmtParser::parsePrintf() {
 
 /// fprintf ::= 'fprintf(' exp exp StringLit StringLit exp* ')' name? info?
 ParseResult FIRStmtParser::parseFPrintf() {
-  if (requireFeature(nextFIRVersion, "fprintf"))
+  if (requireFeature({6, 0, 0}, "fprintf"))
     return failure();
   auto startTok = consumeToken(FIRToken::lp_fprintf);
 
@@ -3342,7 +3497,7 @@ ParseResult FIRStmtParser::parseFPrintf() {
 
 /// fflush ::= 'fflush(' exp exp (StringLit exp*)? ')' info?
 ParseResult FIRStmtParser::parseFFlush() {
-  if (requireFeature(nextFIRVersion, "fflush"))
+  if (requireFeature({6, 0, 0}, "fflush"))
     return failure();
 
   auto startTok = consumeToken(FIRToken::lp_fflush);
@@ -3746,14 +3901,20 @@ ParseResult FIRStmtParser::parseDomainExp(Value &result) {
   return success();
 }
 
-/// ref_expr ::= probe | rwprobe | static_reference
+/// ref_expr ::= 'probe' '(' static_reference ')'
+///          ::= 'rwprobe' '(' static_reference ')'
+///          ::= id
+///          ::= ref_expr '.' id
+///          ::= ref_expr '[' int ']'
 // NOLINTNEXTLINE(misc-no-recursion)
 ParseResult FIRStmtParser::parseRefExp(Value &result, const Twine &message) {
   auto token = getToken().getKind();
   if (token == FIRToken::lp_probe)
-    return parseProbe(result);
+    return failure(parseProbe(result) ||
+                   parseOptionalExpPostscript(result, /*allowDynamic=*/false));
   if (token == FIRToken::lp_rwprobe)
-    return parseRWProbe(result);
+    return failure(parseRWProbe(result) ||
+                   parseOptionalExpPostscript(result, /*allowDynamic=*/false));
 
   // Default to parsing as static reference expression.
   // Don't check token kind, we need to support literal_identifier and keywords,
@@ -3850,15 +4011,8 @@ ParseResult FIRStmtParser::parseRWProbeStaticRefExp(FieldRef &refResult,
         // Otherwise, replace with bounce wire.
         auto type = instResult.getType();
 
-        // Either entire instance result is forceable + bounce wire, or reject.
-        // (even if rwprobe is of a portion of the port)
-        bool forceable = static_cast<bool>(
-            firrtl::detail::getForceableResultType(true, type));
-        if (!forceable)
-          return emitError(loc, "unable to force instance result of type ")
-                 << type;
-
         // Create bounce wire for the instance result.
+        // This may be an open aggregate, or other non-base type.
         auto annotations = getConstants().emptyArrayAttr;
         StringAttr sym = {};
         SmallString<64> name;
@@ -3869,7 +4023,7 @@ ParseResult FIRStmtParser::parseRWProbeStaticRefExp(FieldRef &refResult,
         auto bounce =
             WireOp::create(builder, type, name, NameKindEnum::InterestingName,
                            annotations, sym);
-        auto bounceVal = bounce.getData();
+        auto bounceVal = bounce.getDataRaw();
 
         // Replace instance result with reads from bounce wire.
         instResult.replaceAllUsesWith(bounceVal);
@@ -3877,9 +4031,11 @@ ParseResult FIRStmtParser::parseRWProbeStaticRefExp(FieldRef &refResult,
         // Connect to/from the result per flow.
         builder.setInsertionPointAfter(defining);
         if (foldFlow(instResult) == Flow::Source)
-          emitConnect(builder, bounceVal, instResult);
+          emitConnect(builder, bounceVal, instResult,
+                      getConstants().options.warnOnTruncation);
         else
-          emitConnect(builder, instResult, bounceVal);
+          emitConnect(builder, instResult, bounceVal,
+                      getConstants().options.warnOnTruncation);
         // Set the parse result AND update `instResult` which is a reference to
         // the unbundled entry for the instance result, so that future uses also
         // find this new wire.
@@ -4060,6 +4216,62 @@ ParseResult FIRStmtParser::parsePathExp(Value &result) {
   return success();
 }
 
+/// domain_instantiation ::= 'domain' id 'of' id ('(' exp (',' exp)* ')')? info?
+ParseResult FIRStmtParser::parseDomainInstantiation() {
+  auto startTok = consumeToken(FIRToken::kw_domain);
+  auto startLoc = startTok.getLoc();
+
+  // If this was actually the start of a connect or something else handle that.
+  if (auto isExpr = parseExpWithLeadingKeyword(startTok))
+    return *isExpr;
+
+  locationProcessor.setLoc(startTok.getLoc());
+
+  StringAttr instanceName;
+  StringAttr domainKind;
+
+  if (requireFeature(missingSpecFIRVersion, "domains", startLoc) ||
+      parseId(instanceName, "expected domain instance name") ||
+      parseToken(FIRToken::kw_of, "expected 'of' after domain instance name") ||
+      parseId(domainKind, "expected domain type name"))
+    return failure();
+
+  // Create the domain instance
+  // Look up the domain to get its fields
+  const auto &domainMap = getConstants().domainMap;
+  auto lookup = domainMap.find(domainKind.getValue());
+  if (lookup == domainMap.end())
+    return emitError(startTok.getLoc())
+           << "unknown domain '" << domainKind.getValue() << "'";
+
+  auto domainType = DomainType::getFromDomainOp(lookup->second);
+
+  // Parse optional field values
+  SmallVector<Value> fieldValues;
+  if (consumeIf(FIRToken::l_paren)) {
+    // Parse comma-separated list of expressions
+    if (parseListUntil(FIRToken::r_paren, [&]() -> ParseResult {
+          Value value;
+          if (parseExp(value, "expected field value expression"))
+            return failure();
+          fieldValues.push_back(value);
+          return success();
+        }))
+      return failure();
+  }
+
+  if (parseOptionalInfo())
+    return failure();
+
+  locationProcessor.setLoc(startLoc);
+  auto result =
+      DomainCreateOp::create(builder, domainType, instanceName, fieldValues);
+
+  // Add to symbol table
+  return moduleContext.addSymbolEntry(instanceName.getValue(), result,
+                                      startTok.getLoc());
+}
+
 /// domain_define ::= 'domain_define' domain_exp '=' domain_exp info?
 ParseResult FIRStmtParser::parseDomainDefine() {
   auto startTok = consumeToken(FIRToken::kw_domain_define);
@@ -4072,7 +4284,7 @@ ParseResult FIRStmtParser::parseDomainDefine() {
       parseDomainExp(src) || parseOptionalInfo())
     return failure();
 
-  emitConnect(builder, dest, src);
+  emitConnect(builder, dest, src, getConstants().options.warnOnTruncation);
   return success();
 }
 
@@ -4112,13 +4324,12 @@ ParseResult FIRStmtParser::parseRefDefine() {
            << target.getType() << " with incompatible reference of type "
            << src.getType();
 
-  emitConnect(builder, target, src);
+  emitConnect(builder, target, src, getConstants().options.warnOnTruncation);
 
   return success();
 }
 
-/// read ::= '(' ref_expr ')'
-/// XXX: spec says static_reference, allow ref_expr anyway for read(probe(x)).
+/// read ::= 'read' '(' ref_expr ')'
 ParseResult FIRStmtParser::parseRefRead(Value &result) {
   auto startTok = consumeToken(FIRToken::lp_read);
 
@@ -4402,17 +4613,77 @@ ParseResult FIRStmtParser::parseConnect() {
   auto lhsType = type_dyn_cast<FIRRTLBaseType>(lhs.getType());
   auto rhsType = type_dyn_cast<FIRRTLBaseType>(rhs.getType());
   if (!lhsType || !rhsType)
-    return emitError(loc, "cannot connect reference or property types");
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect reference or property types");
   // TODO: Once support lands for agg-of-ref, add test for this check!
   if (lhsType.containsReference() || rhsType.containsReference())
-    return emitError(loc, "cannot connect types containing references");
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect types containing references");
 
   if (!areTypesEquivalent(lhsType, rhsType))
-    return emitError(loc, "cannot connect non-equivalent type ")
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect non-equivalent type ")
            << rhsType << " to " << lhsType;
 
   locationProcessor.setLoc(loc);
-  emitConnect(builder, lhs, rhs);
+  emitConnect(
+      builder, lhs, rhs, [&] { return locationProcessor.getLoc(*this, loc); },
+      getConstants().options.warnOnTruncation);
+  return success();
+}
+
+/// FIRRTL 6.0.0 <= version < FIRRTL 8.0.0:
+///   propassert ::= 'propassert' expr ',' string_literal
+/// FIRRTL 7.0.0 <= version:
+///   propassert ::= 'propassert' expr ',' expr
+///
+/// Before calling, it has already been verified that the FIRRTL version is
+/// greater than 6.0.0.
+ParseResult FIRStmtParser::parsePropAssert() {
+  auto startTok = consumeToken(FIRToken::kw_propassert);
+  auto loc = startTok.getLoc();
+
+  llvm::SMLoc conditionLoc = getToken().getLoc(), messageLoc;
+  Value condition, message;
+  if (parseExp(condition, "expected condition in 'propassert'") ||
+      parseToken(FIRToken::comma, "expected ','"))
+    return failure();
+  // String message handling
+  if (getToken().is(FIRToken::string)) {
+    if (removedFeature({8, 0, 0}, "string messages in property asserts"))
+      return failure();
+    StringRef messageStr;
+    messageLoc = getToken().getLoc();
+    if (parseGetSpelling(messageStr) ||
+        parseToken(FIRToken::string, "expected message string in 'propassert'"))
+      return failure();
+    locationProcessor.setLoc(messageLoc);
+    auto attr = builder.getStringAttr(FIRToken::getStringValue(messageStr));
+    message = moduleContext.getCachedConstant<StringConstantOp>(
+        builder, attr, builder.getType<StringType>(), attr);
+  } else {
+    if (requireFeature(
+            {7, 0, 0},
+            "string property expression message in property asserts"))
+      return failure();
+    messageLoc = getToken().getLoc();
+    if (parseExp(message, "expected message in 'propassert'"))
+      return failure();
+  }
+
+  if (!isa<BoolType>(condition.getType()))
+    return emitError(conditionLoc,
+                     "propassert condition must be of boolean type");
+
+  // Note: This is a dead check for FIRRTL < 7.0.0.
+  if (!type_isa<StringType>(message.getType()))
+    return emitError(messageLoc, "propassert message must be a string type");
+
+  if (parseOptionalInfo())
+    return failure();
+
+  locationProcessor.setLoc(loc);
+  PropertyAssertOp::create(builder, condition, message);
   return success();
 }
 
@@ -4575,15 +4846,20 @@ ParseResult FIRStmtParser::parseLeadingExpStmt(Value lhs) {
   auto lhsType = type_dyn_cast<FIRRTLBaseType>(lhs.getType());
   auto rhsType = type_dyn_cast<FIRRTLBaseType>(rhs.getType());
   if (!lhsType || !rhsType)
-    return emitError(loc, "cannot connect reference or property types");
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect reference or property types");
   // TODO: Once support lands for agg-of-ref, add test for this check!
   if (lhsType.containsReference() || rhsType.containsReference())
-    return emitError(loc, "cannot connect types containing references");
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect types containing references");
 
   if (!areTypesEquivalent(lhsType, rhsType))
-    return emitError(loc, "cannot connect non-equivalent type ")
+    return mlir::emitError(locationProcessor.getLoc(*this, loc),
+                           "cannot connect non-equivalent type ")
            << rhsType << " to " << lhsType;
-  emitConnect(builder, lhs, rhs);
+  emitConnect(
+      builder, lhs, rhs, [&] { return locationProcessor.getLoc(*this, loc); },
+      getConstants().options.warnOnTruncation);
   return success();
 }
 
@@ -4759,7 +5035,7 @@ ParseResult FIRStmtParser::parseObject() {
   if (auto isExpr = parseExpWithLeadingKeyword(startTok))
     return *isExpr;
 
-  if (requireFeature(missingSpecFIRVersion, "object statements"))
+  if (requireFeature({6, 0, 0}, "object statements"))
     return failure();
 
   StringRef id;
@@ -5047,7 +5323,7 @@ ParseResult FIRStmtParser::parseNode() {
                                       startTok.getLoc());
 }
 
-/// wire ::= 'wire' id ':' type info?
+/// wire ::= 'wire' id ':' type ('domains' '[' domain_list ']')? info?
 ParseResult FIRStmtParser::parseWire() {
   auto startTok = consumeToken(FIRToken::kw_wire);
 
@@ -5060,7 +5336,45 @@ ParseResult FIRStmtParser::parseWire() {
   FIRRTLType type;
   if (parseId(id, "expected wire name") ||
       parseToken(FIRToken::colon, "expected ':' in wire") ||
-      parseType(type, "expected wire type") || parseOptionalInfo())
+      parseType(type, "expected wire type"))
+    return failure();
+
+  // Parse optional domain associations
+  SmallVector<Value> domains;
+  if (consumeIf(FIRToken::kw_domains)) {
+    if (requireFeature(missingSpecFIRVersion, "domains", startTok.getLoc()))
+      return failure();
+
+    if (parseToken(FIRToken::l_square, "expected '[' after 'domains'"))
+      return failure();
+
+    if (parseListUntil(FIRToken::r_square, [&]() -> ParseResult {
+          StringRef domainName;
+          auto domainLoc = getToken().getLoc();
+          if (parseId(domainName, "expected domain name"))
+            return failure();
+
+          // Look up the domain value in the module context
+          SymbolValueEntry lookup;
+          if (moduleContext.lookupSymbolEntry(lookup, domainName, domainLoc))
+            return failure();
+
+          // Resolve the symbol table entry to a Value
+          Value domainValue;
+          if (moduleContext.resolveSymbolEntry(domainValue, lookup, domainLoc))
+            return failure();
+
+          if (!isa<DomainType>(domainValue.getType()))
+            return emitError(domainLoc)
+                   << "'" << domainName << "' is not a domain";
+
+          domains.push_back(domainValue);
+          return success();
+        }))
+      return failure();
+  }
+
+  if (parseOptionalInfo())
     return failure();
 
   locationProcessor.setLoc(startTok.getLoc());
@@ -5073,7 +5387,8 @@ ParseResult FIRStmtParser::parseWire() {
                       ? NameKindEnum::DroppableName
                       : NameKindEnum::InterestingName;
 
-  auto result = WireOp::create(builder, type, id, namekind, annotations, sym);
+  auto result = WireOp::create(builder, type, id, namekind, annotations, sym,
+                               /*forceable=*/false, domains);
   return moduleContext.addSymbolEntry(id, result.getResult(),
                                       startTok.getLoc());
 }
@@ -5335,9 +5650,11 @@ private:
   ParseResult parseLayerList(SmallVectorImpl<Attribute> &result);
   ParseResult parseEnableLayerSpec(SmallVectorImpl<Attribute> &result);
   ParseResult parseKnownLayerSpec(SmallVectorImpl<Attribute> &result);
+  ParseResult parseRequiresSpec(SmallVectorImpl<Attribute> &result);
   ParseResult parseModuleLayerSpec(ArrayAttr &enabledLayers);
-  ParseResult parseExtModuleLayerSpec(ArrayAttr &enabledLayers,
-                                      ArrayAttr &knownLayers);
+  ParseResult parseExtModuleAttributesSpec(ArrayAttr &enabledLayers,
+                                           ArrayAttr &knownLayers,
+                                           ArrayAttr &externalRequirements);
 
   ParseResult parsePortList(SmallVectorImpl<PortInfo> &resultPorts,
                             SmallVectorImpl<SMLoc> &resultPortLocs,
@@ -5452,10 +5769,12 @@ ParseResult FIRCircuitParser::parseModuleLayerSpec(ArrayAttr &enabledLayers) {
   return success();
 }
 
-ParseResult FIRCircuitParser::parseExtModuleLayerSpec(ArrayAttr &enabledLayers,
-                                                      ArrayAttr &knownLayers) {
+ParseResult FIRCircuitParser::parseExtModuleAttributesSpec(
+    ArrayAttr &enabledLayers, ArrayAttr &knownLayers,
+    ArrayAttr &externalRequirements) {
   SmallVector<Attribute> enabledLayersBuffer;
   SmallVector<Attribute> knownLayersBuffer;
+  SmallVector<Attribute> requirementsBuffer;
   while (true) {
     auto tokenKind = getToken().getKind();
     // Parse an enablelayer spec.
@@ -5470,7 +5789,13 @@ ParseResult FIRCircuitParser::parseExtModuleLayerSpec(ArrayAttr &enabledLayers,
         return failure();
       continue;
     }
-    // Didn't parse a layer spec.
+    // Parse a requires spec.
+    if (tokenKind == FIRToken::kw_requires) {
+      if (parseRequiresSpec(requirementsBuffer))
+        return failure();
+      continue;
+    }
+    // Didn't parse a layer spec or requires.
     break;
   }
 
@@ -5479,11 +5804,12 @@ ParseResult FIRCircuitParser::parseExtModuleLayerSpec(ArrayAttr &enabledLayers,
       return failure();
 
   if (knownLayersBuffer.size() != 0)
-    if (requireFeature(nextFIRVersion, "extmodules with known layers"))
+    if (requireFeature({6, 0, 0}, "extmodules with known layers"))
       return failure();
 
   enabledLayers = ArrayAttr::get(getContext(), enabledLayersBuffer);
   knownLayers = ArrayAttr::get(getContext(), knownLayersBuffer);
+  externalRequirements = ArrayAttr::get(getContext(), requirementsBuffer);
   return success();
 }
 
@@ -5508,6 +5834,21 @@ ParseResult
 FIRCircuitParser::parseKnownLayerSpec(SmallVectorImpl<Attribute> &result) {
   consumeToken(FIRToken::kw_knownlayer);
   return parseLayerList(result);
+}
+
+ParseResult
+FIRCircuitParser::parseRequiresSpec(SmallVectorImpl<Attribute> &result) {
+  consumeToken(FIRToken::kw_requires);
+  do {
+    StringRef requireStr;
+    if (parseGetSpelling(requireStr) ||
+        parseToken(FIRToken::string, "expected string after 'requires'"))
+      return failure();
+    // Remove the surrounding quotes from the string.
+    result.push_back(
+        StringAttr::get(getContext(), requireStr.drop_front().drop_back()));
+  } while (consumeIf(FIRToken::comma));
+  return success();
 }
 
 /// portlist ::= port*
@@ -5555,12 +5896,10 @@ FIRCircuitParser::parsePortList(SmallVectorImpl<PortInfo> &resultPorts,
       return failure();
     Attribute domainInfoElement = {};
     size_t portIdx = resultPorts.size();
-    if (isa<DomainType>(type)) {
-      StringAttr domainKind;
-      if (parseToken(FIRToken::kw_of, "expected 'of' after Domain type port") ||
-          parseId(domainKind, "expected domain kind"))
-        return failure();
-      domainInfoElement = FlatSymbolRefAttr::get(domainKind);
+    if (auto domainType = dyn_cast<DomainType>(type)) {
+      // Domain information is now stored in the type itself.
+      // Domain type ports have no associations.
+      domainInfoElement = ArrayAttr::get(getContext(), {});
     } else {
       if (getToken().is(FIRToken::kw_domains))
         if (parseDomains(domainNames[portIdx], nameToIndex))
@@ -5684,7 +6023,7 @@ ParseResult FIRCircuitParser::parseClass(CircuitOp circuit, unsigned indent) {
   SmallVector<SMLoc> portLocs;
   LocWithInfo info(getToken().getLoc(), this);
 
-  if (requireFeature(missingSpecFIRVersion, "classes"))
+  if (requireFeature({6, 0, 0}, "classes"))
     return failure();
 
   consumeToken(FIRToken::kw_class);
@@ -5743,7 +6082,13 @@ ParseResult FIRCircuitParser::parseDomain(CircuitOp circuit, unsigned indent) {
   }
 
   auto builder = circuit.getBodyBuilder();
-  DomainOp::create(builder, info.getLoc(), name, builder.getArrayAttr(fields));
+  auto domainOp =
+      DomainOp::create(builder, info.getLoc(), name, /*sym_visibility=*/{},
+                       builder.getArrayAttr(fields));
+
+  // Stash the domain name -> op in the constants, so we can resolve Domain
+  // types.
+  getConstants().domainMap[name.getValue()] = domainOp;
 
   return success();
 }
@@ -5756,7 +6101,7 @@ ParseResult FIRCircuitParser::parseExtClass(CircuitOp circuit,
   SmallVector<SMLoc> portLocs;
   LocWithInfo info(getToken().getLoc(), this);
 
-  if (requireFeature(missingSpecFIRVersion, "classes"))
+  if (requireFeature({6, 0, 0}, "classes"))
     return failure();
 
   consumeToken(FIRToken::kw_extclass);
@@ -5784,20 +6129,23 @@ ParseResult FIRCircuitParser::parseExtClass(CircuitOp circuit,
 }
 
 /// extmodule ::=
-///        'extmodule' id ':' info?
-///        INDENT portlist defname? parameter-list ref-list DEDENT
+///        'extmodule' id requires? ':' info?
+///        INDENT portlist defname? parameter-list DEDENT
 /// defname   ::= 'defname' '=' id NEWLINE
+/// requires  ::= 'requires' string (',' string)*
 ParseResult FIRCircuitParser::parseExtModule(CircuitOp circuit,
                                              unsigned indent) {
   StringAttr name;
   ArrayAttr enabledLayers;
   ArrayAttr knownLayers;
+  ArrayAttr externalRequirements;
   SmallVector<PortInfo, 8> portList;
   SmallVector<SMLoc> portLocs;
   LocWithInfo info(getToken().getLoc(), this);
   consumeToken(FIRToken::kw_extmodule);
   if (parseId(name, "expected extmodule name") ||
-      parseExtModuleLayerSpec(enabledLayers, knownLayers) ||
+      parseExtModuleAttributesSpec(enabledLayers, knownLayers,
+                                   externalRequirements) ||
       parseToken(FIRToken::colon, "expected ':' in extmodule definition") ||
       info.parseOptionalInfo() || parsePortList(portList, portLocs, indent))
     return failure();
@@ -5833,7 +6181,7 @@ ParseResult FIRCircuitParser::parseExtModule(CircuitOp circuit,
   auto annotations = ArrayAttr::get(getContext(), {});
   auto extModuleOp = FExtModuleOp::create(
       builder, info.getLoc(), name, conventionAttr, portList, knownLayers,
-      defName, annotations, parameters, enabledLayers);
+      defName, annotations, parameters, enabledLayers, externalRequirements);
   auto visibility = isMainModule ? SymbolTable::Visibility::Public
                                  : SymbolTable::Visibility::Private;
   SymbolTable::setSymbolVisibility(extModuleOp, visibility);
@@ -5998,7 +6346,7 @@ ParseResult FIRCircuitParser::parseFormalLike(CircuitOp circuit,
     }
   }
 
-  Op::create(builder, info.getLoc(), id, moduleName,
+  Op::create(builder, info.getLoc(), id, /*sym_visibility=*/{}, moduleName,
              params.getDictionary(getContext()));
   return success();
 }
@@ -6103,7 +6451,8 @@ ParseResult FIRCircuitParser::parseOptionDecl(CircuitOp circuit) {
     return failure();
 
   auto builder = OpBuilder::atBlockEnd(circuit.getBodyBlock());
-  auto optionOp = OptionOp::create(builder, info.getLoc(), id);
+  auto optionOp =
+      OptionOp::create(builder, info.getLoc(), id, /*sym_visibility=*/{});
   auto *block = new Block;
   optionOp.getBody().push_back(block);
   builder.setInsertionPointToEnd(block);
@@ -6172,8 +6521,8 @@ ParseResult FIRCircuitParser::parseLayer(CircuitOp circuit) {
       return failure();
     auto builder = OpBuilder::atBlockEnd(block);
     // Create the layer definition and give it an empty block.
-    auto layerOp =
-        LayerOp::create(builder, info.getLoc(), id, *layerConvention);
+    auto layerOp = LayerOp::create(builder, info.getLoc(), id,
+                                   /*sym_visibility=*/{}, *layerConvention);
     layerOp->getRegion(0).push_back(new Block());
     if (outputDir)
       layerOp->setAttr("output_file", outputDir);
@@ -6286,33 +6635,6 @@ FIRCircuitParser::parseModuleBody(const SymbolTable &circuitSymTbl,
   auto result = stmtParser.parseSimpleStmtBlock(deferredModule.indent);
   if (failed(result))
     return result;
-
-  // Scan for printf-encoded verif's to error on their use, no longer supported.
-  {
-    size_t numVerifPrintfs = 0;
-    std::optional<Location> printfLoc;
-
-    deferredModule.moduleOp.walk([&](PrintFOp printFOp) {
-      if (!circt::firrtl::isRecognizedPrintfEncodedVerif(printFOp))
-        return;
-      ++numVerifPrintfs;
-      if (!printfLoc)
-        printfLoc = printFOp.getLoc();
-    });
-
-    if (numVerifPrintfs > 0) {
-      auto diag =
-          mlir::emitError(deferredModule.moduleOp.getLoc(), "module contains ")
-          << numVerifPrintfs
-          << " printf-encoded verification operation(s), which are no longer "
-             "supported.";
-      diag.attachNote(*printfLoc)
-          << "example printf here, this is now just a printf and nothing more";
-      diag.attachNote() << "For more information, see "
-                           "https://github.com/llvm/circt/issues/6970";
-      return diag;
-    }
-  }
 
   return success();
 }
@@ -6449,10 +6771,11 @@ DoneParsing:
     DenseMap<Attribute, Location> nameToOrigLoc;
     for (auto &op : *circuit.getBodyBlock()) {
       // Check for a symbol name attribute.
-      auto nameAttr =
-          op.getAttrOfType<StringAttr>(mlir::SymbolTable::getSymbolAttrName());
-      if (!nameAttr)
+      auto symbol = dyn_cast<mlir::SymbolOpInterface>(&op);
+      if (!symbol)
         continue;
+
+      auto nameAttr = symbol.getNameAttr();
 
       // Try to insert this symbol into the table.
       auto it = nameToOrigLoc.try_emplace(nameAttr, op.getLoc());

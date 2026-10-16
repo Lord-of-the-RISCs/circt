@@ -226,6 +226,23 @@ def BoundedModelCheckingOp : VerifOp<"bmc", [
   let hasRegionVerifier = true;
 }
 
+def BMCTraceOp : VerifOp<"bmc.trace"> {
+  let summary = "Record a named value for BMC counterexample tracing";
+  let description = [{
+    Records a named value at a specific step for later BMC counterexample
+    materialization. This is intended as an internal marker within the BMC
+    lowering pipeline.
+  }];
+  let arguments = (ins
+    I32:$step,
+    StrAttr:$name,
+    AnyType:$value
+  );
+  let assemblyFormat = [{
+    $step `,` $name `,` $value attr-dict `:` type($step) `,` type($value)
+  }];
+}
+
 // Attempt to prove a binary relation between two circuits
 class CircuitRelationCheckOp<string mnemonic, list<Trait> traits = []>
   : VerifOp<mnemonic, !listconcat(traits,
@@ -325,7 +342,7 @@ def FormalOp : VerifOp<"formal", [
   NoTerminator,
   RegionKindInterface,
   SingleBlock,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
 ]> {
   let summary = "A formal unit test";
   let description = [{
@@ -380,6 +397,7 @@ def FormalOp : VerifOp<"formal", [
   }];
   let arguments = (ins
     SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
     DictionaryAttr:$parameters
   );
   let regions = (region SizedRegion<1>:$body);
@@ -396,7 +414,7 @@ def SimulationOp : VerifOp<"simulation", [
   IsolatedFromAbove,
   RegionKindInterface,
   SingleBlockImplicitTerminator<"verif::YieldOp">,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
 ]> {
   let summary = "A simulation unit test";
   let description = [{
@@ -473,6 +491,7 @@ def SimulationOp : VerifOp<"simulation", [
   }];
   let arguments = (ins
     SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
     DictionaryAttr:$parameters
   );
   let regions = (region SizedRegion<1>:$region);
@@ -487,6 +506,7 @@ def SimulationOp : VerifOp<"simulation", [
 
 def SymbolicValueOp : VerifOp<"symbolic_value", [
   ParentOneOf<["verif::FormalOp", "hw::HWModuleOp"]>,
+  DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>
 ]>{
   let summary = "Create a symbolic value for formal verification";
   let description = [{
@@ -495,8 +515,10 @@ def SymbolicValueOp : VerifOp<"symbolic_value", [
     symbolic values that violate asserts or make covers true. This value is not
     fixed - the value taken can vary arbitrarily between timesteps.
   }];
+  
+  let arguments = (ins OptionalAttr<StrAttr>:$name);
   let results = (outs Res<AnyType, "", [MemAlloc]>:$result);
-  let assemblyFormat = "attr-dict `:` type($result)";
+  let assemblyFormat = "`` custom<ImplicitSSAName>($name) attr-dict `:` type($result)";
 }
 
 //===----------------------------------------------------------------------===//

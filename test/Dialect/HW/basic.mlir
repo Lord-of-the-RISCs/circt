@@ -176,11 +176,6 @@ hw.module @signed_arrays(in %arg0: si8, out out: !hw.array<2xsi8>) {
   hw.output %result : !hw.array<2xsi8>
 }
 
-// Check that we pass the verifier that the module's function type matches
-// the block argument types when using InOutTypes.
-// CHECK: hw.module @InOutPort(inout %arg0 : i1)
-hw.module @InOutPort(inout %arg0: i1) { }
-
 /// Port names that aren't valid MLIR identifiers are handled with `argNames`
 /// attribute being explicitly printed.
 // https://github.com/llvm/circt/issues/1822
@@ -251,17 +246,6 @@ hw.module private @TargetA(in %a: i32, out b: i32) {
 
 hw.module private @TargetB(in %a: i32, out b: i32) {
   hw.output %a : i32
-}
-
-hw.module private @TargetDefault(in %a: i32, out b: i32) {
-  hw.output %a : i32
-}
-
-hw.module public @top(in %a: i32) {
-  // CHECK: hw.instance_choice "inst1" sym @inst1 option "bar" @TargetDefault or @TargetA if "A" or @TargetB if "B"(a: %a: i32) -> (b: i32)
-  hw.instance_choice "inst1" sym @inst1 option "bar" @TargetDefault or @TargetA if "A" or @TargetB if "B"(a: %a: i32) -> (b: i32)
-  // CHECK: hw.instance_choice "inst2" option "baz" @TargetDefault(a: %a: i32) -> (b: i32)
-  hw.instance_choice "inst2" option "baz" @TargetDefault(a: %a: i32) -> (b: i32)
 }
 
 // CHECK-LABEL: @aggregate_const

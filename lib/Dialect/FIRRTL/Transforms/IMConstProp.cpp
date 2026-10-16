@@ -203,7 +203,7 @@ struct IMConstPropPass
   void markOverdefined(Value value) {
     FieldRef fieldRef = getOrCacheFieldRefFromValue(value);
     auto firrtlType = type_dyn_cast<FIRRTLType>(value.getType());
-    if (!firrtlType || type_isa<PropertyType>(firrtlType)) {
+    if (!firrtlType || type_isa<PropertyType, DomainType>(firrtlType)) {
       markOverdefined(fieldRef);
       return;
     }
@@ -263,7 +263,7 @@ struct IMConstPropPass
     if (!type_isa<FIRRTLType>(result.getType()))
       return mergeLatticeValue(fieldRefResult, fieldRefFrom);
     // Special-handle PropertyType's, walkGroundType's doesn't support.
-    if (type_isa<PropertyType>(result.getType()))
+    if (type_isa<PropertyType, DomainType>(result.getType()))
       return mergeLatticeValue(fieldRefResult, fieldRefFrom);
     walkGroundTypes(type_cast<FIRRTLType>(result.getType()),
                     [&](uint64_t fieldID, auto, auto) {
@@ -316,7 +316,8 @@ struct IMConstPropPass
 
   void markInvalidValueOp(InvalidValueOp invalid);
   void markAggregateConstantOp(AggregateConstantOp constant);
-  void markInstanceOp(InstanceOp instance);
+  void markInstanceLike(FInstanceLike instance);
+  void markInstanceTarget(FInstanceLike instance, Operation *op);
   void markObjectOp(ObjectOp object);
   template <typename OpTy>
   void markConstantValueOp(OpTy op);
@@ -452,7 +453,7 @@ LatticeValue IMConstPropPass::getExtendedLatticeValue(FieldRef value,
     return result;
 
   // No extOrTrunc for property types.  Return what we have.
-  if (isa<PropertyType>(destType))
+  if (isa<PropertyType, DomainType>(destType))
     return result;
 
   auto constant = result.getConstant();
@@ -512,7 +513,7 @@ void IMConstPropPass::markBlockExecutable(Block *block) {
             [&](auto aggConstOp) { markAggregateConstantOp(aggConstOp); })
         .Case<InvalidValueOp>(
             [&](auto invalid) { markInvalidValueOp(invalid); })
-        .Case<InstanceOp>([&](auto instance) { markInstanceOp(instance); })
+        .Case<FInstanceLike>([&](auto instance) { markInstanceLike(instance); })
         .Case<ObjectOp>([&](auto obj) { markObjectOp(obj); })
         .Case<MemOp>([&](auto mem) { markMemOp(mem); })
         .Case<LayerBlockOp>(
@@ -560,7 +561,7 @@ void IMConstPropPass::markBlockExecutable(Block *block) {
         if (!firrtlType)
           continue;
         // Special-handle PropertyType's, walkGroundTypes doesn't support.
-        if (type_isa<PropertyType>(firrtlType)) {
+        if (type_isa<PropertyType, DomainType>(firrtlType)) {
           fieldRefToUsers[fieldRef].push_back(&op);
           continue;
         }
@@ -612,19 +613,28 @@ void IMConstPropPass::markInvalidValueOp(InvalidValueOp invalid) {
   markOverdefined(invalid.getResult());
 }
 
-/// Instances have no operands, so they are visited exactly once when their
-/// enclosing block is marked live.  This sets up the def-use edges for ports.
-void IMConstPropPass::markInstanceOp(InstanceOp instance) {
-  // Get the module being reference or a null pointer if this is an extmodule.
-  Operation *op = instance.getReferencedModule(*instanceGraph);
+/// Instance-like ops have no operands, so they are visited exactly once their
+/// enclosing block is marked live. This sets up the def-use edge for ports.
+void IMConstPropPass::markInstanceLike(FInstanceLike instance) {
+  for (auto moduleName :
+       instance.getReferencedModuleNamesAttr().getAsRange<StringAttr>()) {
+    auto *node = instanceGraph->lookup(moduleName);
+    Operation *op = node->getModule().getOperation();
+    markInstanceTarget(instance, op);
+  }
+}
 
+/// Set up propagation between instance-like op and once possible target
+/// module.
+void IMConstPropPass::markInstanceTarget(FInstanceLike instance,
+                                         Operation *op) {
   // If this is an extmodule, just remember that any results and inouts are
   // overdefined.
   if (!isa<FModuleOp>(op)) {
     auto module = dyn_cast<FModuleLike>(op);
-    for (size_t resultNo = 0, e = instance.getNumResults(); resultNo != e;
+    for (size_t resultNo = 0, e = instance.getNumPorts(); resultNo != e;
          ++resultNo) {
-      auto portVal = instance.getResult(resultNo);
+      auto portVal = instance->getResult(resultNo);
       // If this is an input to the extmodule, we can ignore it.
       if (module.getPortDirection(resultNo) == Direction::In)
         continue;
@@ -634,22 +644,21 @@ void IMConstPropPass::markInstanceOp(InstanceOp instance) {
     }
     return;
   }
-
   // Otherwise this is a defined module.
   auto fModule = cast<FModuleOp>(op);
   markBlockExecutable(fModule.getBodyBlock());
 
   // Ok, it is a normal internal module reference.  Populate
   // resultPortToInstanceResultMapping, and forward any already-computed values.
-  for (size_t resultNo = 0, e = instance.getNumResults(); resultNo != e;
+  for (size_t resultNo = 0, e = instance.getNumPorts(); resultNo != e;
        ++resultNo) {
-    auto instancePortVal = instance.getResult(resultNo);
+    auto instancePortVal = instance->getResult(resultNo);
     // If this is an input to the instance, it will
     // get handled when any connects to it are processed.
     if (fModule.getPortDirection(resultNo) == Direction::In)
       continue;
 
-    // Otherwise we have a result from the instance.  We need to forward results
+    // Otherwise we have a result from the instance. We need to forward results
     // from the body to this instance result's SSA value, so remember it.
     BlockArgument modulePortVal = fModule.getArgument(resultNo);
 
@@ -769,27 +778,27 @@ void IMConstPropPass::visitConnectLike(FConnectLike connect,
 
     // Driving an instance argument port drives the corresponding argument
     // of the referenced module.
-    if (auto instance = dest.getDefiningOp<InstanceOp>()) {
+    if (auto instance = dest.getDefiningOp<FInstanceLike>()) {
       // Update the dest, when its an instance op.
       mergeLatticeValue(fieldRefDestConnected, srcValue);
-      auto mod = instance.getReferencedModule<FModuleOp>(*instanceGraph);
-      if (!mod)
-        return;
 
-      BlockArgument modulePortVal = mod.getArgument(dest.getResultNumber());
+      for (auto moduleName :
+           instance.getReferencedModuleNamesAttr().getAsRange<StringAttr>()) {
+        auto *node = instanceGraph->lookup(moduleName);
+        auto mod = dyn_cast<FModuleOp>(node->getModule().getOperation());
+        if (!mod)
+          continue;
 
-      return mergeLatticeValue(
-          FieldRef(modulePortVal, fieldRefDestConnected.getFieldID()),
-          srcValue);
+        BlockArgument modulePortVal = mod.getArgument(dest.getResultNumber());
+        mergeLatticeValue(
+            FieldRef(modulePortVal, fieldRefDestConnected.getFieldID()),
+            srcValue);
+      }
+      return;
     }
 
-    // Driving a memory result is ignored because these are always treated
-    // as overdefined.
-    if (dest.getDefiningOp<MemOp>())
-      return;
-
-    // For now, don't support const prop into object fields.
-    if (isa_and_nonnull<ObjectSubfieldOp>(dest.getDefiningOp()))
+    // Skip unsupported ops that are already marked as overdefined.
+    if (isa_and_nonnull<MemOp, ObjectSubfieldOp>(dest.getDefiningOp()))
       return;
 
     connect.emitError("connectlike operation unhandled by IMConstProp")
@@ -1060,8 +1069,9 @@ void IMConstPropPass::rewriteModuleBody(FModuleOp module) {
         auto dropIfDead = [&](Operation *op, const Twine &debugPrefix) {
           if (op->use_empty() &&
               (wouldOpBeTriviallyDead(op) || isDeletableWireOrRegOrNode(op))) {
-            LLVM_DEBUG(
-                { logger.getOStream() << debugPrefix << " : " << op << "\n"; });
+            LLVM_DEBUG({
+              logger.getOStream() << debugPrefix << " : " << *op << "\n";
+            });
             ++numErasedOp;
             op->erase();
             return true;

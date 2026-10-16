@@ -22,6 +22,7 @@
 #include "circt/Support/SymCache.h"
 
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -128,7 +129,8 @@ public:
 LogicalResult NullSourceOpLowering::matchAndRewrite(
     NullSourceOp nullop, OpAdaptor adaptor,
     ConversionPatternRewriter &rewriter) const {
-  auto innerType = cast<ChannelType>(nullop.getOut().getType()).getInner();
+  auto chanType = cast<ChannelType>(nullop.getOut().getType());
+  auto innerType = chanType.getInner();
   Location loc = nullop.getLoc();
   int64_t width = hw::getBitWidth(innerType);
   if (width == -1)
@@ -139,79 +141,23 @@ LogicalResult NullSourceOpLowering::matchAndRewrite(
   auto zero =
       hw::ConstantOp::create(rewriter, loc, rewriter.getIntegerType(width), 0);
   auto typedZero = hw::BitcastOp::create(rewriter, loc, innerType, zero);
-  auto wrap = WrapValidReadyOp::create(rewriter, loc, typedZero, valid);
-  wrap->setAttr("name", rewriter.getStringAttr("nullsource"));
-  rewriter.replaceOp(nullop, {wrap.getChanOutput()});
+
+  if (chanType.getSignaling() == ChannelSignaling::ValidOnly) {
+    auto wrap = WrapValidOnlyOp::create(rewriter, loc, typedZero, valid);
+    wrap->setAttr("name", rewriter.getStringAttr("nullsource"));
+    rewriter.replaceOp(nullop, {wrap.getChanOutput()});
+  } else {
+    auto wrap = WrapValidReadyOp::create(rewriter, loc, typedZero, valid);
+    wrap->setAttr("name", rewriter.getStringAttr("nullsource"));
+    rewriter.replaceOp(nullop, {wrap.getChanOutput()});
+  }
   return success();
 }
 
 namespace {
-/// Eliminate back-to-back wrap-unwraps to reduce the number of ESI channels.
-struct RemoveWrapUnwrap : public ConversionPattern {
-public:
-  RemoveWrapUnwrap(MLIRContext *context)
-      : ConversionPattern(MatchAnyOpTypeTag(), /*benefit=*/1, context) {}
-
-  LogicalResult
-  matchAndRewrite(Operation *op, ArrayRef<Value> operands,
-                  ConversionPatternRewriter &rewriter) const override {
-    Value valid, ready, data;
-    WrapValidReadyOp wrap = dyn_cast<WrapValidReadyOp>(op);
-    UnwrapValidReadyOp unwrap = dyn_cast<UnwrapValidReadyOp>(op);
-    if (wrap) {
-      if (ChannelType::hasNoConsumers(wrap.getChanOutput())) {
-        auto c1 = hw::ConstantOp::create(rewriter, wrap.getLoc(),
-                                         rewriter.getI1Type(), 1);
-        rewriter.replaceOp(wrap, {nullptr, c1});
-        return success();
-      }
-
-      if (!ChannelType::hasOneConsumer(wrap.getChanOutput()))
-        return rewriter.notifyMatchFailure(
-            wrap, "This conversion only supports wrap-unwrap back-to-back. "
-                  "Wrap didn't have exactly one use.");
-      if (!(unwrap = dyn_cast<UnwrapValidReadyOp>(
-                ChannelType::getSingleConsumer(wrap.getChanOutput())
-                    ->getOwner())))
-        return rewriter.notifyMatchFailure(
-            wrap, "This conversion only supports wrap-unwrap back-to-back. "
-                  "Could not find 'unwrap'.");
-
-      data = operands[0];
-      valid = operands[1];
-      ready = unwrap.getReady();
-    } else if (unwrap) {
-      Operation *defOp = operands[0].getDefiningOp();
-      if (!defOp)
-        return rewriter.notifyMatchFailure(
-            unwrap, "unwrap input is not defined by an op");
-      wrap = dyn_cast<WrapValidReadyOp>(defOp);
-      if (!wrap)
-        return rewriter.notifyMatchFailure(
-            operands[0].getDefiningOp(),
-            "This conversion only supports wrap-unwrap back-to-back. "
-            "Could not find 'wrap'.");
-      valid = wrap.getValid();
-      data = wrap.getRawInput();
-      ready = operands[1];
-    } else {
-      return failure();
-    }
-
-    if (!ChannelType::hasOneConsumer(wrap.getChanOutput()))
-      return rewriter.notifyMatchFailure(wrap, [](Diagnostic &d) {
-        d << "This conversion only supports wrap-unwrap back-to-back. "
-             "Wrap didn't have exactly one use.";
-      });
-    rewriter.replaceOp(wrap, {nullptr, ready});
-    rewriter.replaceOp(unwrap, {data, valid});
-    return success();
-  }
-};
-} // anonymous namespace
-
-namespace {
-/// Eliminate snoop operations in wrap-unwrap pairs.
+/// Eliminate snoop operations by extracting signals from wrap operations.
+/// After ESI ports lowering, channels always come from wraps and are consumed
+/// by unwraps (or have no consumers). This pattern leverages that invariant.
 struct RemoveSnoopOp : public OpConversionPattern<SnoopValidReadyOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
@@ -226,28 +172,41 @@ public:
     auto wrap = dyn_cast<WrapValidReadyOp>(defOp);
     if (!wrap)
       return rewriter.notifyMatchFailure(
-          defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                 "Could not find 'wrap'.");
+          defOp, "Snoop input must be a wrap.vr operation");
+
+    // Get valid and data directly from the wrap
+    Value valid = wrap.getValid();
+    Value data = wrap.getRawInput();
+
+    // For ready: check if there's an unwrap consumer
+    Value ready;
     auto *unwrapOpOperand =
         ChannelType::getSingleConsumer(wrap.getChanOutput());
-    if (!unwrapOpOperand)
-      return rewriter.notifyMatchFailure(
-          defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                 "Could sole consumer.");
-    auto unwrap = dyn_cast<UnwrapValidReadyOp>(unwrapOpOperand->getOwner());
-    if (!unwrap)
-      return rewriter.notifyMatchFailure(
-          defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                 "Could not find 'unwrap'.");
-    rewriter.replaceOp(
-        op, {wrap.getValid(), unwrap.getReady(), wrap.getRawInput()});
+
+    if (unwrapOpOperand &&
+        isa<UnwrapValidReadyOp>(unwrapOpOperand->getOwner())) {
+      // There's an unwrap - use its ready signal
+      auto unwrap = cast<UnwrapValidReadyOp>(unwrapOpOperand->getOwner());
+      ready = unwrap.getReady();
+    } else {
+      // No consumer: synthesize a constant false ready signal
+      // (nothing is ready to consume this channel)
+      assert(!unwrapOpOperand &&
+             "Expected no consumer or consumer should be an unwrap");
+      ready = hw::ConstantOp::create(rewriter, op.getLoc(),
+                                     rewriter.getI1Type(), 0);
+    }
+
+    rewriter.replaceOp(op, {valid, ready, data});
     return success();
   }
 };
 } // anonymous namespace
 
 namespace {
-/// Eliminate snoop transaction operations in wrap-unwrap pairs.
+/// Eliminate snoop transaction operations by extracting signals from wrap
+/// operations. After ESI ports lowering, channels always come from wraps
+/// and are consumed by unwraps (or have no consumers).
 struct RemoveSnoopTransactionOp
     : public OpConversionPattern<SnoopTransactionOp> {
 public:
@@ -263,55 +222,81 @@ public:
 
     // Handle ValidReady signaling
     if (auto wrapVR = dyn_cast<WrapValidReadyOp>(defOp)) {
+      Value data = wrapVR.getRawInput();
+      Value valid = wrapVR.getValid();
+
+      // Find ready signal
+      Value ready;
       auto *unwrapOpOperand =
           ChannelType::getSingleConsumer(wrapVR.getChanOutput());
-      if (!unwrapOpOperand)
-        return rewriter.notifyMatchFailure(
-            defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                   "Could not find sole consumer.");
-      auto unwrapVR = dyn_cast<UnwrapValidReadyOp>(unwrapOpOperand->getOwner());
-      if (!unwrapVR)
-        return rewriter.notifyMatchFailure(
-            defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                   "Could not find 'unwrap'.");
+
+      if (unwrapOpOperand &&
+          isa<UnwrapValidReadyOp>(unwrapOpOperand->getOwner())) {
+        // There's an unwrap - use its ready signal
+        auto unwrapVR = cast<UnwrapValidReadyOp>(unwrapOpOperand->getOwner());
+        ready = unwrapVR.getReady();
+      } else {
+        // No consumer: transaction never happens (valid && false)
+        assert(!unwrapOpOperand &&
+               "Expected no consumer or consumer should be an unwrap");
+        ready = hw::ConstantOp::create(rewriter, op.getLoc(),
+                                       rewriter.getI1Type(), 0);
+      }
 
       // Create transaction signal as valid AND ready
-      auto validAndReady = comb::AndOp::create(
-          rewriter, op.getLoc(), wrapVR.getValid(), unwrapVR.getReady());
+      auto transaction =
+          comb::AndOp::create(rewriter, op.getLoc(), valid, ready);
 
-      rewriter.replaceOp(op, {validAndReady, wrapVR.getRawInput()});
+      rewriter.replaceOp(op, {transaction, data});
       return success();
     }
 
     // Handle FIFO signaling
     if (auto wrapFIFO = dyn_cast<WrapFIFOOp>(defOp)) {
+      Value data = wrapFIFO.getData();
+      Value empty = wrapFIFO.getEmpty();
+
+      // Find rden signal
+      Value rden;
       auto *unwrapOpOperand =
           ChannelType::getSingleConsumer(wrapFIFO.getChanOutput());
-      if (!unwrapOpOperand)
-        return rewriter.notifyMatchFailure(
-            defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                   "Could not find sole consumer.");
-      auto unwrapFIFO = dyn_cast<UnwrapFIFOOp>(unwrapOpOperand->getOwner());
-      if (!unwrapFIFO)
-        return rewriter.notifyMatchFailure(
-            defOp, "This conversion only supports wrap-unwrap back-to-back. "
-                   "Could not find 'unwrap'.");
+
+      if (unwrapOpOperand && isa<UnwrapFIFOOp>(unwrapOpOperand->getOwner())) {
+        // There's an unwrap - use its rden signal
+        auto unwrapFIFO = cast<UnwrapFIFOOp>(unwrapOpOperand->getOwner());
+        rden = unwrapFIFO.getRden();
+      } else {
+        // No consumer: never reading
+        assert(!unwrapOpOperand &&
+               "Expected no consumer or consumer should be an unwrap");
+        rden = hw::ConstantOp::create(rewriter, op.getLoc(),
+                                      rewriter.getI1Type(), 0);
+      }
 
       // Create transaction signal as !empty AND rden
       auto notEmpty = comb::XorOp::create(
-          rewriter, op.getLoc(), wrapFIFO.getEmpty(),
+          rewriter, op.getLoc(), empty,
           hw::ConstantOp::create(rewriter, op.getLoc(),
                                  rewriter.getBoolAttr(true)));
-      auto transaction = comb::AndOp::create(rewriter, op.getLoc(), notEmpty,
-                                             unwrapFIFO.getRden());
+      auto transaction =
+          comb::AndOp::create(rewriter, op.getLoc(), notEmpty, rden);
 
-      rewriter.replaceOp(op, {transaction, wrapFIFO.getData()});
+      rewriter.replaceOp(op, {transaction, data});
+      return success();
+    }
+
+    // Handle ValidOnly signaling
+    if (auto wrapVO = dyn_cast<WrapValidOnlyOp>(defOp)) {
+      Value data = wrapVO.getRawInput();
+      Value valid = wrapVO.getValid();
+      // For ValidOnly, transaction == valid (always ready, no backpressure).
+      rewriter.replaceOp(op, {valid, data});
       return success();
     }
 
     return rewriter.notifyMatchFailure(
-        defOp, "This conversion only supports wrap-unwrap back-to-back for "
-               "ValidReady and FIFO signaling.");
+        defOp,
+        "Snoop input must be a wrap.vr, wrap.fifo, or wrap.vo operation");
   }
 };
 } // anonymous namespace
@@ -339,96 +324,6 @@ struct ESItoHWPass : public circt::esi::impl::LowerESItoHWBase<ESItoHWPass> {
   void runOnOperation() override;
 };
 } // anonymous namespace
-
-namespace {
-/// Lower a `wrap.iface` to `wrap.vr` by extracting the wires then feeding the
-/// new `wrap.vr`.
-struct WrapInterfaceLower : public OpConversionPattern<WrapSVInterfaceOp> {
-public:
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(WrapSVInterfaceOp wrap, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const final;
-};
-} // anonymous namespace
-
-LogicalResult
-WrapInterfaceLower::matchAndRewrite(WrapSVInterfaceOp wrap, OpAdaptor adaptor,
-                                    ConversionPatternRewriter &rewriter) const {
-  auto operands = adaptor.getOperands();
-  if (operands.size() != 1)
-    return rewriter.notifyMatchFailure(wrap, [&operands](Diagnostic &d) {
-      d << "wrap.iface has 1 argument. Got " << operands.size() << "operands";
-    });
-  auto sinkModport = dyn_cast<GetModportOp>(operands[0].getDefiningOp());
-  if (!sinkModport)
-    return failure();
-  auto ifaceInstance =
-      dyn_cast<InterfaceInstanceOp>(sinkModport.getIface().getDefiningOp());
-  if (!ifaceInstance)
-    return failure();
-
-  auto loc = wrap.getLoc();
-  auto validSignal = ReadInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                                   ESIHWBuilder::validStr);
-  Value dataSignal;
-  dataSignal = ReadInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                             ESIHWBuilder::dataStr);
-  auto wrapVR =
-      WrapValidReadyOp::create(rewriter, loc, dataSignal, validSignal);
-  AssignInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                  ESIHWBuilder::readyStr, wrapVR.getReady());
-  rewriter.replaceOp(wrap, {wrapVR.getChanOutput()});
-  return success();
-}
-
-namespace {
-/// Lower an unwrap interface to just extract the wires and feed them into an
-/// `unwrap.vr`.
-struct UnwrapInterfaceLower : public OpConversionPattern<UnwrapSVInterfaceOp> {
-public:
-  UnwrapInterfaceLower(MLIRContext *ctxt) : OpConversionPattern(ctxt) {}
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(UnwrapSVInterfaceOp wrap, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const final;
-};
-} // anonymous namespace
-
-LogicalResult UnwrapInterfaceLower::matchAndRewrite(
-    UnwrapSVInterfaceOp unwrap, OpAdaptor adaptor,
-    ConversionPatternRewriter &rewriter) const {
-  auto operands = adaptor.getOperands();
-  if (operands.size() != 2)
-    return rewriter.notifyMatchFailure(unwrap, [&operands](Diagnostic &d) {
-      d << "Unwrap.iface has 2 arguments. Got " << operands.size()
-        << "operands";
-    });
-
-  auto sourceModport = dyn_cast<GetModportOp>(operands[1].getDefiningOp());
-  if (!sourceModport)
-    return failure();
-  auto ifaceInstance =
-      dyn_cast<InterfaceInstanceOp>(sourceModport.getIface().getDefiningOp());
-  if (!ifaceInstance)
-    return failure();
-
-  auto loc = unwrap.getLoc();
-  auto readySignal = ReadInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                                   ESIHWBuilder::readyStr);
-  auto unwrapVR =
-      UnwrapValidReadyOp::create(rewriter, loc, operands[0], readySignal);
-  AssignInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                  ESIHWBuilder::validStr, unwrapVR.getValid());
-
-  AssignInterfaceSignalOp::create(rewriter, loc, ifaceInstance,
-                                  ESIHWBuilder::dataStr,
-                                  unwrapVR.getRawOutput());
-  rewriter.eraseOp(unwrap);
-  return success();
-}
 
 namespace {
 /// Lower `CosimEndpointOp` ops to a SystemVerilog extern module and a Capnp
@@ -725,7 +620,8 @@ LogicalResult CosimManifestLowering::matchAndRewrite(
 
   // Declare external module.
   Attribute params[] = {
-      ParamDeclAttr::get("COMPRESSED_MANIFEST_SIZE", rewriter.getI32Type())};
+      ParamDeclAttr::get("COMPRESSED_MANIFEST_SIZE", rewriter.getI32Type()),
+      ParamDeclAttr::get("ESI_VERSION", rewriter.getI32Type())};
   PortInfo ports[] = {
       {{rewriter.getStringAttr("compressed_manifest"),
         rewriter.getType<hw::ArrayType>(
@@ -760,11 +656,15 @@ LogicalResult CosimManifestLowering::matchAndRewrite(
         auto manifest = sv::ReadInOutOp::create(rewriter, loc, manifestLogic);
 
         // Then instantiate the external module.
-        hw::InstanceOp::create(rewriter, loc, cosimManifestExternModule,
-                               "__manifest", ArrayRef<Value>({manifest}),
-                               rewriter.getArrayAttr({ParamDeclAttr::get(
-                                   "COMPRESSED_MANIFEST_SIZE",
-                                   rewriter.getI32IntegerAttr(bytes.size()))}));
+        hw::InstanceOp::create(
+            rewriter, loc, cosimManifestExternModule, "__manifest",
+            ArrayRef<Value>({manifest}),
+            rewriter.getArrayAttr({
+                ParamDeclAttr::get("COMPRESSED_MANIFEST_SIZE",
+                                   rewriter.getI32IntegerAttr(bytes.size())),
+                ParamDeclAttr::get("ESI_VERSION",
+                                   rewriter.getI32IntegerAttr(esiApiVersion)),
+            }));
       });
 
   rewriter.setInsertionPoint(op);
@@ -774,6 +674,88 @@ LogicalResult CosimManifestLowering::matchAndRewrite(
   rewriter.eraseOp(op);
   return success();
 }
+
+/// Returns true if `type` is an ESI channel or an aggregate (e.g. array,
+/// struct) that contains a channel somewhere within it.
+static bool typeContainsChannel(Type type) {
+  return type.walk([](ChannelType) { return WalkResult::interrupt(); })
+      .wasInterrupted();
+}
+
+/// Greedily canonicalize every op whose type involves an ESI channel. This
+/// hopefully removes all channel ops: channel-typed aggregates (e.g.
+/// hw.array_create/ array_get over channels) fold away, exposing adjacent
+/// wrap/unwrap pairs that the wrap/unwrap canonicalizers then merge. A greedy
+/// rewrite is used (rather than a dialect conversion) because this requires
+/// folding, DCE, and iterating to a fixpoint, none of which the conversion
+/// driver does.
+static void canonicalizeChannelOps(Operation *top, MLIRContext *ctxt) {
+  SmallVector<Operation *> channelOps;
+  DenseSet<OperationName> seenOpNames;
+  RewritePatternSet canonPatterns(ctxt);
+  top->walk([&](Operation *op) {
+    if (!llvm::any_of(op->getResultTypes(), typeContainsChannel) &&
+        !llvm::any_of(op->getOperandTypes(), typeContainsChannel))
+      return;
+    channelOps.push_back(op);
+    if (std::optional<mlir::RegisteredOperationName> info =
+            op->getRegisteredInfo();
+        info && seenOpNames.insert(op->getName()).second)
+      info->getCanonicalizationPatterns(canonPatterns, ctxt);
+  });
+  mlir::GreedyRewriteConfig config;
+  config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
+  (void)mlir::applyOpPatternsGreedily(
+      channelOps, mlir::FrozenRewritePatternSet(std::move(canonPatterns)),
+      config);
+}
+
+/// Returns true if any of `types` is or contains an ESI channel.
+static bool anyTypeContainsChannel(TypeRange types) {
+  return llvm::any_of(types, typeContainsChannel);
+}
+
+/// Verify that no ESI channel ops or channel-typed values remain under `top`,
+/// which the channel lowering is responsible for removing. Returns true if all
+/// channels were removed; otherwise emits diagnostics on a handful of offenders
+/// (rather than all of them) and returns false.
+static bool verifyNoChannelsRemain(Operation *top, MLIRContext *ctxt) {
+  constexpr unsigned maxReported = 10;
+  unsigned numReported = 0;
+  auto *esiDialect = ctxt->getLoadedDialect<ESIDialect>();
+  top->walk([&](Operation *op) {
+    // Ops marked OperatesOnESITypes (e.g. the window wrap/unwrap ops)
+    // operate on ESI types and are lowered by a later pass.
+    if (op->hasTrait<OperatesOnESITypes>())
+      return WalkResult::advance();
+
+    // Other ESI ops must have been lowered away by now.
+    if (op->getDialect() == esiDialect) {
+      op->emitError("lower-esi-to-hw left behind a channel operation");
+      if (++numReported >= maxReported)
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    }
+
+    // Channel types should have been fully lowered away, even if they're buried
+    // inside aggregates. Look for any type that contains a channel anywhere
+    // within it: results, operands, and block arguments (e.g. module ports,
+    // which may not appear as an operand if they are unused).
+    bool hasChannelType = anyTypeContainsChannel(op->getResultTypes()) ||
+                          anyTypeContainsChannel(op->getOperandTypes());
+    for (Region &region : op->getRegions())
+      for (Block &block : region)
+        hasChannelType |= anyTypeContainsChannel(block.getArgumentTypes());
+    if (hasChannelType) {
+      op->emitError("lower-esi-to-hw left behind a channel-typed value");
+      if (++numReported >= maxReported)
+        return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return numReported == 0;
+}
+
 void ESItoHWPass::runOnOperation() {
   auto top = getOperation();
   auto *ctxt = &getContext();
@@ -800,10 +782,10 @@ void ESItoHWPass::runOnOperation() {
   pass1Target.addLegalDialect<SVDialect>();
   pass1Target.addLegalDialect<seq::SeqDialect>();
   pass1Target.addLegalOp<WrapValidReadyOp, UnwrapValidReadyOp, WrapFIFOOp,
-                         UnwrapFIFOOp, WrapWindow, UnwrapWindow>();
+                         UnwrapFIFOOp, WrapValidOnlyOp, UnwrapValidOnlyOp,
+                         WrapWindow, UnwrapWindow>();
   pass1Target.addLegalOp<SnoopTransactionOp, SnoopValidReadyOp>();
 
-  pass1Target.addIllegalOp<WrapSVInterfaceOp, UnwrapSVInterfaceOp>();
   pass1Target.addIllegalOp<PipelineStageOp>();
   pass1Target.addIllegalOp<CompressedManifestOp>();
 
@@ -811,8 +793,6 @@ void ESItoHWPass::runOnOperation() {
   ESIHWBuilder esiBuilder(top);
   RewritePatternSet pass1Patterns(ctxt);
   pass1Patterns.insert<PipelineStageLowering>(esiBuilder, ctxt);
-  pass1Patterns.insert<WrapInterfaceLower>(ctxt);
-  pass1Patterns.insert<UnwrapInterfaceLower>(ctxt);
   pass1Patterns.insert<CosimToHostLowering>(esiBuilder);
   pass1Patterns.insert<CosimFromHostLowering>(esiBuilder);
   pass1Patterns.insert<NullSourceOpLowering>(ctxt);
@@ -838,7 +818,7 @@ void ESItoHWPass::runOnOperation() {
   pass2Target.addLegalDialect<SVDialect>();
   pass2Target.addIllegalOp<SnoopTransactionOp, SnoopValidReadyOp>();
   pass2Target.addLegalOp<WrapValidReadyOp, UnwrapValidReadyOp, WrapFIFOOp,
-                         UnwrapFIFOOp>();
+                         UnwrapFIFOOp, WrapValidOnlyOp, UnwrapValidOnlyOp>();
   RewritePatternSet pass2Patterns(ctxt);
   pass2Patterns.insert<RemoveSnoopOp>(ctxt);
   pass2Patterns.insert<RemoveSnoopTransactionOp>(ctxt);
@@ -848,20 +828,13 @@ void ESItoHWPass::runOnOperation() {
     return;
   }
 
-  // Lower the channel operations.
-  ConversionTarget pass3Target(*ctxt);
-  pass3Target.addLegalDialect<comb::CombDialect>();
-  pass3Target.addLegalDialect<HWDialect>();
-  pass3Target.addLegalDialect<SVDialect>();
-  pass3Target.addIllegalDialect<ESIDialect>();
-  pass3Target.addLegalOp<WrapWindow, UnwrapWindow>();
+  // Eliminate all channel ops (and channel-typed aggregates) via their
+  // canonicalizers, including merging the adjacent wrap/unwrap pairs.
+  canonicalizeChannelOps(top, ctxt);
 
-  RewritePatternSet pass3Patterns(ctxt);
-  pass3Patterns.insert<CanonicalizerOpLowering<UnwrapFIFOOp>>(ctxt);
-  pass3Patterns.insert<CanonicalizerOpLowering<WrapFIFOOp>>(ctxt);
-  pass3Patterns.insert<RemoveWrapUnwrap>(ctxt);
-  if (failed(
-          applyPartialConversion(top, pass3Target, std::move(pass3Patterns))))
+  // The canonicalizers above are responsible for removing every ESI op and
+  // channel-typed value. Verify that none remain.
+  if (!verifyNoChannelsRemain(top, ctxt))
     signalPassFailure();
 }
 

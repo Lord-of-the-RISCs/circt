@@ -10,6 +10,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifndef CIRCT_DIALECT_RTG_IR_RTGOPS_TD
+#define CIRCT_DIALECT_RTG_IR_RTGOPS_TD
+
 include "mlir/IR/BuiltinTypes.td"
 include "mlir/IR/EnumAttr.td"
 include "mlir/IR/CommonTypeConstraints.td"
@@ -24,6 +27,17 @@ include "circt/Dialect/RTG/IR/RTGAttributes.td"
 include "circt/Dialect/RTG/IR/RTGInterfaces.td"
 include "circt/Dialect/RTG/IR/RTGISAAssemblyInterfaces.td"
 include "circt/Dialect/Emit/EmitOpInterfaces.td"
+include "circt/Dialect/RTG/IR/RTGDialect.td"
+include "circt/Dialect/RTG/IR/RTGTypes.td"
+include "circt/Dialect/RTG/IR/RTGAttributes.td"
+
+// Resource representing the RNG state. Operations that read from or write to
+// the RNG state should declare effects on this resource to prevent CSE and DCE.
+def RNGStateResource : Resource<"RNGStateResource">;
+
+// Abstract resource for RTG mutable-cell memory effects. Used both by the
+// effect handler ops (to anchor resume side effects) and the mutable-cell ops.
+def MutResource : Resource<"MutResource">;
 
 // Base class for the operation in this dialect.
 class RTGOp<string mnemonic, list<Trait> traits = []> :
@@ -50,6 +64,7 @@ def ConstantOp : RTGOp<"constant", [
 def SequenceOp : RTGOp<"sequence", [
   IsolatedFromAbove,
   DeclareOpInterfaceMethods<Symbol, ["getVisibility", "setVisibility"]>,
+  SymbolName,
   SingleBlock,
   NoTerminator,
   HasParent<"mlir::ModuleOp">,
@@ -183,10 +198,69 @@ def InterleaveSequencesOp : RTGOp<"interleave_sequences", [Pure]> {
   let hasFolder = 1;
 }
 
+//===- String Operations --------------------------------------------------===//
+
+def StringConcatOp : RTGOp<"string_concat", [Pure]> {
+  let summary = "concatenate strings";
+  let description = [{
+    This operation concatenates a variadic number of strings into a single
+    string. The operands are concatenated in order, with the first operand
+    becoming the most significant bits of the result.
+  }];
+
+  let arguments = (ins Variadic<StringType>:$strings);
+  let results = (outs StringType:$result);
+
+  let assemblyFormat = "$strings attr-dict";
+
+  let hasFolder = 1;
+}
+
+def IntFormatOp : RTGOp<"int_format", [Pure]> {
+  let summary = "format an integer as a string";
+
+  let arguments = (ins Index:$value);
+  let results = (outs StringType:$result);
+
+  let assemblyFormat = "$value attr-dict";
+
+  let hasFolder = 1;
+}
+
+def ImmediateFormatOp : RTGOp<"immediate_format", [Pure]> {
+  let summary = "convert an immediate to a string";
+  let description = [{
+    This operation converts an immediate value to its string representation.
+    The immediate is formatted as a decimal number.
+  }];
+
+  let arguments = (ins AnySignlessInteger:$value);
+  let results = (outs StringType:$result);
+
+  let assemblyFormat = "$value `:` qualified(type($value)) attr-dict";
+
+  let hasFolder = 1;
+}
+
+def RegisterFormatOp : RTGOp<"register_format", [Pure]> {
+  let summary = "convert a register to its name as a string";
+  let description = [{
+    This operation converts a register to its assembly name as a string.
+    The string representation is obtained from the register's assembly format.
+  }];
+
+  let arguments = (ins RegisterTypeInterface:$value);
+  let results = (outs StringType:$result);
+
+  let assemblyFormat = "$value `:` qualified(type($value)) attr-dict";
+
+  let hasFolder = 1;
+}
+
 //===- Label Operations ---------------------------------------------------===//
 
-class LabelDeclBase<string mnemonic,
-                    list<Trait> traits> : RTGOp<mnemonic, traits> {
+def LabelUniqueDeclOp : RTGOp<"label_unique_decl", []> {
+  let summary = "declares a unique label for an instruction sequence";
   let description = [{
     Declares a label that can then be placed by an `rtg.label` operation in an
     instruction sequence, passed on to sequences via their arguments, and used
@@ -194,32 +268,44 @@ class LabelDeclBase<string mnemonic,
     directly as an operand of an instruction or by casting it to a value
     representing an immediate.
 
-    The format string may contain placeholders of the form `{i}` where `i`
-    refers to the i-th element in `args`.
-    The declared label is uniqued by the compiler to no collide with any other
-    label declarations.
+    The provided 'name' value is used as a prefix for the unique label name.
   }];
 
-  // TODO: 'args' can be generalized to more types
-  let arguments = (ins StrAttr:$formatString, Variadic<Index>:$args);
-
-  let assemblyFormat = [{
-    $formatString (`,` $args^)? attr-dict
-  }];
-}
-
-def LabelDeclOp : LabelDeclBase<"label_decl", [Pure]> {
-  let summary = "declares a label for an instruction sequence";
-  let results = (outs LabelType:$label);
-
-  let hasFolder = 1;
-}
-
-def LabelUniqueDeclOp : LabelDeclBase<"label_unique_decl", []> {
-  let summary = "declares a unique label for an instruction sequence";
+  let arguments = (ins StringType:$namePrefix);
   let results = (outs Res<LabelType, "", [MemAlloc]>:$label);
 
+  let assemblyFormat = "$namePrefix attr-dict";
+}
+
+def StringToLabelOp : RTGOp<"string_to_label", [Pure]> {
+  let summary = "converts a string to a label";
+  let description = [{
+    This operation converts a string to a label. The label name is not uniqued
+    and it is the user's responsibility to ensure that the label name is valid
+    in the target assembly.
+  }];
+
+  let arguments = (ins StringType:$string);
+  let results = (outs LabelType:$label);
+
+  let assemblyFormat = "$string attr-dict";
+
   let hasFolder = 1;
+}
+
+def StringToASCIIArrayOp : RTGOp<"string_to_ascii_array", [Pure]> {
+  let summary = "converts a string to an array of 8-bit ASCII immediates";
+  let description = [{
+    This operation decomposes a string into an array of 8-bit immediates, one
+    per byte, in the same order as the string. No NULL terminator is appended.
+  }];
+
+  let arguments = (ins StringType:$string);
+  let results = (outs ArrayTypeOf<I8>:$result);
+
+  let assemblyFormat = "$string `:` qualified(type($result)) attr-dict";
+
+  let hasCanonicalizeMethod = 1;
 }
 
 def LabelVisibilityAttr : I32EnumAttr<"LabelVisibility",
@@ -307,8 +393,8 @@ def SetCreateOp : RTGOp<"set_create", [Pure, SameTypeOperands]> {
 }
 
 def SetSelectRandomOp : RTGOp<"set_select_random", [
-  Pure,
-  TypesMatchWith<"output must be of the element type of input set", 
+  MemoryEffects<[MemRead<RNGStateResource>, MemWrite<RNGStateResource>]>,
+  TypesMatchWith<"output must be of the element type of input set",
                  "set", "output",
                  "llvm::cast<rtg::SetType>($_self).getElementType()">
 ]> {
@@ -440,7 +526,7 @@ def BagCreateOp : RTGOp<"bag_create", [Pure, SameVariadicOperandSize]> {
 }
 
 def BagSelectRandomOp : RTGOp<"bag_select_random", [
-  Pure,
+  MemoryEffects<[MemRead<RNGStateResource>, MemWrite<RNGStateResource>]>,
   TypesMatchWith<"output must be element type of input bag", "bag", "output",
                  "llvm::cast<rtg::BagType>($_self).getElementType()">
 ]> {
@@ -601,6 +687,29 @@ def ArraySizeOp : RTGOp<"array_size", [Pure]> {
   let assemblyFormat = "$array `:` qualified(type($array)) attr-dict";
 }
 
+def ArrayAppendOp : RTGOp<"array_append", [
+  Pure,
+  AllTypesMatch<["array", "result"]>,
+  TypesMatchWith<"element type must match array element type",
+                 "array", "element",
+                 "cast<ArrayType>($_self).getElementType()">,
+]> {
+  let summary = "append an element to an array";
+  let description = [{
+    This operation produces a new array of the same type as the input array with
+    the given element appended at the end. All other values remain the same.
+  }];
+
+  let arguments = (ins ArrayType:$array, AnyType:$element);
+  let results = (outs ArrayType:$result);
+
+  let assemblyFormat = [{
+    $array `,` $element `:` qualified(type($array)) attr-dict
+  }];
+
+  let hasCanonicalizeMethod = 1;
+}
+
 //===- Tuple Operations ---------------------------------------------------===//
 
 def TupleCreateOp : RTGOp<"tuple_create", [
@@ -633,7 +742,9 @@ def TupleExtractOp : RTGOp<"tuple_extract", [
 
 //===- Integer Operations -------------------------------------------------===//
 
-def RandomNumberInRangeOp : RTGOp<"random_number_in_range", []> {
+def RandomNumberInRangeOp : RTGOp<"random_number_in_range", [
+  MemoryEffects<[MemRead<RNGStateResource>, MemWrite<RNGStateResource>]>
+]> {
   let summary = "returns a number uniformly at random within the given range";
   let description = [{
     This operation computes a random number based on a uniform distribution
@@ -654,7 +765,7 @@ def RandomNumberInRangeOp : RTGOp<"random_number_in_range", []> {
 def CommentOp : RTGOp<"comment", []> {
   let summary = "emit a comment in instruction stream";
 
-  let arguments = (ins StrAttr:$comment);
+  let arguments = (ins StringType:$comment);
 
   let assemblyFormat = "$comment attr-dict";
 }
@@ -675,32 +786,43 @@ def ConstraintOp : RTGOp<"constraint", []> {
   let arguments = (ins I1:$condition);
 
   let assemblyFormat = "$condition attr-dict";
+
+  let hasCanonicalizeMethod = 1;
 }
 
-//===- ISA Register Handling Operations -----------------------------------===//
-
-def VirtualRegisterOp : RTGOp<"virtual_reg", [
-  DeclareOpInterfaceMethods<InferTypeOpInterface>,
+def RandomScopeOp : RTGOp<"random_scope", [
+  NoRegionArguments,
+  MemoryEffects<[MemRead<RNGStateResource>, MemWrite<RNGStateResource>]>,
+  RecursiveMemoryEffects,
+  SingleBlockImplicitTerminator<"rtg::YieldOp">,
 ]> {
-  let summary = "returns a value representing a virtual register";
+  let summary = "introduce a new scope for randomization";
   let description = [{
-    This operation creates a value representing a virtual register. The
-    'allowedRegisters' attribute specifies the concrete registers that may be
-    chosen during register allocation.
+    This operation introduces a new scope for randomization. This is useful to
+    isolate randomization such that the same sequence of operations in the
+    parent scope yields the same RNG results despite operations being added in
+    this scope.
+
+    The optional seed attribute can be used to fix the RNG seed of this scope
+    such that changes in the parent region do not affect the RNG results in this
+    scope. This attribute is intended for internal uses (e.g., regression
+    tests) and not exposed to the frontend user.
   }];
 
-  // ArrayAttr of RegisterAttrInterfaces
-  let arguments = (ins VirtualRegisterConfigAttr:$allowedRegs);
-  let results = (outs Res<RegisterTypeInterface, "", [MemAlloc]>:$result);
+  let arguments = (ins OptionalAttr<IndexAttr>:$seed);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$bodyRegion);
 
-  let assemblyFormat = "$allowedRegs attr-dict";
+  let assemblyFormat = [{
+    (`seed` $seed^)? attr-dict-with-keyword (`:` type($results)^)? $bodyRegion
+  }];
 }
 
 //===- Test Specification Operations --------------------------------------===//
 
 def TestOp : RTGOp<"test", [
   IsolatedFromAbove,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
   SingleBlock,
   NoTerminator,
   Emittable,
@@ -741,8 +863,11 @@ def TestOp : RTGOp<"test", [
     very end.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name, StrAttr:$templateName,
-      TypeAttrOf<DictType>:$targetType, OptionalAttr<SymbolNameAttr>:$target);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    StrAttr:$templateName,
+    TypeAttrOf<DictType>:$targetType, OptionalAttr<SymbolNameAttr>:$target);
   let regions = (region SizedRegion<1>:$bodyRegion);
 
   let hasCustomAssemblyFormat = 1;
@@ -759,13 +884,13 @@ def TestSuccessOp : RTGOp<"test.success", []> {
 def TestFailureOp : RTGOp<"test.failure", []> {
   let summary = "exit the test and report failure";
 
-  let arguments = (ins StrAttr:$errorMessage);
+  let arguments = (ins StringType:$errorMessage);
   let assemblyFormat = "$errorMessage attr-dict";
 }
 
 def TargetOp : RTGOp<"target", [
   IsolatedFromAbove,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
   NoRegionArguments,
   SingleBlockImplicitTerminator<"rtg::YieldOp">,
   HasParent<"mlir::ModuleOp">
@@ -781,8 +906,10 @@ def TargetOp : RTGOp<"target", [
     priviledge modes, available memories, etc.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name,
-                       TypeAttrOf<DictType>:$target);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    TypeAttrOf<DictType>:$target);
   let regions = (region SizedRegion<1>:$bodyRegion);
 
   let assemblyFormat = [{
@@ -805,6 +932,7 @@ def ValidateOp : RTGOp<"validate", [
   AllTypesMatch<["defaultValue", "value"]>,
   AllTypesMatch<["defaultUsedValues", "elseValues", "values"]>,
   AttrSizedOperandSegments,
+  DeclareOpInterfaceMethods<RegisterAllocationOpInterface>,
 ]> {
   let summary = "validate the value in the given resource";
   let description = [{
@@ -886,7 +1014,7 @@ def IntToImmediateOp : RTGISAOp<"int_to_immediate", [Pure]> {
   }];
 
   let arguments = (ins Index:$input);
-  let results = (outs ImmediateType:$result);
+  let results = (outs AnySignlessInteger:$result);
 
   let assemblyFormat = "$input `:` qualified(type($result)) attr-dict";
 }
@@ -902,8 +1030,8 @@ def ConcatImmediateOp : RTGISAOp<"concat_immediate", [
     becoming the most significant bits of the result.
   }];
 
-  let arguments = (ins Variadic<ImmediateType>:$operands);
-  let results = (outs ImmediateType:$result);
+  let arguments = (ins Variadic<AnySignlessInteger>:$operands);
+  let results = (outs AnySignlessInteger:$result);
 
   let assemblyFormat = "$operands `:` qualified(type($operands)) attr-dict";
 
@@ -919,14 +1047,60 @@ def SliceImmediateOp : RTGISAOp<"slice_immediate", [Pure]> {
     immediate's width.
   }];
 
-  let arguments = (ins ImmediateType:$input, I32Attr:$lowBit);
-  let results = (outs ImmediateType:$result);
+  let arguments = (ins AnySignlessInteger:$input, I32Attr:$lowBit);
+  let results = (outs AnySignlessInteger:$result);
 
   let assemblyFormat = [{
     $input `from` $lowBit `:`
     qualified(type($input)) `->` qualified(type($result)) attr-dict
   }];
   
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+//===- ISA Register Handling Operations -----------------------------------===//
+
+def VirtualRegisterOp : RTGOp<"virtual_reg", [
+  DeclareOpInterfaceMethods<InferTypeOpInterface>,
+]> {
+  let summary = "returns a value representing a virtual register";
+  let description = [{
+    This operation creates a value representing a virtual register. The
+    'allowedRegisters' attribute specifies the concrete registers that may be
+    chosen during register allocation.
+  }];
+
+  // ArrayAttr of RegisterAttrInterfaces
+  let arguments = (ins VirtualRegisterConfigAttr:$allowedRegs);
+  let results = (outs Res<RegisterTypeInterface, "", [MemAlloc]>:$result);
+
+  let assemblyFormat = "$allowedRegs attr-dict";
+}
+
+def RegisterToIndexOp : RTGISAOp<"register_to_index", [Pure]> {
+  let summary = "convert a register to its class index";
+
+  let arguments = (ins RegisterTypeInterface:$reg);
+  let results = (outs Index:$index);
+
+  let assemblyFormat = "$reg `:` type($reg) attr-dict";
+  let hasFolder = 1;
+}
+
+def IndexToRegisterOp : RTGISAOp<"index_to_register", [Pure]> {
+  let summary = "convert an index to a register";
+  let description = [{
+    This operation converts an index to the register with matching class index.
+    The index must refer to a valid register index. Invalid indices are
+    (immediate) UB.
+  }];
+
+  let arguments = (ins Index:$index);
+  let results = (outs RegisterTypeInterface:$reg);
+
+  let assemblyFormat = "$index `:` type($reg) attr-dict";
+
   let hasVerifier = 1;
   let hasFolder = 1;
 }
@@ -997,7 +1171,7 @@ def MemoryBaseAddressOp : RTGISAOp<"memory_base_address", [
   }];
 
   let arguments = (ins MemoryType:$memory);
-  let results = (outs ImmediateType:$result);
+  let results = (outs AnySignlessInteger:$result);
 
   let assemblyFormat = "$memory `:` qualified(type($memory)) attr-dict";
 }
@@ -1018,3 +1192,155 @@ def SpaceOp : RTGISAOp<"space", []> {
 
   let assemblyFormat = "$size attr-dict";
 }
+
+def StringDataOp : RTGISAOp<"string_data", []> {
+  let summary = "reserve a string";
+  let description = [{
+    Always appends a zero character (\00).
+  }];
+
+  let arguments = (ins StringType:$data);
+
+  let assemblyFormat = "$data attr-dict";
+}
+
+def SegmentKindAttr : I32EnumAttr<"SegmentKind", "kind of segment", [
+  I32EnumAttrCase<"Data", 0, "data">,
+  I32EnumAttrCase<"Text", 1, "text">
+]> {
+  let cppNamespace = "::circt::rtg";
+}
+
+def SegmentOp : RTGISAOp<"segment", [
+  SingleBlock,
+  NoTerminator,
+  NoRegionArguments,
+]> {
+  let summary = "defines a new segment";
+
+  let arguments = (ins SegmentKindAttr:$kind);
+  let regions = (region SizedRegion<1>:$bodyRegion);
+
+  let assemblyFormat = "$kind attr-dict-with-keyword $bodyRegion";
+}
+
+//===- Algebraic Effect Handler Operations --------------------------------===//
+
+def EffectOp : RTGOp<"effect", [
+  SymbolName, SymbolVisibility, Symbol,
+  HasParent<"mlir::ModuleOp">,
+]> {
+  let summary = "algebraic effect signature";
+  let description = [{
+    Declares a named effect with its input and result types.  At most one
+    `rtg.effect` with a given name may exist in a module.
+
+    Example:
+    ```mlir
+    rtg.effect @choose : (!rtg.set<index>) -> index
+    rtg.effect @log_value : (index) -> none
+    ```
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    TypeAttrOf<FunctionType>:$function_type);
+
+  let assemblyFormat = "$sym_name `:` $function_type attr-dict";
+}
+
+def WithHandlersOp : RTGOp<"with_handlers", [
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+  RecursiveMemoryEffects,
+]> {
+  let summary = "install algebraic effect handlers for a protected body region";
+  let description = [{
+    Establishes a set of algebraic effect handlers that are active during
+    elaboration of the `body` region.  Every `rtg.perform` in the body (or
+    transitively in sequences it calls) dispatches to the innermost enclosing
+    handler for the matching effect symbol.
+
+    The `effects` array attribute contains one `FlatSymbolRefAttr` per handled
+    effect.  There must be exactly one handler region for each entry in
+    `effects`.  Each handler region has block arguments equal to the effect's
+    input types followed by a trailing `!rtg.continuation<R>` where `R` is the
+    effect's result type.
+
+    All regions are terminated by `rtg.yield`.
+
+    Example:
+    ```mlir
+    rtg.with_handlers {
+      handle @choose(%s: !rtg.set<index>, %k: !rtg.continuation<index>) {
+        %sel = rtg.set_select_random %s : !rtg.set<index>
+        rtg.resume %k, %sel : !rtg.continuation<index>, index
+        rtg.yield
+      }
+      do {
+        %result = rtg.perform @choose(%set) : (!rtg.set<index>) -> index
+        rtg.yield
+      }
+    }
+    ```
+  }];
+
+  let arguments = (ins ArrayAttr:$effects);
+  let regions   = (region SizedRegion<1>:$body,
+                          VariadicRegion<SizedRegion<1>>:$handlerRegions);
+
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
+def PerformOp : RTGOp<"perform", [
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+]> {
+  let summary = "perform an algebraic effect";
+  let description = [{
+    Suspends the current elaboration frame and dispatches to the innermost
+    handler installed by an enclosing `rtg.with_handlers` for `$effect`.  If no
+    handler is in scope, elaboration fails with a diagnostic.
+
+    Example:
+    ```mlir
+    %winner = rtg.perform @choose(%regs) : (!rtg.set<index>) -> index
+    rtg.perform @log_value(%winner) : (index) -> none
+    ```
+  }];
+
+  let arguments = (ins FlatSymbolRefAttr:$effect,
+                       Variadic<AnyType>:$operands);
+  let results   = (outs Optional<AnyType>:$result);
+
+  let hasCustomAssemblyFormat = 1;
+}
+
+def ResumeOp : RTGOp<"resume", [
+  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+]> {
+  let summary = "resume a continuation, optionally providing its return value";
+  let description = [{
+    Resumes the continuation `%k`, optionally passing a return value.
+    `Write<MutResource>` prevents DCE of a resume whose side effects are
+    the point of the operation.
+
+    Example:
+    ```mlir
+    rtg.resume %k, %v   // continuation expects index
+    rtg.resume %k       // continuation expects none (void effect)
+    ```
+  }];
+
+  let arguments = (ins ContinuationType:$continuation,
+                       Optional<AnyType>:$value);
+
+  let assemblyFormat = [{
+    $continuation (`,` $value^)? attr-dict `:` type($continuation)
+    (`,` type($value)^)?
+  }];
+  let hasVerifier = 1;
+}
+
+#endif // CIRCT_DIALECT_RTG_IR_RTGOPS_TD

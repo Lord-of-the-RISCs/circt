@@ -3,7 +3,7 @@
 // Trivial drive forwarding.
 // CHECK-LABEL: @Trivial
 hw.module @Trivial(in %u: i42) {
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -38,7 +38,7 @@ hw.module @Trivial(in %u: i42) {
 // CHECK-LABEL: @ReconvergentControlFlow
 hw.module @ReconvergentControlFlow(in %u: i42, in %bool: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -66,7 +66,7 @@ hw.module @ReconvergentControlFlow(in %u: i42, in %bool: i1) {
 // CHECK-LABEL: @DriveMerging
 hw.module @DriveMerging(in %u: i42, in %v: i42) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -104,7 +104,7 @@ hw.module @DriveMerging(in %u: i42, in %v: i42) {
 // CHECK-LABEL: @CompleteDefinitionOnSubset
 hw.module @CompleteDefinitionOnSubset(in %u: i42, in %bool: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[UNDEF:%.+]] = hw.constant 0 : i42
@@ -135,7 +135,7 @@ hw.module @CompleteDefinitionOnSubset(in %u: i42, in %bool: i1) {
 hw.module @IncompleteDefinitionOnSubset(in %u: i42, in %bool: i1) {
   // CHECK-NEXT: %true = hw.constant true
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: %false = hw.constant false
@@ -165,7 +165,7 @@ hw.module @IncompleteDefinitionOnSubset(in %u: i42, in %bool: i1) {
 // wait.
 // CHECK-LABEL: @InsertProbeBlocks
 hw.module @InsertProbeBlocks(in %u: i42) {
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[TMP:%.+]] = llhd.prb %a
@@ -189,7 +189,7 @@ hw.module @InsertProbeBlocks(in %u: i42) {
 // their signals.
 // CHECK-LABEL: @DontInsertDriveBlocksForProbes
 hw.module @DontInsertDriveBlocksForProbes(in %u: i42, in %bool: i1) {
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: llhd.prb %a
@@ -214,8 +214,8 @@ hw.module @DontInsertDriveBlocksForProbes(in %u: i42, in %bool: i1) {
 // CHECK-LABEL: @MultipleDrivesConverging
 hw.module @MultipleDrivesConverging(in %u: i42, in %v: i42) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
-  %b = llhd.sig %v : i42
+  %a = llhd.sig %u : <i42>
+  %b = llhd.sig %v : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -255,9 +255,9 @@ hw.module @MultipleDrivesConverging(in %u: i42, in %v: i42) {
 hw.module @ProbeDriveChains() {
   %0 = llhd.constant_time <0ns, 0d, 1e>
   %c0_i42 = hw.constant 0 : i42
-  %x = llhd.sig %c0_i42 : i42
-  %y = llhd.sig %c0_i42 : i42
-  %z = llhd.sig %c0_i42 : i42
+  %x = llhd.sig %c0_i42 : <i42>
+  %y = llhd.sig %c0_i42 : <i42>
+  %z = llhd.sig %c0_i42 : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[TMP:%.+]] = llhd.prb %x
@@ -288,14 +288,14 @@ hw.module @TrackDriveCondition(in %u: i42, in %v: i42) {
   // CHECK: %true = hw.constant true
   %0 = llhd.constant_time <0ns, 0d, 1e>
   %c0_i42 = hw.constant 0 : i42
-  %a = llhd.sig %c0_i42 : i42
-  %b = llhd.sig %c0_i42 : i42
-  %c = llhd.sig %c0_i42 : i42
+  %a = llhd.sig %c0_i42 : <i42>
+  %b = llhd.sig %c0_i42 : <i42>
+  %c = llhd.sig %c0_i42 : <i42>
   // CHECK: llhd.process
   llhd.process {
+    // CHECK-NEXT: [[C:%.+]] = llhd.prb %c
     // CHECK-NEXT: %false = hw.constant false
     // CHECK-NEXT: [[B:%.+]] = llhd.prb %b
-    // CHECK-NEXT: [[C:%.+]] = llhd.prb %c
     // CHECK-NOT: llhd.drv
     llhd.drv %a, %u after %0 : i42
     // CHECK-NEXT: cf.br ^bb2(%u, [[B]], %false, [[C]] : i42, i42, i1, i42)
@@ -334,7 +334,7 @@ hw.module @TrackDriveCondition(in %u: i42, in %v: i42) {
 // CHECK-LABEL: @DefinitionsThroughLoops
 hw.module @DefinitionsThroughLoops() {
   %c0_i42 = hw.constant 0 : i42
-  %a = llhd.sig %c0_i42 : i42
+  %a = llhd.sig %c0_i42 : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
@@ -357,7 +357,7 @@ hw.module @DefinitionsThroughLoops() {
 hw.module @ReadModifyWriteLoop(in %u: i42) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
   %c0_i42 = hw.constant 0 : i42
-  %a = llhd.sig %c0_i42 : i42
+  %a = llhd.sig %c0_i42 : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
@@ -389,7 +389,7 @@ hw.module @ReadModifyWriteLoop(in %u: i42) {
 // CHECK-LABEL: @OnlyConsiderUsesInRegionForPromotability
 hw.module @OnlyConsiderUsesInRegionForPromotability(in %u: i42) {
   %c0_i42 = hw.constant 0 : i42
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     func.call @use_ref_i42(%a) : (!llhd.ref<i42>) -> ()
@@ -417,8 +417,8 @@ hw.module @OnlyConsiderUsesInRegionForPromotability(in %u: i42) {
 hw.module @CaptureAcrossWaits(in %u: i42, in %bool: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
   %c0_i42 = hw.constant 0 : i42
-  %a = llhd.sig %c0_i42 : i42
-  %b = llhd.sig %c0_i42 : i42
+  %a = llhd.sig %c0_i42 : <i42>
+  %b = llhd.sig %c0_i42 : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
@@ -458,7 +458,7 @@ hw.module @CaptureAcrossWaits(in %u: i42, in %bool: i1) {
 // CHECK-LABEL: @ConditionalDrives
 hw.module @ConditionalDrives(in %u: i42, in %v: i42, in %q: i1, in %r: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: llhd.constant_time
@@ -511,7 +511,7 @@ hw.module @ConditionalDrives(in %u: i42, in %v: i42, in %q: i1, in %r: i1) {
 // CHECK-LABEL: @MultipleConditionalDrives
 hw.module @MultipleConditionalDrives(in %u: i42, in %v: i42, in %w: i42, in %q: i1, in %r: i1, in %s: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // Conditional drives following non-conditional drives should create
   // multiplexers to modify the value forwarded as a reaching definition.
   // CHECK: llhd.process
@@ -589,7 +589,7 @@ hw.module @MultipleConditionalDrives(in %u: i42, in %v: i42, in %w: i42, in %q: 
 hw.module @DelayedDrives(in %u: i42, in %v: i42, in %bool: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
   %1 = llhd.constant_time <0ns, 1d, 0e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // Delayed drives after blocking drives persist.
   // CHECK: llhd.process
   llhd.process {
@@ -643,7 +643,7 @@ hw.module @DelayedDrives(in %u: i42, in %v: i42, in %bool: i1) {
 // CHECK-LABEL: @DelayedConditionalDrives
 hw.module @DelayedConditionalDrives(in %u: i42, in %v: i42, in %w: i42, in %q: i1, in %r: i1, in %s: i1) {
   %0 = llhd.constant_time <0ns, 1d, 0e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -663,7 +663,7 @@ hw.module @DelayedConditionalDrives(in %u: i42, in %v: i42, in %w: i42, in %q: i
 // CHECK-LABEL: @BasicProjectionProbe
 hw.module @BasicProjectionProbe(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.sig.array_get
@@ -686,7 +686,7 @@ hw.module @BasicProjectionProbe(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) 
 // CHECK-LABEL: @BasicProjectionDrive
 hw.module @BasicProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -711,7 +711,7 @@ hw.module @BasicProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) 
 // CHECK-LABEL: @ConditionalProjectionDrive
 hw.module @ConditionalProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %w: i42, in %i: i2, in %q: i1, in %r: i1, in %s: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.sig.array_get
@@ -771,7 +771,7 @@ hw.module @ConditionalProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %w
 // CHECK-LABEL: @DelayedProjectionDrive
 hw.module @DelayedProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
   %0 = llhd.constant_time <0ns, 1d, 0e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
@@ -788,7 +788,7 @@ hw.module @DelayedProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2
 // CHECK-LABEL: @ProjectionThroughBlockArg
 hw.module @ProjectionThroughBlockArg(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     %1 = llhd.sig.array_get %a[%i] : <!hw.array<4xi42>>
@@ -808,7 +808,7 @@ hw.module @ProjectionThroughBlockArg(in %u: !hw.array<4xi42>, in %v: i42, in %i:
 // CHECK-LABEL: @MultipleArrayGetsSameIndex
 hw.module @MultipleArrayGetsSameIndex(in %u: !hw.array<4xi42>, in %v: i42, in %w: i42, in %i: i2) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<4xi42>
+  %a = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
     // Two separate array_gets for the same index
@@ -843,7 +843,7 @@ hw.module @NestedArrayGet3D(
   in %v: i42, in %i: i3, in %j: i3, in %k: i3
 ) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.array<5xarray<6xarray<7xi42>>>
+  %a = llhd.sig %u : <!hw.array<5xarray<6xarray<7xi42>>>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
@@ -872,7 +872,7 @@ hw.module @NestedArrayGet3D(
 // CHECK-LABEL: @BasicSigExtract
 hw.module @BasicSigExtract(in %u: i42, in %v: i10, in %i: i6, in %q: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -911,7 +911,7 @@ hw.module @BasicSigExtract(in %u: i42, in %v: i10, in %i: i6, in %q: i1) {
 // CHECK-LABEL: @BasicStructExtract
 hw.module @BasicStructExtract(in %u: !hw.struct<f: i42>, in %v: i42, in %q: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.struct<f: i42>
+  %a = llhd.sig %u : <!hw.struct<f: i42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -937,7 +937,7 @@ hw.module @BasicStructExtract(in %u: !hw.struct<f: i42>, in %v: i42, in %q: i1) 
 // CHECK-LABEL: @CombCreateDynamicInject
 hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : i42
+  %a = llhd.sig %u : <i42>
 
   // offset = 0
   // CHECK: llhd.process
@@ -1015,16 +1015,18 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   }
 }
 
+func.func private @use_i8(%arg0: i8)
 func.func private @use_i42(%arg0: i42)
 func.func private @use_ref_i42(%arg0: !llhd.ref<i42>)
 func.func private @use_array_i42(%arg0: !hw.array<4xi42>)
+func.func private @use_union(%arg0: !hw.union<a: i8, b: i8>)
 
 // Regression test that verifies probe is inserted post use.
 // CHECK-LABEL: ProbePostDef
 hw.module @ProbePostDef() {
   %2 = llhd.combinational -> i1 {
     %false = hw.constant false
-    %e = llhd.sig %false : i1
+    %e = llhd.sig %false : <i1>
     %4 = llhd.prb %e : i1
     llhd.yield %4 : i1
   }
@@ -1039,7 +1041,7 @@ hw.module @DominanceTest1() {
   %true = hw.constant true
   %false = hw.constant false
   %3 = llhd.constant_time <0ns, 0d, 1e>
-  %clock_0 = llhd.sig name "clock" %false : i1
+  %clock_0 = llhd.sig name "clock" %false : <i1>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NEXT: [[TMP0:%.+]] = llhd.prb %clock
@@ -1055,7 +1057,7 @@ hw.module @DominanceTest1() {
     // CHECK-NEXT: [[TMP1:%.+]] = llhd.prb %clock
     // CHECK-NEXT: cf.br ^bb1([[TMP1]] : i1)
     %c0_i4 = hw.constant 0 : i4
-    %ready_T = llhd.sig %c0_i4 : i4
+    %ready_T = llhd.sig %c0_i4 : <i4>
     llhd.drv %ready_T, %c0_i4 after %3 : i4
     %6 = llhd.prb %ready_T : i4
     cf.br ^bb1
@@ -1066,7 +1068,7 @@ hw.module @DominanceTest1() {
 // CHECK-LABEL: DominanceTest2
 hw.module @DominanceTest2() {
   %false = hw.constant false
-  %b = llhd.sig %false : i1
+  %b = llhd.sig %false : <i1>
   // CHECK: llhd.combinational
   llhd.combinational {
     // CHECK-NEXT: cf.br ^bb3
@@ -1076,7 +1078,7 @@ hw.module @DominanceTest2() {
     // CHECK-NEXT: cf.br ^bb2
     %0 = llhd.prb %b : i1
     %1 = llhd.constant_time <0ns, 0d, 1e>
-    %g = llhd.sig %false : i1
+    %g = llhd.sig %false : <i1>
     llhd.drv %g, %0 after %1 : i1
     cf.br ^bb2
   ^bb2:
@@ -1092,7 +1094,7 @@ hw.module @DominanceTest2() {
 // CHECK-LABEL: @ProjectionAndDriveInDifferentBlocks
 hw.module @ProjectionAndDriveInDifferentBlocks(in %u: !hw.struct<f: i42>, in %v: i42, in %q: i1) {
   %0 = llhd.constant_time <0ns, 0d, 1e>
-  %a = llhd.sig %u : !hw.struct<f: i42>
+  %a = llhd.sig %u : <!hw.struct<f: i42>>
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
@@ -1122,7 +1124,7 @@ hw.module @LocalSignals(in %u: i42, in %v: i42) {
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.sig
-    %a = llhd.sig %u : i42
+    %a = llhd.sig %u : <i42>
     // CHECK-NOT: llhd.prb
     %1 = llhd.prb %a : i42
     // CHECK-NEXT: call @use_i42(%u)
@@ -1133,6 +1135,394 @@ hw.module @LocalSignals(in %u: i42, in %v: i42) {
     %2 = llhd.prb %a : i42
     // CHECK-NEXT: call @use_i42(%v)
     func.call @use_i42(%2) : (i42) -> ()
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// Make sure all values live across wait terminators are captured as block
+// arguments on the wait. This allows us to more generally handle projections
+// into probes, and values computed from probes.
+// See https://github.com/llvm/circt/pull/9481
+// CHECK-LABEL: @CaptureNonProbeValuesAcrossWait
+hw.module @CaptureNonProbeValuesAcrossWait(in %a: i42, in %b: i42) {
+  llhd.process {
+    // CHECK: [[TMP1:%.+]] = comb.and %b, %b
+    %0 = comb.and %b, %b : i42
+    // CHECK: llhd.wait (%a : i42), ^bb1([[TMP1]] : i42)
+    llhd.wait (%a : i42), ^bb1
+    // CHECK: ^bb1([[TMP2:%.+]]: i42):
+  ^bb1:
+    // CHECK: comb.or [[TMP2]], [[TMP2]]
+    comb.or %0, %0 : i42
+    llhd.halt
+  }
+}
+
+// Values defined after a wait should not be captured across that wait. They may
+// still need to be captured across later waits that their definition dominates.
+// CHECK-LABEL: @CapturePostWaitValueOnlyAcrossDominatedWaits
+hw.module @CapturePostWaitValueOnlyAcrossDominatedWaits(in %a: i42) {
+  %d = llhd.constant_time <1fs, 0d, 0e>
+  llhd.process {
+    // CHECK: llhd.wait delay [[D:%.+]], ^bb1
+    llhd.wait delay %d, ^bb1
+  ^bb1:
+    // CHECK-NEXT: ^bb1:
+    // CHECK-NEXT: [[VALUE:%.+]] = comb.xor %a, %a
+    %v = comb.xor %a, %a : i42
+    // CHECK-NEXT: llhd.wait delay [[D]], ^bb2([[VALUE]] : i42)
+    llhd.wait delay %d, ^bb2
+  ^bb2:
+    // CHECK-NEXT: ^bb2([[CAPTURED:%.+]]: i42):
+    // CHECK-NEXT: call @use_i42([[CAPTURED]])
+    func.call @use_i42(%v) : (i42) -> ()
+    llhd.halt
+  }
+}
+
+// Float signals are promotable; Mem2Reg materializes a floating-point zero
+// default for the merge and forwards the driven value through block arguments,
+// turning the drive into a single conditional drive. Extremely wide aggregate
+// signals still are not promotable since default values would exceed MLIR's
+// IntegerType limit.
+// CHECK-LABEL: @RealSignalDrivePromoted
+hw.module @RealSignalDrivePromoted(in %clk : i1, in %a : f64, in %b : f64) {
+  %0 = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK: %r = llhd.sig %b : <f64>
+  %r = llhd.sig %b : <f64>
+  // CHECK: llhd.process
+  // CHECK: arith.constant 0.000000e+00 : f64
+  // CHECK: ^bb1([[VAL:%.+]]: f64, [[EN:%.+]]: i1):
+  // CHECK:   llhd.drv %r, [[VAL]] after {{%.+}} if [[EN]] : f64
+  // CHECK:   llhd.wait (%clk : i1), ^bb2
+  // CHECK: ^bb2:
+  // CHECK:   cf.br ^bb1(%a, %true : f64, i1)
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%clk : i1), ^bb2
+  ^bb2:
+    llhd.drv %r, %a after %0 : f64
+    cf.br ^bb1
+  }
+}
+
+// CHECK-LABEL: @TooWideSignalNotPromoted
+hw.module @TooWideSignalNotPromoted(
+  in %clk : i1,
+  in %a : !hw.array<2097153xi8>,
+  in %b : !hw.array<2097153xi8>
+) {
+  %0 = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK: %r = llhd.sig %b : <!hw.array<2097153xi8>>
+  %r = llhd.sig %b : <!hw.array<2097153xi8>>
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%clk : i1), ^bb2
+  ^bb2:
+    // CHECK: llhd.drv %r, %a after
+    llhd.drv %r, %a after %0 : !hw.array<2097153xi8>
+    cf.br ^bb1
+  }
+}
+
+// Promote a signal of union type. The SigStructExtractOp is used for both
+// struct and union member access; Mem2Reg must use the appropriate HW ops
+// for unpacking (union_extract) and packing (union_create).
+// CHECK-LABEL: @UnionSignalPromoted
+hw.module @UnionSignalPromoted(in %u : !hw.union<a: i8, b: i8>, in %v : i8, in %q : i1) {
+  %0 = llhd.constant_time <0ns, 0d, 1e>
+  %c0 = hw.constant 0 : i8
+  %init = hw.bitcast %c0 : (i8) -> !hw.union<a: i8, b: i8>
+  %a = llhd.sig %init : <!hw.union<a: i8, b: i8>>
+  // CHECK: llhd.process
+  llhd.process {
+    // Drive the whole union, then project a field.
+    // CHECK-NOT: llhd.drv
+    llhd.drv %a, %u after %0 : !hw.union<a: i8, b: i8>
+    // CHECK-NOT: llhd.sig.struct_extract
+    %1 = llhd.sig.struct_extract %a["a"] : <!hw.union<a: i8, b: i8>>
+    // Conditionally drive the field (tests unpack and pack with unions).
+    // CHECK-NOT: llhd.drv
+    // CHECK-NEXT: [[EXT:%.+]] = hw.union_extract %u["a"]
+    // CHECK-NEXT: [[MUX:%.+]] = comb.mux %q, %v, [[EXT]]
+    // CHECK-NEXT: [[INJ:%.+]] = hw.union_create "a", [[MUX]]
+    llhd.drv %1, %v after %0 if %q : i8
+    // Probe the field (the value should be forwarded through the union).
+    // CHECK-NOT: llhd.prb
+    // CHECK-NEXT: [[READFIELD:%.+]] = hw.union_extract [[INJ]]["a"]
+    %2 = llhd.prb %1 : i8
+    // CHECK-NEXT: call @use_i8([[READFIELD]])
+    func.call @use_i8(%2) : (i8) -> ()
+    // Probe the whole union (should see the union_create result).
+    // CHECK-NOT: llhd.prb
+    %3 = llhd.prb %a : !hw.union<a: i8, b: i8>
+    // CHECK-NEXT: call @use_union([[INJ]])
+    func.call @use_union(%3) : (!hw.union<a: i8, b: i8>) -> ()
+    // CHECK-NEXT: llhd.constant_time
+    // CHECK-NEXT: llhd.drv %a, [[INJ]]
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// Don't promote a signal if a projection op (like sig.array_get) has a nested
+// projection user (like sig.extract) in a different block. Mem2Reg rewrites
+// signal references across block boundaries and would break the projection
+// chain, causing getProjections to encounter a BlockArgument.
+// CHECK-LABEL: @NestedProjectionAcrossBlocks
+hw.module @NestedProjectionAcrossBlocks(in %v : i4) {
+  %t = llhd.constant_time <0ns, 0d, 1e>
+  %d = llhd.constant_time <1ns, 0d, 0e>
+  %true = hw.constant true
+  %c0 = hw.constant 0 : i8
+  %c4 = hw.constant -4 : i3
+  %init = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
+  // CHECK: %mem = llhd.sig
+  %mem = llhd.sig %init : <!hw.array<2xi8>>
+  llhd.process {
+    %e = llhd.sig.array_get %mem[%true] : <!hw.array<2xi8>>
+    llhd.drv %e, %c0 after %t : i8
+    llhd.wait delay %d, ^bb1
+  ^bb1:
+    // This sig.extract is a nested projection of %e, but in a different block.
+    // CHECK: llhd.sig.extract
+    %sub = llhd.sig.extract %e from %c4 : <i8> -> <i4>
+    llhd.drv %sub, %v after %t : i4
+    llhd.halt
+  }
+}
+
+// Don't promote a signal if a projection has multiple drives with different
+// delays. Mem2Reg splits blocking and delta drives into separate slot tracking,
+// but the reaching definition analysis doesn't handle this correctly for
+// projections, causing a "no definition reaches drive" assertion.
+// CHECK-LABEL: @MultiDelayProjectionDrive
+hw.module @MultiDelayProjectionDrive() {
+  %t_eps = llhd.constant_time <0ns, 0d, 1e>
+  %t_delta = llhd.constant_time <0ns, 1d, 0e>
+  %c0 = hw.constant 0 : i8
+  %true = hw.constant true
+  %init = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
+  // CHECK: %sig = llhd.sig
+  %sig = llhd.sig %init : <!hw.array<2xi8>>
+  llhd.process {
+    %e = llhd.sig.array_get %sig[%true] : <!hw.array<2xi8>>
+    // CHECK: llhd.drv
+    llhd.drv %e, %c0 after %t_eps : i8
+    // CHECK: llhd.drv
+    llhd.drv %e, %c0 after %t_delta : i8
+    llhd.halt
+  }
+}
+
+// Same-successor conditional branches appear as duplicate predecessor edges in
+// the CFG. Mem2Reg must update every edge in the terminator, but only once per
+// predecessor terminator, so it does not append duplicate operands without
+// matching block arguments.
+// CHECK-LABEL: @SameSuccessorCondBr
+hw.module @SameSuccessorCondBr(in %clk : i1) {
+  %t_delta = llhd.constant_time <0ns, 1d, 0e>
+  %t_eps = llhd.constant_time <0ns, 0d, 1e>
+  %true = hw.constant true
+  %false = hw.constant false
+  %c0_i32 = hw.constant 0 : i32
+  %c1_i32 = hw.constant 1 : i32
+  %c5_i32 = hw.constant 5 : i32
+  %cnt = llhd.sig %c0_i32 : <i32>
+  %proc:2 = llhd.process -> i1, i1 {
+    cf.br ^bb1(%clk, %c0_i32, %false, %c0_i32, %false, %false, %false : i1, i32, i1, i32, i1, i1, i1)
+  // CHECK: ^bb1({{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i1, {{.*}}: i1, {{.*}}: i32):
+  ^bb1(%0: i1, %1: i32, %2: i1, %3: i32, %4: i1, %5: i1, %6: i1):
+    llhd.drv %cnt, %1 after %t_eps if %2 : i32
+    llhd.drv %cnt, %3 after %t_delta if %4 : i32
+    llhd.wait yield (%5, %6 : i1, i1), (%clk : i1), ^bb2(%0 : i1)
+  ^bb2(%7: i1):
+    %8 = llhd.prb %cnt : i32
+    %9 = comb.xor bin %7, %true : i1
+    %10 = comb.and bin %9, %clk : i1
+    cf.cond_br %10, ^bb3, ^bb1(%clk, %8, %false, %8, %false, %false, %false : i1, i32, i1, i32, i1, i1, i1)
+  ^bb3:
+    %11 = comb.add %8, %c1_i32 : i32
+    %12 = comb.icmp sgt %8, %c5_i32 : i32
+    // CHECK: cf.cond_br {{.*}}, ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32), ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32)
+    cf.cond_br %12, ^bb1(%clk, %c5_i32, %true, %c0_i32, %false, %true, %true : i1, i32, i1, i32, i1, i1, i1), ^bb1(%clk, %8, %false, %11, %true, %false, %false : i1, i32, i1, i32, i1, i1, i1)
+  }
+}
+
+// Test that the following doesn't hang.
+//
+// See: https://github.com/llvm/circt/issues/10314
+//
+// CHECK-LABEL: @Timeout_10314
+hw.module private @Timeout_10314() {
+  %c0_i5 = hw.constant 0 : i5
+  %0 = llhd.constant_time <0ns, 0d, 1e>
+  %c0_i32 = hw.constant 0 : i32
+  %c0_i4 = hw.constant 0 : i4
+  %c0_i8 = hw.constant 0 : i8
+  %false = hw.constant false
+  %c0_i3 = hw.constant 0 : i3
+  %rdptr0 = llhd.sig %c0_i3 : <i3>
+  %rdptr0_dec = llhd.sig %c0_i8 : <i8>
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:  // 2 preds: ^bb0, ^bb7
+    %1 = llhd.prb %rdptr0 : i3
+    %2 = comb.concat %c0_i5, %1 : i5, i3
+    llhd.drv %rdptr0_dec, %2 after %0 : i8
+    cf.br ^bb2
+  ^bb2:  // 2 preds: ^bb1, ^bb6
+    cf.cond_br %false, ^bb3, ^bb7
+  ^bb3:  // pred: ^bb2
+    %3 = llhd.prb %rdptr0 : i3
+    %4 = comb.icmp eq %3, %c0_i3 : i3
+    cf.cond_br %4, ^bb4, ^bb5
+  ^bb4:  // pred: ^bb3
+    cf.br ^bb6
+  ^bb5:  // pred: ^bb3
+    cf.br ^bb6
+  ^bb6:  // 2 preds: ^bb4, ^bb5
+    cf.br ^bb2
+  ^bb7:  // pred: ^bb2
+    llhd.wait (%c0_i3, %c0_i8, %c0_i32, %false, %false, %c0_i3, %c0_i8, %c0_i8, %c0_i4, %c0_i4 : i3, i8, i32, i1, i1, i3, i8, i8, i4, i4), ^bb1
+  }
+  hw.output
+}
+
+// Probe an uninitialized signal after its declaration, even when it is only
+// declared on one branch. Preserve the bits not overwritten by a partial drive.
+// CHECK-LABEL: @UninitializedPartialDrive
+hw.module @UninitializedPartialDrive() {
+  %time = llhd.constant_time <0ns, 0d, 1e>
+  %zero = hw.constant 0 : i12
+  %offset = hw.constant 0 : i5
+  %false = hw.constant false
+  llhd.process {
+    cf.cond_br %false, ^bb1, ^bb2
+  ^bb1:
+    // CHECK: ^bb1:
+    // CHECK-NEXT: %[[SIG:.+]] = llhd.sig : <i32>
+    %sig = llhd.sig : <i32>
+    // CHECK-NEXT: [[INIT:%.+]] = llhd.prb %[[SIG]] : i32
+    // CHECK-NEXT: [[HIGH:%.+]] = comb.extract [[INIT]] from 12 : (i32) -> i20
+    // CHECK-NEXT: [[VALUE:%.+]] = comb.concat [[HIGH]], %c0_i12 : i20, i12
+    %part = llhd.sig.extract %sig from %offset : <i32> -> <i12>
+    // CHECK-NEXT: llhd.constant_time
+    // CHECK-NEXT: llhd.drv %[[SIG]], [[VALUE]]
+    llhd.drv %part, %zero after %time : i12
+    cf.br ^bb2
+  ^bb2:
+    llhd.halt
+  }
+}
+
+// A full write supplies the value needed by a subsequent conditional write,
+// even if the signal has no initializer. No probe is needed.
+// CHECK-LABEL: @UninitializedWrittenBeforeConditionalDrive
+hw.module @UninitializedWrittenBeforeConditionalDrive(in %u: i42, in %v: i42, in %q: i1) {
+  %time = llhd.constant_time <0ns, 0d, 1e>
+  %sig = llhd.sig : <i42>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: [[VALUE:%.+]] = comb.mux %q, %v, %u : i42
+    llhd.drv %sig, %u after %time : i42
+    llhd.drv %sig, %v after %time if %q : i42
+    %value = llhd.prb %sig : i42
+    // CHECK-NEXT: call @use_i42([[VALUE]])
+    func.call @use_i42(%value) : (i42) -> ()
+    // CHECK-NEXT: llhd.constant_time
+    // CHECK-NEXT: llhd.drv %sig, [[VALUE]]
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// A full write also supplies the value for a subsequent partial write. The
+// local signal can be removed without probing its unspecified initial value.
+// CHECK-LABEL: @UninitializedWrittenBeforePartialDrive
+hw.module @UninitializedWrittenBeforePartialDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
+  %time = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK: llhd.process
+  llhd.process {
+    %sig = llhd.sig : <!hw.array<4xi42>>
+    llhd.drv %sig, %u after %time : !hw.array<4xi42>
+    %part = llhd.sig.array_get %sig[%i] : <!hw.array<4xi42>>
+    // CHECK-NEXT: [[VALUE:%.+]] = hw.array_inject %u[%i], %v
+    llhd.drv %part, %v after %time : i42
+    %value = llhd.prb %sig : !hw.array<4xi42>
+    // CHECK-NEXT: call @use_array_i42([[VALUE]])
+    func.call @use_array_i42(%value) : (!hw.array<4xi42>) -> ()
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// Reentering the declaration starts a new signal lifetime. Each iteration
+// must probe the new signal for the value forwarded when the drive is disabled.
+// CHECK-LABEL: @UninitializedConditionalDriveInLoop
+hw.module @UninitializedConditionalDriveInLoop(in %v: i42, in %q: i1, in %again: i1) {
+  %time = llhd.constant_time <0ns, 0d, 1e>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: cf.br ^bb1
+    cf.br ^bb1
+  ^bb1:
+    // CHECK-NEXT: ^bb1:
+    // CHECK-NEXT: %sig = llhd.sig : <i42>
+    %sig = llhd.sig : <i42>
+    // CHECK-NEXT: [[INIT:%.+]] = llhd.prb %sig : i42
+    // CHECK-NEXT: [[VALUE:%.+]] = comb.mux %q, %v, [[INIT]] : i42
+    llhd.drv %sig, %v after %time if %q : i42
+    %value = llhd.prb %sig : i42
+    // CHECK-NEXT: call @use_i42([[VALUE]])
+    func.call @use_i42(%value) : (i42) -> ()
+    cf.cond_br %again, ^bb1, ^bb2
+  ^bb2:
+    llhd.halt
+  }
+}
+
+// A delayed partial drive updates the pending value, while probes still see
+// the starting value. Both values need the read after the local declaration.
+// CHECK-LABEL: @UninitializedDelayedPartialDrive
+hw.module @UninitializedDelayedPartialDrive(in %v: i42, in %i: i2) {
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: %sig = llhd.sig : <!hw.array<4xi42>>
+    %sig = llhd.sig : <!hw.array<4xi42>>
+    // CHECK-NEXT: [[INIT:%.+]] = llhd.prb %sig
+    %part = llhd.sig.array_get %sig[%i] : <!hw.array<4xi42>>
+    // CHECK-NEXT: [[VALUE:%.+]] = hw.array_inject [[INIT]][%i], %v
+    llhd.drv %part, %v after %time : i42
+    %value = llhd.prb %sig : !hw.array<4xi42>
+    // CHECK-NEXT: call @use_array_i42([[INIT]])
+    func.call @use_array_i42(%value) : (!hw.array<4xi42>) -> ()
+    // CHECK-NEXT: [[TIME:%.+]] = llhd.constant_time <0ns, 1d, 0e>
+    // CHECK-NEXT: llhd.drv %sig, [[VALUE]] after [[TIME]]
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// An explicit initializer likewise supplies the starting value for delayed
+// partial writes, so a read of the signal can be forwarded to the initializer.
+// Removing the dead signal and drives must preserve unused module arguments.
+// CHECK-LABEL: @InitializedDelayedPartialDrive
+// CHECK-SAME: (in %u : !hw.array<4xi42>, in %v : i42, in %i : i2)
+hw.module @InitializedDelayedPartialDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) {
+  %time = llhd.constant_time <0ns, 1d, 0e>
+  // CHECK: llhd.process
+  llhd.process {
+    %sig = llhd.sig %u : <!hw.array<4xi42>>
+    %part = llhd.sig.array_get %sig[%i] : <!hw.array<4xi42>>
+    llhd.drv %part, %v after %time : i42
+    %value = llhd.prb %sig : !hw.array<4xi42>
+    // CHECK-NEXT: call @use_array_i42(%u)
+    func.call @use_array_i42(%value) : (!hw.array<4xi42>) -> ()
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }

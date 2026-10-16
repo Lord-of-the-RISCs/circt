@@ -119,6 +119,7 @@ firrtl.module @And(in %in: !firrtl.uint<4>,
                    in %sin: !firrtl.sint<4>,
                    in %zin1: !firrtl.uint<0>,
                    in %zin2: !firrtl.uint<0>,
+                   in %cin: !firrtl.const.uint<4>,
                    out %out: !firrtl.uint<4>,
                    out %out6: !firrtl.uint<6>,
                    out %out5: !firrtl.uint<5>,
@@ -196,6 +197,43 @@ firrtl.module @And(in %in: !firrtl.uint<4>,
   %10 = firrtl.cvt %in : (!firrtl.uint<4>) -> !firrtl.sint<5>
   %11 = firrtl.and %10, %c3_si5 : (!firrtl.sint<5>, !firrtl.sint<5>) -> !firrtl.uint<5>
   firrtl.matchingconnect %out5, %11 : !firrtl.uint<5>
+
+  // Test that this doesn't loop infinitely.
+  %12 = firrtl.and %in, %cin : (!firrtl.uint<4>, !firrtl.const.uint<4>) -> !firrtl.uint<4>
+  firrtl.matchingconnect %out, %12 : !firrtl.uint<4>
+}
+
+// AndOfAsSInt patterns should not crash on non-IntType inputs
+// CHECK-LABEL: firrtl.module @AndOfAsSIntNoCrash
+firrtl.module @AndOfAsSIntNoCrash(
+  in %clock: !firrtl.clock,
+  in %asyncreset: !firrtl.asyncreset,
+  in %sint: !firrtl.sint<4>,
+  in %y: !firrtl.sint<1>,
+  out %out1: !firrtl.uint<1>,
+  out %out2: !firrtl.uint<1>,
+  out %out3: !firrtl.uint<4>
+) {
+  // AndOfAsSIntL pattern should not crash on clock type
+  // CHECK: %[[ASSINT1:.+]] = firrtl.asSInt %clock
+  // CHECK: firrtl.and %[[ASSINT1]], %y
+  %0 = firrtl.asSInt %clock : (!firrtl.clock) -> !firrtl.sint<1>
+  %1 = firrtl.and %0, %y : (!firrtl.sint<1>, !firrtl.sint<1>) -> !firrtl.uint<1>
+  firrtl.matchingconnect %out1, %1 : !firrtl.uint<1>
+
+  // AndOfAsSIntR pattern should not crash on asyncreset type
+  // CHECK: %[[ASSINT2:.+]] = firrtl.asSInt %asyncreset
+  // CHECK: firrtl.and %y, %[[ASSINT2]]
+  %2 = firrtl.asSInt %asyncreset : (!firrtl.asyncreset) -> !firrtl.sint<1>
+  %3 = firrtl.and %y, %2 : (!firrtl.sint<1>, !firrtl.sint<1>) -> !firrtl.uint<1>
+  firrtl.matchingconnect %out2, %3 : !firrtl.uint<1>
+
+  // AndOfAsSIntL/R patterns should match on SInt.
+  // CHECK: %[[ASUINT:.+]] = firrtl.asUInt %sint
+  // CHECK: firrtl.matchingconnect %out3, %[[ASUINT]]
+  %4 = firrtl.asSInt %sint : (!firrtl.sint<4>) -> !firrtl.sint<4>
+  %5 = firrtl.and %4, %sint : (!firrtl.sint<4>, !firrtl.sint<4>) -> !firrtl.uint<4>
+  firrtl.matchingconnect %out3, %5 : !firrtl.uint<4>
 }
 
 // CHECK-LABEL: firrtl.module @Or
@@ -204,6 +242,7 @@ firrtl.module @Or(in %in: !firrtl.uint<4>,
                   in %sin: !firrtl.sint<4>,
                   in %zin1: !firrtl.uint<0>,
                   in %zin2: !firrtl.uint<0>,
+                  in %cin: !firrtl.const.uint<4>,
                   out %out: !firrtl.uint<4>,
                   out %out6: !firrtl.uint<6>,
                   out %outz: !firrtl.uint<0>) {
@@ -263,6 +302,9 @@ firrtl.module @Or(in %in: !firrtl.uint<4>,
   %9 = firrtl.or %in6, %8  : (!firrtl.uint<6>, !firrtl.uint<6>) -> !firrtl.uint<6>
   firrtl.connect %out6, %9 : !firrtl.uint<6>, !firrtl.uint<6>
 
+  // Test that this doesn't loop infinitely.
+  %10 = firrtl.or %in, %cin : (!firrtl.uint<4>, !firrtl.const.uint<4>) -> !firrtl.uint<4>
+  firrtl.matchingconnect %out, %10 : !firrtl.uint<4>
 }
 
 // CHECK-LABEL: firrtl.module @Xor
@@ -271,6 +313,7 @@ firrtl.module @Xor(in %in: !firrtl.uint<4>,
                    in %sin: !firrtl.sint<4>,
                    in %zin1: !firrtl.uint<0>,
                    in %zin2: !firrtl.uint<0>,
+                   in %cin: !firrtl.const.uint<4>,
                    out %out: !firrtl.uint<4>,
                    out %out6: !firrtl.uint<6>,
                    out %outz: !firrtl.uint<0>) {
@@ -316,6 +359,9 @@ firrtl.module @Xor(in %in: !firrtl.uint<4>,
   %9 = firrtl.xor %in6, %8  : (!firrtl.uint<6>, !firrtl.uint<6>) -> !firrtl.uint<6>
   firrtl.connect %out6, %9 : !firrtl.uint<6>, !firrtl.uint<6>
 
+  // Test that this doesn't loop infinitely.
+  %10 = firrtl.xor %in, %cin : (!firrtl.uint<4>, !firrtl.const.uint<4>) -> !firrtl.uint<4>
+  firrtl.matchingconnect %out, %10 : !firrtl.uint<4>
 }
 
 // CHECK-LABEL: firrtl.module @Not
@@ -499,6 +545,42 @@ firrtl.module @Cat(in %in4: !firrtl.uint<4>,
   %tcast = firrtl.asUInt %sin4 : (!firrtl.sint<4>) -> !firrtl.uint<4>
   %11 = firrtl.cat %tcast, %tcast : (!firrtl.uint<4>, !firrtl.uint<4>) -> !firrtl.uint<8>
   firrtl.matchingconnect %outu8, %11 : !firrtl.uint<8>
+}
+
+// Regression test: CatCast pattern should not crash on non-IntType inputs
+// CHECK-LABEL: firrtl.module @CatCastNoCrash
+firrtl.module @CatCastNoCrash(
+  in %clock: !firrtl.clock,
+  in %asyncreset: !firrtl.asyncreset,
+  in %sint: !firrtl.sint<4>,
+  out %out1: !firrtl.uint<2>,
+  out %out2: !firrtl.uint<2>,
+  out %out3: !firrtl.uint<8>
+) {
+  // CatCast pattern should not crash on clock type
+  // CHECK: %[[ASUINT1:.+]] = firrtl.asUInt %clock
+  // CHECK: %[[ASUINT2:.+]] = firrtl.asUInt %clock
+  // CHECK: firrtl.cat %[[ASUINT1]], %[[ASUINT2]]
+  %0 = firrtl.asUInt %clock : (!firrtl.clock) -> !firrtl.uint<1>
+  %1 = firrtl.asUInt %clock : (!firrtl.clock) -> !firrtl.uint<1>
+  %2 = firrtl.cat %0, %1 : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<2>
+  firrtl.matchingconnect %out1, %2 : !firrtl.uint<2>
+
+  // CatCast pattern should not crash on asyncreset type
+  // CHECK: %[[ASUINT3:.+]] = firrtl.asUInt %asyncreset
+  // CHECK: %[[ASUINT4:.+]] = firrtl.asUInt %asyncreset
+  // CHECK: firrtl.cat %[[ASUINT3]], %[[ASUINT4]]
+  %3 = firrtl.asUInt %asyncreset : (!firrtl.asyncreset) -> !firrtl.uint<1>
+  %4 = firrtl.asUInt %asyncreset : (!firrtl.asyncreset) -> !firrtl.uint<1>
+  %5 = firrtl.cat %3, %4 : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<2>
+  firrtl.matchingconnect %out2, %5 : !firrtl.uint<2>
+
+  // CatCast pattern should match on SInt.
+  // CHECK: firrtl.cat %sint, %sint
+  %6 = firrtl.asUInt %sint : (!firrtl.sint<4>) -> !firrtl.uint<4>
+  %7 = firrtl.asUInt %sint : (!firrtl.sint<4>) -> !firrtl.uint<4>
+  %8 = firrtl.cat %6, %7 : (!firrtl.uint<4>, !firrtl.uint<4>) -> !firrtl.uint<8>
+  firrtl.matchingconnect %out3, %8 : !firrtl.uint<8>
 }
 
 // CHECK-LABEL: firrtl.module @Bits
@@ -2279,16 +2361,17 @@ firrtl.module @adds_narrow(out %out1: !firrtl.sint<7>, out %out2: !firrtl.sint<7
   firrtl.matchingconnect %out3, %add3 : !firrtl.sint<7>
 }
 
+// Unsigned subtraction must not be narrowed: a negative difference would be
+// zero-extended and lose its high bits.
 // CHECK-LABEL: @sub_narrow
-// CHECK-NEXT: %[[add1:.+]] = firrtl.sub %in1, %in2 : (!firrtl.uint<4>, !firrtl.uint<2>) -> !firrtl.uint<5>
-// CHECK-NEXT: %[[pad1:.+]] = firrtl.pad %[[add1]], 7 : (!firrtl.uint<5>) -> !firrtl.uint<7>
-// CHECK-NEXT: %[[add2:.+]] = firrtl.sub %in1, %in2 : (!firrtl.uint<4>, !firrtl.uint<2>) -> !firrtl.uint<5>
-// CHECK-NEXT: %[[pad2:.+]] = firrtl.pad %[[add2]], 7 : (!firrtl.uint<5>) -> !firrtl.uint<7>
-// CHECK-NEXT: %[[add3:.+]] = firrtl.sub %in1, %in2 : (!firrtl.uint<4>, !firrtl.uint<2>) -> !firrtl.uint<5>
-// CHECK-NEXT: %[[pad3:.+]] = firrtl.pad %[[add3]], 7 : (!firrtl.uint<5>) -> !firrtl.uint<7>
-// CHECK-NEXT: firrtl.matchingconnect %out1, %[[pad1]]
-// CHECK-NEXT: firrtl.matchingconnect %out2, %[[pad2]]
-// CHECK-NEXT: firrtl.matchingconnect %out3, %[[pad3]]
+// CHECK-NEXT: %[[t1:.+]] = firrtl.pad %in1, 6 : (!firrtl.uint<4>) -> !firrtl.uint<6>
+// CHECK-NEXT: %[[t2:.+]] = firrtl.pad %in2, 6 : (!firrtl.uint<2>) -> !firrtl.uint<6>
+// CHECK-NEXT: %[[add1:.+]] = firrtl.sub %[[t1]], %[[t2]] : (!firrtl.uint<6>, !firrtl.uint<6>) -> !firrtl.uint<7>
+// CHECK-NEXT: %[[add2:.+]] = firrtl.sub %in1, %[[t2]] : (!firrtl.uint<4>, !firrtl.uint<6>) -> !firrtl.uint<7>
+// CHECK-NEXT: %[[add3:.+]] = firrtl.sub %[[t1]], %in2 : (!firrtl.uint<6>, !firrtl.uint<2>) -> !firrtl.uint<7>
+// CHECK-NEXT: firrtl.matchingconnect %out1, %[[add1]]
+// CHECK-NEXT: firrtl.matchingconnect %out2, %[[add2]]
+// CHECK-NEXT: firrtl.matchingconnect %out3, %[[add3]]
 firrtl.module @sub_narrow(out %out1: !firrtl.uint<7>, out %out2: !firrtl.uint<7>, out %out3: !firrtl.uint<7>, in %in1: !firrtl.uint<4>, in %in2: !firrtl.uint<2>) {
   %t1 = firrtl.pad %in1, 6 : (!firrtl.uint<4>) -> !firrtl.uint<6>
   %t2 = firrtl.pad %in2, 6 : (!firrtl.uint<2>) -> !firrtl.uint<6>
@@ -2424,6 +2507,19 @@ firrtl.module @MuxCanon(in %c1: !firrtl.uint<1>, in %c2: !firrtl.uint<1>, in %d1
   // CHECK: firrtl.cat %d1, %[[mux1]]
   // CHECK: %[[mux2:.*]] = firrtl.mux(%c2, %d1, %d3)
   // CHECK: firrtl.cat %[[mux2]], %d2
+}
+
+// See: https://github.com/llvm/circt/issues/10528
+// CHECK-LABEL: firrtl.module @MuxCanon10528
+firrtl.module @MuxCanon10528(in %cond: !firrtl.uint<1>, out %out: !firrtl.clock) {
+  %c0_ui1 = firrtl.constant 0 : !firrtl.uint<1>
+  %clk = firrtl.asClock %c0_ui1 : (!firrtl.uint<1>) -> !firrtl.clock
+  %n0 = firrtl.node %clk : !firrtl.clock
+  %n1 = firrtl.node %clk {name = "n1"} : !firrtl.clock
+  %0 = firrtl.mux(%cond, %n0, %n1) : (!firrtl.uint<1>, !firrtl.clock, !firrtl.clock) -> !firrtl.clock
+  firrtl.matchingconnect %out, %0 : !firrtl.clock
+  // CHECK: %[[CLK:.+]] = firrtl.specialconstant 0 : !firrtl.clock
+  // CHECK: firrtl.matchingconnect %out, %[[CLK]]
 }
 
 // CHECK-LABEL: firrtl.module @MuxShorten
@@ -2583,6 +2679,49 @@ firrtl.module @issue1142(in %cond: !firrtl.uint<1>, out %z: !firrtl.uint) {
   firrtl.connect %z, %1 : !firrtl.uint, !firrtl.uint
   firrtl.connect %z, %3 : !firrtl.uint, !firrtl.uint
   firrtl.connect %z, %4 : !firrtl.uint, !firrtl.uint
+}
+
+// CHECK-LABEL: firrtl.module @MuxConstantSelectAggregate
+firrtl.module @MuxConstantSelectAggregate(
+  in %va: !firrtl.vector<uint<8>, 2>,
+  in %vb: !firrtl.vector<uint<8>, 2>,
+  in %ba: !firrtl.bundle<a: uint<1>, b: uint<8>>,
+  in %bb: !firrtl.bundle<a: uint<1>, b: uint<8>>,
+  out %v0: !firrtl.vector<uint<8>, 2>,
+  out %v1: !firrtl.vector<uint<8>, 2>,
+  out %b0: !firrtl.bundle<a: uint<1>, b: uint<8>>,
+  out %b1: !firrtl.bundle<a: uint<1>, b: uint<8>>
+) {
+  %c0_ui1 = firrtl.constant 0 : !firrtl.uint<1>
+  %c1_ui1 = firrtl.constant 1 : !firrtl.uint<1>
+
+  // CHECK-NOT: firrtl.mux
+  // CHECK: firrtl.matchingconnect %v0, %vb
+  // CHECK: firrtl.matchingconnect %v1, %va
+  // CHECK: firrtl.matchingconnect %b0, %bb
+  // CHECK: firrtl.matchingconnect %b1, %ba
+  %0 = firrtl.mux(%c0_ui1, %va, %vb) : (!firrtl.uint<1>, !firrtl.vector<uint<8>, 2>, !firrtl.vector<uint<8>, 2>) -> !firrtl.vector<uint<8>, 2>
+  %1 = firrtl.mux(%c1_ui1, %va, %vb) : (!firrtl.uint<1>, !firrtl.vector<uint<8>, 2>, !firrtl.vector<uint<8>, 2>) -> !firrtl.vector<uint<8>, 2>
+  %2 = firrtl.mux(%c0_ui1, %ba, %bb) : (!firrtl.uint<1>, !firrtl.bundle<a: uint<1>, b: uint<8>>, !firrtl.bundle<a: uint<1>, b: uint<8>>) -> !firrtl.bundle<a: uint<1>, b: uint<8>>
+  %3 = firrtl.mux(%c1_ui1, %ba, %bb) : (!firrtl.uint<1>, !firrtl.bundle<a: uint<1>, b: uint<8>>, !firrtl.bundle<a: uint<1>, b: uint<8>>) -> !firrtl.bundle<a: uint<1>, b: uint<8>>
+  firrtl.matchingconnect %v0, %0 : !firrtl.vector<uint<8>, 2>
+  firrtl.matchingconnect %v1, %1 : !firrtl.vector<uint<8>, 2>
+  firrtl.matchingconnect %b0, %2 : !firrtl.bundle<a: uint<1>, b: uint<8>>
+  firrtl.matchingconnect %b1, %3 : !firrtl.bundle<a: uint<1>, b: uint<8>>
+}
+
+// CHECK-LABEL: firrtl.module @MuxConstantSelectAggregateUnknownWidth
+firrtl.module @MuxConstantSelectAggregateUnknownWidth(
+  in %a: !firrtl.vector<uint, 2>,
+  in %b: !firrtl.vector<uint, 2>,
+  out %z: !firrtl.vector<uint, 2>
+) {
+  %c0_ui1 = firrtl.constant 0 : !firrtl.uint<1>
+
+  // Don't fold away constant selects if any leaf width is unknown.
+  // CHECK: %0 = firrtl.mux(%c0_ui1, %a, %b)
+  %0 = firrtl.mux(%c0_ui1, %a, %b) : (!firrtl.uint<1>, !firrtl.vector<uint, 2>, !firrtl.vector<uint, 2>) -> !firrtl.vector<uint, 2>
+  firrtl.connect %z, %0 : !firrtl.vector<uint, 2>, !firrtl.vector<uint, 2>
 }
 
 // CHECK-LABEL: firrtl.module @PadMuxOperands
@@ -3504,6 +3643,15 @@ firrtl.module @AggregateCreateConst(
   // CHECK-DAG: firrtl.matchingconnect %bundle_out, %[[BUNDLE]] : !firrtl.bundle<a: uint<1>, b: uint<1>>
 }
 
+// Aggregate create ops have no side effects, so unused ones are erased.
+// CHECK-LABEL: firrtl.module @AggregateCreateUnused(
+firrtl.module @AggregateCreateUnused(in %a: !firrtl.uint<1>, in %b: !firrtl.uint<1>) {
+  // CHECK-NOT: firrtl.vectorcreate
+  // CHECK-NOT: firrtl.bundlecreate
+  %vector = firrtl.vectorcreate %a, %b : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.vector<uint<1>, 2>
+  %bundle = firrtl.bundlecreate %a, %b : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.bundle<a: uint<1>, b: uint<1>>
+}
+
 
 // CHECK-LABEL: firrtl.module private @RWProbeUnused
 firrtl.module private @RWProbeUnused(in %in: !firrtl.uint<4>, in %clk: !firrtl.clock, out %out: !firrtl.uint) {
@@ -3787,8 +3935,9 @@ firrtl.module private @Issue7562(in %sel : !firrtl.uint<1>, in %a : !firrtl.cons
 }
 
 // CHECK-LABEL: firrtl.class @PropertyArithmetic
-firrtl.class @PropertyArithmetic(in %in: !firrtl.integer, out %out0: !firrtl.integer, out %out1: !firrtl.integer) {
+firrtl.class @PropertyArithmetic(in %in: !firrtl.integer, out %out0: !firrtl.integer, out %out1: !firrtl.integer, out %out2: !firrtl.integer, out %out3: !firrtl.integer) {
   // CHECK: [[C4:%.+]] = firrtl.integer 4
+  // CHECK: [[C1:%.+]] = firrtl.integer 1
   %0 = firrtl.integer 0
   %1 = firrtl.integer 1
   %2 = firrtl.integer 2
@@ -3796,10 +3945,71 @@ firrtl.class @PropertyArithmetic(in %in: !firrtl.integer, out %out0: !firrtl.int
   %3 = firrtl.integer.shl %1, %2 : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
   %4 = firrtl.integer.shl %in, %0 : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
 
+  %5 = firrtl.integer.shr %2, %1 : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+  %6 = firrtl.integer.shr %in, %0 : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+
   // CHECK: firrtl.propassign %out0, [[C4]]
   // CHECK: firrtl.propassign %out1, %in
+  // CHECK: firrtl.propassign %out2, [[C1]]
+  // CHECK: firrtl.propassign %out3, %in
   firrtl.propassign %out0, %3 : !firrtl.integer
   firrtl.propassign %out1, %4 : !firrtl.integer
+  firrtl.propassign %out2, %5 : !firrtl.integer
+  firrtl.propassign %out3, %6 : !firrtl.integer
+}
+
+// CHECK-LABEL: firrtl.class @IntegerBitwiseFold
+firrtl.class @IntegerBitwiseFold(out %outAndEqual: !firrtl.integer,
+    out %outOrEqual: !firrtl.integer, out %outAndMixed: !firrtl.integer,
+    out %outOrMixed: !firrtl.integer, out %outAndWideNeg: !firrtl.integer,
+    out %outOrWideNeg: !firrtl.integer, out %outNotZero: !firrtl.integer,
+    out %outNotNegative: !firrtl.integer) {
+  %neg2 = firrtl.integer -2
+  %one = firrtl.integer 1
+  %five = firrtl.integer 5
+  %sixteen = firrtl.integer 16
+  %negativeSixteen = firrtl.integer -16
+  %zero = firrtl.integer 0
+
+  // Equal-width values (-2 and 1 both need two signed bits).
+  // CHECK-DAG: [[C0:%.+]] = firrtl.integer 0
+  %andEqual = firrtl.integer.and %neg2, %one : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+  // CHECK-DAG: [[CNEG1:%.+]] = firrtl.integer -1
+  %orEqual = firrtl.integer.or %neg2, %one : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+
+  // A narrower negative operand must sign-extend. Zero extension would make
+  // this AND produce zero instead of 16.
+  // CHECK-DAG: [[C16:%.+]] = firrtl.integer 16
+  %andMixed = firrtl.integer.and %neg2, %sixteen : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+  // CHECK-DAG: [[CNEG2:%.+]] = firrtl.integer -2
+  %orMixed = firrtl.integer.or %neg2, %sixteen : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+
+  // A narrower positive operand with a wider negative operand.
+  %andWideNeg = firrtl.integer.and %negativeSixteen, %five : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+  %orWideNeg = firrtl.integer.or %negativeSixteen, %five : (!firrtl.integer, !firrtl.integer) -> !firrtl.integer
+
+  // NOT uses arbitrary-precision signed two's-complement semantics.
+  %notZero = firrtl.integer.not %zero : (!firrtl.integer) -> !firrtl.integer
+  %notNegative = firrtl.integer.not %neg2 : (!firrtl.integer) -> !firrtl.integer
+
+  // CHECK-DAG: [[CNEG11:%.+]] = firrtl.integer -11
+  // CHECK-DAG: [[C1:%.+]] = firrtl.integer 1
+  // CHECK: firrtl.propassign %outAndEqual, [[C0]]
+  firrtl.propassign %outAndEqual, %andEqual : !firrtl.integer
+  // CHECK: firrtl.propassign %outOrEqual, [[CNEG1]]
+  firrtl.propassign %outOrEqual, %orEqual : !firrtl.integer
+  // CHECK: firrtl.propassign %outAndMixed, [[C16]]
+  firrtl.propassign %outAndMixed, %andMixed : !firrtl.integer
+  // CHECK: firrtl.propassign %outOrMixed, [[CNEG2]]
+  firrtl.propassign %outOrMixed, %orMixed : !firrtl.integer
+  // CHECK: firrtl.propassign %outAndWideNeg, [[C0]]
+  firrtl.propassign %outAndWideNeg, %andWideNeg : !firrtl.integer
+  // CHECK: firrtl.propassign %outOrWideNeg, [[CNEG11]]
+  firrtl.propassign %outOrWideNeg, %orWideNeg : !firrtl.integer
+  // CHECK: firrtl.propassign %outNotZero, [[CNEG1]]
+  firrtl.propassign %outNotZero, %notZero : !firrtl.integer
+  // CHECK: firrtl.propassign %outNotNegative, [[C1]]
+  firrtl.propassign %outNotNegative, %notNegative : !firrtl.integer
 }
 
 // CHECK-LABEL: firrtl.module private @LayerBlocks
@@ -3866,4 +4076,281 @@ firrtl.module @Domains(
   firrtl.matchingconnect %b, %0 : !firrtl.uint<1>
 
 }
+
+// CHECK-LABEL: firrtl.module @ResetCast
+firrtl.module @ResetCast(out %a0: !firrtl.reset, out %a1: !firrtl.reset) {
+  // CHECK-DAG: [[R0:%.+]] = firrtl.specialconstant 0 : !firrtl.reset
+  // CHECK-DAG: [[R1:%.+]] = firrtl.specialconstant 1 : !firrtl.reset
+  %c0_ui1 = firrtl.constant 0 : !firrtl.uint<1>
+  %c1_ui1 = firrtl.constant 1 : !firrtl.uint<1>
+
+  // CHECK: firrtl.matchingconnect %a0, [[R0]]
+  %0 = firrtl.asReset %c0_ui1 : (!firrtl.uint<1>) -> !firrtl.reset
+  firrtl.matchingconnect %a0, %0 : !firrtl.reset
+
+  // CHECK: firrtl.matchingconnect %a1, [[R1]]
+  %1 = firrtl.asReset %c1_ui1 : (!firrtl.uint<1>) -> !firrtl.reset
+  firrtl.matchingconnect %a1, %1 : !firrtl.reset
+}
+
+// CHECK-LABEL: firrtl.module @StringConcatCanonicalization
+firrtl.module @StringConcatCanonicalization(in %str1: !firrtl.string, in %str2: !firrtl.string, out %out1: !firrtl.string, out %out2: !firrtl.string, out %out3: !firrtl.string, out %out4: !firrtl.string, out %out5: !firrtl.string, out %out6: !firrtl.string, out %out7: !firrtl.string) {
+  %s1 = firrtl.string "Hello"
+  %s2 = firrtl.string "World"
+  %s3 = firrtl.string "!"
+  %empty = firrtl.string ""
+
+  // CHECK-DAG: [[EMPTY:%.+]] = firrtl.string ""
+  // CHECK-DAG: [[HELLO:%.+]] = firrtl.string "Hello"
+  // CHECK-DAG: [[HELLOWORLD:%.+]] = firrtl.string "HelloWorld!"
+  // CHECK-DAG: [[CONST:%.+]] = firrtl.string "!"
+
+  // Merge all constants
+  // CHECK: firrtl.propassign %out1, [[HELLOWORLD]]
+  %0 = firrtl.string.concat %s1, %s2, %s3 : !firrtl.string
+  firrtl.propassign %out1, %0 : !firrtl.string
+
+  // Drop empty string
+  // CHECK: firrtl.propassign %out2, [[HELLO]]
+  %1 = firrtl.string.concat %s1, %empty : !firrtl.string
+  firrtl.propassign %out2, %1 : !firrtl.string
+
+  // Single operand replaced with operand
+  // CHECK: firrtl.propassign %out3, [[HELLO]]
+  %2 = firrtl.string.concat %s1 : !firrtl.string
+  firrtl.propassign %out3, %2 : !firrtl.string
+
+  // Empty concat
+  // CHECK: firrtl.propassign %out4, [[EMPTY]]
+  %3 = firrtl.string.concat %empty, %empty : !firrtl.string
+  firrtl.propassign %out4, %3 : !firrtl.string
+
+  // Flatten nested concat (single use)
+  // CHECK: firrtl.propassign %out5, [[HELLOWORLD]]
+  %4 = firrtl.string.concat %s1, %s2 : !firrtl.string
+  %5 = firrtl.string.concat %4, %s3 : !firrtl.string
+  firrtl.propassign %out5, %5 : !firrtl.string
+
+  // Nested concat with multiple uses should NOT be flattened
+  // to avoid fighting with DCE.
+  // CHECK-DAG: [[NESTED:%.+]] = firrtl.string.concat %str1, %str2
+  // CHECK-DAG: [[CONCAT1:%.+]] = firrtl.string.concat [[NESTED]], [[CONST]]
+  // CHECK: firrtl.propassign %out6, [[CONCAT1]]
+  // CHECK: firrtl.propassign %out7, [[NESTED]]
+  %nested = firrtl.string.concat %str1, %str2 : !firrtl.string
+  %concat1 = firrtl.string.concat %nested, %s3 : !firrtl.string
+  firrtl.propassign %out6, %concat1 : !firrtl.string
+  firrtl.propassign %out7, %nested : !firrtl.string
+}
+
+// CHECK-LABEL: firrtl.module @PropEqFold
+firrtl.module @PropEqFold(in %str: !firrtl.string, in %b: !firrtl.bool,
+                          in %i: !firrtl.integer,
+                          out %out1: !firrtl.bool, out %out2: !firrtl.bool,
+                          out %out3: !firrtl.bool, out %out4: !firrtl.bool,
+                          out %out5: !firrtl.bool, out %out6: !firrtl.bool,
+                          out %out7: !firrtl.bool, out %out8: !firrtl.bool,
+                          out %out9: !firrtl.bool) {
+  %s1 = firrtl.string "hello"
+  %s2 = firrtl.string "hello"
+  %s3 = firrtl.string "world"
+
+  // CHECK-DAG: [[TRUE:%.+]] = firrtl.bool true
+  // CHECK-DAG: [[FALSE:%.+]] = firrtl.bool false
+
+  // Equal constant strings fold to true.
+  // CHECK: firrtl.propassign %out1, [[TRUE]]
+  %0 = firrtl.prop.eq %s1, %s2 : !firrtl.string
+  firrtl.propassign %out1, %0 : !firrtl.bool
+
+  // Unequal constant strings fold to false.
+  // CHECK: firrtl.propassign %out2, [[FALSE]]
+  %1 = firrtl.prop.eq %s1, %s3 : !firrtl.string
+  firrtl.propassign %out2, %1 : !firrtl.bool
+
+  // Non-constant string operands do not fold.
+  // CHECK: [[EQ:%.+]] = firrtl.prop.eq %str, %str : !firrtl.string
+  // CHECK: firrtl.propassign %out3, [[EQ]]
+  %2 = firrtl.prop.eq %str, %str : !firrtl.string
+  firrtl.propassign %out3, %2 : !firrtl.bool
+
+  // Equal constant booleans fold to true.
+  %t1 = firrtl.bool true
+  %t2 = firrtl.bool true
+  %f1 = firrtl.bool false
+  // CHECK: firrtl.propassign %out4, [[TRUE]]
+  %3 = firrtl.prop.eq %t1, %t2 : !firrtl.bool
+  firrtl.propassign %out4, %3 : !firrtl.bool
+
+  // Unequal constant booleans fold to false.
+  // CHECK: firrtl.propassign %out5, [[FALSE]]
+  %4 = firrtl.prop.eq %t1, %f1 : !firrtl.bool
+  firrtl.propassign %out5, %4 : !firrtl.bool
+
+  // Non-constant bool operands do not fold.
+  // CHECK: [[BEQB:%.+]] = firrtl.prop.eq %b, %b : !firrtl.bool
+  // CHECK: firrtl.propassign %out6, [[BEQB]]
+  %5 = firrtl.prop.eq %b, %b : !firrtl.bool
+  firrtl.propassign %out6, %5 : !firrtl.bool
+
+  // Equal constant integers fold to true.
+  %i1 = firrtl.integer 42
+  %i2 = firrtl.integer 42
+  %i3 = firrtl.integer 0
+  // CHECK: firrtl.propassign %out7, [[TRUE]]
+  %6 = firrtl.prop.eq %i1, %i2 : !firrtl.integer
+  firrtl.propassign %out7, %6 : !firrtl.bool
+
+  // Unequal constant integers fold to false.
+  // CHECK: firrtl.propassign %out8, [[FALSE]]
+  %7 = firrtl.prop.eq %i1, %i3 : !firrtl.integer
+  firrtl.propassign %out8, %7 : !firrtl.bool
+
+  // Non-constant integer operands do not fold.
+  // CHECK: [[IEQI:%.+]] = firrtl.prop.eq %i, %i : !firrtl.integer
+  // CHECK: firrtl.propassign %out9, [[IEQI]]
+  %8 = firrtl.prop.eq %i, %i : !firrtl.integer
+  firrtl.propassign %out9, %8 : !firrtl.bool
+}
+
+// CHECK-LABEL: firrtl.module @BoolBinaryFold
+firrtl.module @BoolBinaryFold(in %b: !firrtl.bool,
+                               out %out1: !firrtl.bool, out %out2: !firrtl.bool,
+                               out %out3: !firrtl.bool, out %out4: !firrtl.bool,
+                               out %out5: !firrtl.bool, out %out6: !firrtl.bool,
+                               out %out7: !firrtl.bool, out %out8: !firrtl.bool,
+                               out %out9: !firrtl.bool, out %out10: !firrtl.bool,
+                               out %out11: !firrtl.bool) {
+  // CHECK-DAG: [[TRUE:%.+]] = firrtl.bool true
+  // CHECK-DAG: [[FALSE:%.+]] = firrtl.bool false
+  %t = firrtl.bool true
+  %f = firrtl.bool false
+
+  // AND: constant folding.
+  // true AND false = false
+  // CHECK: firrtl.propassign %out1, [[FALSE]]
+  %0 = firrtl.bool.and %t, %f
+  firrtl.propassign %out1, %0 : !firrtl.bool
+
+  // AND with false is always false.
+  // CHECK: firrtl.propassign %out2, [[FALSE]]
+  %1 = firrtl.bool.and %b, %f
+  firrtl.propassign %out2, %1 : !firrtl.bool
+
+  // AND with true is identity.
+  // CHECK: firrtl.propassign %out3, %b
+  %2 = firrtl.bool.and %b, %t
+  firrtl.propassign %out3, %2 : !firrtl.bool
+
+  // OR: constant folding.
+  // true OR false = true
+  // CHECK: firrtl.propassign %out4, [[TRUE]]
+  %3 = firrtl.bool.or %t, %f
+  firrtl.propassign %out4, %3 : !firrtl.bool
+
+  // OR with true is always true.
+  // CHECK: firrtl.propassign %out5, [[TRUE]]
+  %4 = firrtl.bool.or %b, %t
+  firrtl.propassign %out5, %4 : !firrtl.bool
+
+  // OR with false is identity.
+  // CHECK: firrtl.propassign %out6, %b
+  %5 = firrtl.bool.or %b, %f
+  firrtl.propassign %out6, %5 : !firrtl.bool
+
+  // XOR: constant folding.
+  // true XOR false = true
+  // CHECK: firrtl.propassign %out7, [[TRUE]]
+  %6 = firrtl.bool.xor %t, %f
+  firrtl.propassign %out7, %6 : !firrtl.bool
+
+  // XOR: constant folding T xor T = F.
+  // CHECK: firrtl.propassign %out8, [[FALSE]]
+  %7 = firrtl.bool.xor %t, %t
+  firrtl.propassign %out8, %7 : !firrtl.bool
+
+  // XOR with false is identity.
+  // CHECK: firrtl.propassign %out9, %b
+  %8 = firrtl.bool.xor %b, %f
+  firrtl.propassign %out9, %8 : !firrtl.bool
+
+  // Non-constant bool.and operands do not fold.
+  // CHECK: [[AND:%.+]] = firrtl.bool.and %b, %b
+  // CHECK: firrtl.propassign %out10, [[AND]]
+  %9 = firrtl.bool.and %b, %b
+  firrtl.propassign %out10, %9 : !firrtl.bool
+
+  // NOT idiom: bool.xor with true = NOT.
+  // false XOR true = true
+  // CHECK: firrtl.propassign %out11, [[TRUE]]
+  %10 = firrtl.bool.xor %f, %t
+  firrtl.propassign %out11, %10 : !firrtl.bool
+}
+
+// Register canonicalization tests.
+
+// A constant register whose initial value differs from the folded constant
+// must NOT be folded away.
+// CHECK-LABEL: firrtl.module @FoldBlocked
+firrtl.module @FoldBlocked(in %clock: !firrtl.clock, in %cond: !firrtl.uint<1>, out %q: !firrtl.uint<8>) {
+  // CHECK: %r = firrtl.reg %clock {initial = 5 : ui8}
+  %r = firrtl.reg %clock {initial = 5 : ui8} : !firrtl.clock, !firrtl.uint<8>
+  %c3 = firrtl.constant 3 : !firrtl.uint<8>
+  %m = firrtl.mux(%cond, %r, %c3) : (!firrtl.uint<1>, !firrtl.uint<8>, !firrtl.uint<8>) -> !firrtl.uint<8>
+  firrtl.matchingconnect %r, %m : !firrtl.uint<8>
+  firrtl.matchingconnect %q, %r : !firrtl.uint<8>
+}
+
+// A constant register whose initial value equals the folded constant may be
+// folded away.
+// CHECK-LABEL: firrtl.module @FoldAllowed
+firrtl.module @FoldAllowed(in %clock: !firrtl.clock, in %cond: !firrtl.uint<1>, out %q: !firrtl.uint<8>) {
+  // CHECK-NOT: firrtl.reg
+  // CHECK: %c3_ui8 = firrtl.constant 3
+  %r = firrtl.reg %clock {initial = 3 : ui8} : !firrtl.clock, !firrtl.uint<8>
+  %c3 = firrtl.constant 3 : !firrtl.uint<8>
+  %m = firrtl.mux(%cond, %r, %c3) : (!firrtl.uint<1>, !firrtl.uint<8>, !firrtl.uint<8>) -> !firrtl.uint<8>
+  firrtl.matchingconnect %r, %m : !firrtl.uint<8>
+  firrtl.matchingconnect %q, %r : !firrtl.uint<8>
+}
+
+// Promotion of a `reg` with a hidden reset to a `regreset` must carry the
+// `initial` attribute through.
+// CHECK-LABEL: firrtl.module @PromotePreservesInitial
+firrtl.module @PromotePreservesInitial(in %clock: !firrtl.clock, in %reset: !firrtl.uint<1>, in %d: !firrtl.uint<8>, out %q: !firrtl.uint<8>) {
+  // CHECK: firrtl.regreset {{.*}} {initial = 9 : ui8}
+  %r = firrtl.reg %clock {initial = 9 : ui8} : !firrtl.clock, !firrtl.uint<8>
+  %c1 = firrtl.constant 1 : !firrtl.uint<8>
+  %m = firrtl.mux(%reset, %c1, %d) : (!firrtl.uint<1>, !firrtl.uint<8>, !firrtl.uint<8>) -> !firrtl.uint<8>
+  firrtl.matchingconnect %r, %m : !firrtl.uint<8>
+  firrtl.matchingconnect %q, %r : !firrtl.uint<8>
+}
+
+// Zero-reset regreset rewritten to a plain reg forwards `initial`.
+// CHECK-LABEL: firrtl.module @ZeroResetForwardsInitial
+firrtl.module @ZeroResetForwardsInitial(in %clock: !firrtl.clock, out %q: !firrtl.uint<8>) {
+  // CHECK: firrtl.reg %clock {initial = 4 : ui8}
+  %zero = firrtl.constant 0 : !firrtl.uint<1>
+  %c0 = firrtl.constant 0 : !firrtl.uint<8>
+  %r = firrtl.regreset %clock, %zero, %c0 {initial = 4 : ui8} : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<8>, !firrtl.uint<8>
+  firrtl.matchingconnect %q, %r : !firrtl.uint<8>
+}
+
+// Ensure reg initial is considered by the canonicalizer.
+// CHECK-LABEL: firrtl.module @RegInitial
+firrtl.module @RegInitial(in %clock: !firrtl.clock, out %q: !firrtl.uint<1>, out %q2: !firrtl.uint<1>) {
+  // CHECK: %r = firrtl.reg %clock {initial = 0 : ui1}
+  // CHECK: firrtl.matchingconnect %r, %c1_ui1
+  %r = firrtl.reg %clock {initial = 0 : ui1} : !firrtl.clock, !firrtl.uint<1>
+  %c1 = firrtl.constant 1 : !firrtl.uint<1>
+  firrtl.matchingconnect %r, %c1 : !firrtl.uint<1>
+  firrtl.matchingconnect %q, %r : !firrtl.uint<1>
+  firrtl.matchingconnect %q2, %r : !firrtl.uint<1>
+  // CHECK-NOT: %r2 = firrtl.reg
+  %r2 = firrtl.reg %clock {initial = 1 : ui1} : !firrtl.clock, !firrtl.uint<1>
+  firrtl.matchingconnect %r2, %c1 : !firrtl.uint<1>
+  firrtl.matchingconnect %q2, %r2 : !firrtl.uint<1>
+}
+
+
 }

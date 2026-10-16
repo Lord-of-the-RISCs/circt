@@ -15,6 +15,8 @@ include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 def ESI_Dialect : Dialect {
+  // TODO: Migrate custom assembly formats to prop-dict.
+  let useStrictPropertiesInAssemblyFormat = 0;
   let name = "esi";
   let cppNamespace = "::circt::esi";
 
@@ -37,6 +39,12 @@ def ESI_Dialect : Dialect {
 
 class ESI_Op<string mnemonic, list<Trait> traits = []> :
     Op<ESI_Dialect, mnemonic, traits>;
+
+/// Marks an ESI op that legitimately operates on ESI types (e.g. data windows),
+/// which indicates that it must be lowered after the channels.
+def OperatesOnESITypes : NativeOpTrait<"OperatesOnESITypes"> {
+  let cppNamespace = "::circt::esi";
+}
 
 // Divide ESI ops into abstract and physical. Abstract ops are ones which
 // need to be lowered to physical ops before they get lowered further (into

@@ -192,7 +192,7 @@ LogicalResult HandshakeLowerExtmemToHWPass::wrapESI(
 
   // Maintain the arguments which each memory will add to the inner module
   // instance.
-  llvm::SmallVector<llvm::OwningArrayRef<Value>> instanceArgsForMem;
+  llvm::SmallVector<llvm::SmallVector<Value>> instanceArgsForMem;
 
   for (auto [i, memType] : argReplacements) {
 
@@ -205,8 +205,8 @@ LogicalResult HandshakeLowerExtmemToHWPass::wrapESI(
     assert(memrefShape.size() == 1 && "Only 1D memrefs are supported");
     unsigned memrefSize = memrefShape[0];
     auto memServiceDecl = esi::RandomAccessMemoryDeclOp::create(
-        b, loc, origPortInfo.name, TypeAttr::get(dataType),
-        b.getI64IntegerAttr(memrefSize));
+        b, loc, origPortInfo.name, /*sym_visibility=*/{},
+        TypeAttr::get(dataType), b.getI64IntegerAttr(memrefSize));
     esi::ServicePortInfo writePortInfo = memServiceDecl.writePortInfo();
     esi::ServicePortInfo readPortInfo = memServiceDecl.readPortInfo();
 
@@ -220,7 +220,8 @@ LogicalResult HandshakeLowerExtmemToHWPass::wrapESI(
     for (unsigned i = 0; i < memType.loadPorts; ++i) {
       auto req = esi::RequestConnectionOp::create(
           b, loc, readPortInfo.type, readPortInfo.port,
-          esi::AppIDAttr::get(ctx, b.getStringAttr("load"), resIdx));
+          esi::AppIDAttr::get(ctx, b.getStringAttr("load"), resIdx),
+          /*options=*/DictionaryAttr());
       auto reqUnpack = esi::UnpackBundleOp::create(
           b, loc, req.getToClient(), ValueRange{backedges[resIdx]});
       instanceArgsFromThisMem.push_back(
@@ -233,7 +234,8 @@ LogicalResult HandshakeLowerExtmemToHWPass::wrapESI(
     for (unsigned i = 0; i < memType.storePorts; ++i) {
       auto req = esi::RequestConnectionOp::create(
           b, loc, writePortInfo.type, writePortInfo.port,
-          esi::AppIDAttr::get(ctx, b.getStringAttr("store"), resIdx));
+          esi::AppIDAttr::get(ctx, b.getStringAttr("store"), resIdx),
+          /*options=*/DictionaryAttr());
       auto reqUnpack = esi::UnpackBundleOp::create(
           b, loc, req.getToClient(), ValueRange{backedges[resIdx]});
       instanceArgsFromThisMem.push_back(
@@ -242,7 +244,7 @@ LogicalResult HandshakeLowerExtmemToHWPass::wrapESI(
       ++resIdx;
     }
 
-    instanceArgsForMem.emplace_back(instanceArgsFromThisMem);
+    instanceArgsForMem.emplace_back(std::move(instanceArgsFromThisMem));
   }
 
   // Stitch together arguments from the top-level ESI wrapper and the instance
@@ -307,6 +309,14 @@ static Value truncateToMemoryWidth(Location loc, OpBuilder &b, Value v,
                                    MemRefType memRefType) {
   assert(isa<IndexType>(v.getType()) && "Expected an index-typed value");
   auto addrWidth = llvm::Log2_64_Ceil(memRefType.getShape().front());
+  if (addrWidth == 0) {
+    // Arith doesn't support i0, just create a constant i0 with control
+    // dependency on the value.
+    auto ctrl = handshake::JoinOp::create(b, loc, v).getResult();
+    return handshake::ConstantOp::create(
+        b, loc, b.getIntegerType(0), b.getIntegerAttr(b.getIntegerType(0), 0),
+        ctrl);
+  }
   return arith::IndexCastOp::create(b, loc, b.getIntegerType(addrWidth), v);
 }
 

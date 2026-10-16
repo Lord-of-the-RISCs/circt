@@ -37,6 +37,7 @@ struct BaseTypeAliasStorage;
 struct OpenBundleTypeStorage;
 struct OpenVectorTypeStorage;
 struct ClassTypeStorage;
+struct DomainTypeStorage;
 } // namespace detail.
 
 class AnyRefType;
@@ -57,13 +58,16 @@ class LHSType;
 class PropertyType;
 class StringType;
 class FIntegerType;
+class DomainFieldAttr;
 class ListType;
+class RegistryType;
 class PathType;
 class BoolType;
 class DoubleType;
 class BaseTypeAliasType;
 class FStringType;
 class DomainType;
+class DomainOp;
 
 /// A collection of bits indicating the recursive properties of a type.
 struct RecursiveTypeProperties {
@@ -258,6 +262,9 @@ mlir::Type getPassiveType(mlir::Type anyBaseFIRRTLType);
 /// analog types. Non-HW types (e.g., ref types) are never considered InOut.
 bool isTypeInOut(mlir::Type type);
 
+/// Return true if the given type contains any elements of hardware types.
+bool hasHardwareElements(FIRRTLType type);
+
 //===----------------------------------------------------------------------===//
 // Width Qualified Ground Types
 //===----------------------------------------------------------------------===//
@@ -325,7 +332,7 @@ public:
   /// Support method to enable LLVM-style type casting.
   static bool classof(Type type) {
     return llvm::isa<AnyRefType, ClassType, StringType, FIntegerType, ListType,
-                     PathType, BoolType, DoubleType>(type);
+                     RegistryType, PathType, BoolType, DoubleType>(type);
   }
 
 protected:
@@ -409,14 +416,6 @@ namespace llvm {
 template <>
 struct DenseMapInfo<circt::firrtl::FIRRTLType> {
   using FIRRTLType = circt::firrtl::FIRRTLType;
-  static FIRRTLType getEmptyKey() {
-    auto pointer = llvm::DenseMapInfo<void *>::getEmptyKey();
-    return FIRRTLType(static_cast<mlir::Type::ImplType *>(pointer));
-  }
-  static FIRRTLType getTombstoneKey() {
-    auto pointer = llvm::DenseMapInfo<void *>::getTombstoneKey();
-    return FIRRTLType(static_cast<mlir::Type::ImplType *>(pointer));
-  }
   static unsigned getHashValue(FIRRTLType val) { return mlir::hash_value(val); }
   static bool isEqual(FIRRTLType LHS, FIRRTLType RHS) { return LHS == RHS; }
 };

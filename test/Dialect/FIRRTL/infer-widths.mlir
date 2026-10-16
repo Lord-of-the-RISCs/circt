@@ -1,4 +1,4 @@
-// RUN: circt-opt --pass-pipeline='builtin.module(firrtl.circuit(firrtl-infer-widths))' --verify-diagnostics %s | FileCheck %s
+// RUN: circt-opt --pass-pipeline='builtin.module(firrtl.circuit(firrtl-infer-widths{warn-on-implicit-truncation=true}))' --verify-diagnostics %s | FileCheck %s
 
 firrtl.circuit "Foo" {
   // CHECK-LABEL: @InferConstant
@@ -219,6 +219,7 @@ firrtl.circuit "Foo" {
     %7 = firrtl.asUInt %3 : (!firrtl.asyncreset) -> !firrtl.uint<1>
     %8 = firrtl.asClock %c0_ui1 : (!firrtl.uint<1>) -> !firrtl.clock
     %9 = firrtl.asAsyncReset %c0_ui1 : (!firrtl.uint<1>) -> !firrtl.asyncreset
+    %10 = firrtl.asReset %c0_ui1 : (!firrtl.uint<1>) -> !firrtl.reset
     %c1_ui2 = firrtl.constant 1 : !firrtl.uint<2>
     %c2_si3 = firrtl.constant 2 : !firrtl.sint<3>
     firrtl.connect %0, %c1_ui2 : !firrtl.uint, !firrtl.uint<2>
@@ -441,8 +442,8 @@ firrtl.circuit "Foo" {
   firrtl.module @TransparentOps(
     in %clk: !firrtl.clock,
     in %a: !firrtl.uint<1>,
-    in %A: !firrtl.domain of @ClockDomain,
-    out %B: !firrtl.domain of @ClockDomain
+    in %A: !firrtl.domain<@ClockDomain()>,
+    out %B: !firrtl.domain<@ClockDomain()>
   ) {
     %false = firrtl.constant 0 : !firrtl.uint<1>
     %true = firrtl.constant 1 : !firrtl.uint<1>
@@ -464,7 +465,27 @@ firrtl.circuit "Foo" {
     firrtl.assume %clk, %true, %true, "foo" : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1>
     firrtl.int.unclocked_assume %true, %true, "foo" : !firrtl.uint<1>, !firrtl.uint<1>
     firrtl.cover %clk, %true, %true, "foo" : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1>
-    firrtl.domain.define %B, %A
+    firrtl.domain.define %B, %A : !firrtl.domain<@ClockDomain()>
+  }
+
+  // unsafe_domain_cast is node-like and should be looked through during width
+  // inference.
+  // https://github.com/llvm/circt/issues/10654
+  // CHECK-LABEL: @UnsafeDomainCast
+  firrtl.module @UnsafeDomainCast(
+    in %A: !firrtl.domain<@ClockDomain()>,
+    in %B: !firrtl.domain<@ClockDomain()>
+  ) {
+    // CHECK: %a = firrtl.wire : !firrtl.uint<1>
+    %a = firrtl.wire : !firrtl.uint
+    %b = firrtl.wire : !firrtl.uint<1>
+    %c = firrtl.wire : !firrtl.uint<1>
+    %invalid_ui1 = firrtl.invalidvalue : !firrtl.uint<1>
+    firrtl.connect %c, %invalid_ui1 : !firrtl.uint<1>, !firrtl.uint<1>
+    // CHECK: %0 = firrtl.unsafe_domain_cast %a domains[%B] : !firrtl.uint<1> domains[!firrtl.domain<@ClockDomain()>]
+    %0 = firrtl.unsafe_domain_cast %a domains[%B] : !firrtl.uint domains[!firrtl.domain<@ClockDomain()>]
+    firrtl.connect %b, %0 : !firrtl.uint<1>, !firrtl.uint
+    firrtl.connect %a, %c : !firrtl.uint, !firrtl.uint<1>
   }
 
   // Issue #1088
@@ -478,6 +499,7 @@ firrtl.circuit "Foo" {
     // CHECK: firrtl.connect %x, %c200_si9 : !firrtl.sint<9>
     %x = firrtl.wire : !firrtl.sint
     %c200_si = firrtl.constant 200 : !firrtl.sint
+    // expected-warning @+1 {{RHS width 9 exceeds LHS width 4, inserting implicit truncation}}
     firrtl.connect %y, %x : !firrtl.sint<4>, !firrtl.sint
     firrtl.connect %x, %c200_si : !firrtl.sint, !firrtl.sint
   }
@@ -491,6 +513,7 @@ firrtl.circuit "Foo" {
     %w1 = firrtl.wire  : !firrtl.uint<0>
     // CHECK: %0 = firrtl.tail %w, 1 : (!firrtl.uint<1>) -> !firrtl.uint<0>
     // CHECK: firrtl.connect %w1, %0 : !firrtl.uint<0>
+    // expected-warning @+1 {{RHS width 1 exceeds LHS width 0, inserting implicit truncation}}
     firrtl.connect %w1, %w : !firrtl.uint<0>, !firrtl.uint
   }
 

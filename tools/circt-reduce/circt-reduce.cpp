@@ -16,6 +16,7 @@
 #include "circt/Dialect/FIRRTL/FIRRTLReductions.h"
 #include "circt/Dialect/HW/HWDialect.h"
 #include "circt/Dialect/HW/HWReductions.h"
+#include "circt/Dialect/OM/OMReductions.h"
 #include "circt/Dialect/RTG/Reductions/RTGReductions.h"
 #include "circt/InitAllDialects.h"
 #include "circt/Reduce/GenericReductions.h"
@@ -28,6 +29,7 @@
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/FileUtilities.h"
@@ -526,13 +528,14 @@ int main(int argc, char **argv) {
   // Register all the dialects.
   mlir::DialectRegistry registry;
   registerAllDialects(registry);
-  registry
-      .insert<func::FuncDialect, scf::SCFDialect, cf::ControlFlowDialect,
-              LLVM::LLVMDialect, index::IndexDialect, arith::ArithDialect>();
+  registry.insert<func::FuncDialect, scf::SCFDialect, cf::ControlFlowDialect,
+                  LLVM::LLVMDialect, index::IndexDialect, arith::ArithDialect,
+                  ub::UBDialect>();
   arc::registerReducePatternDialectInterface(registry);
   emit::registerReducePatternDialectInterface(registry);
   firrtl::registerReducePatternDialectInterface(registry);
   hw::registerReducePatternDialectInterface(registry);
+  om::registerReducePatternDialectInterface(registry);
   rtg::registerReducePatternDialectInterface(registry);
 
   // Set up dialect plugin loading callback

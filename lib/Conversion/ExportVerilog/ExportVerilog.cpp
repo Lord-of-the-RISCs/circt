@@ -29,6 +29,7 @@
 #include "circt/Dialect/OM/OMOps.h"
 #include "circt/Dialect/SV/SVAttributes.h"
 #include "circt/Dialect/SV/SVOps.h"
+#include "circt/Dialect/SV/SVTypes.h"
 #include "circt/Dialect/SV/SVVisitors.h"
 #include "circt/Dialect/Verif/VerifVisitors.h"
 #include "circt/Support/LLVM.h"
@@ -36,6 +37,7 @@
 #include "circt/Support/Path.h"
 #include "circt/Support/PrettyPrinter.h"
 #include "circt/Support/PrettyPrinterHelpers.h"
+#include "circt/Support/ProceduralRegionTrait.h"
 #include "circt/Support/Version.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
@@ -200,6 +202,9 @@ StringRef ExportVerilog::getSymOpName(Operation *symOp) {
       .Case<SVVerbatimSourceOp>([](SVVerbatimSourceOp op) {
         return op.getVerilogNameAttr().getValue();
       })
+      .Case<PackageExternOp>([](PackageExternOp op) {
+        return op.getVerilogName().value_or(op.getSymName());
+      })
       .Case<InterfaceOp>([&](InterfaceOp op) {
         return getVerilogModuleNameAttr(op).getValue();
       })
@@ -207,6 +212,7 @@ StringRef ExportVerilog::getSymOpName(Operation *symOp) {
           [&](InterfaceSignalOp op) { return op.getSymName(); })
       .Case<InterfaceModportOp>(
           [&](InterfaceModportOp op) { return op.getSymName(); })
+      .Case<GenerateOp>([](GenerateOp op) { return op.getSymName(); })
       .Default([&](Operation *op) {
         if (auto attr = op->getAttrOfType<StringAttr>("name"))
           return attr.getValue();
@@ -214,9 +220,8 @@ StringRef ExportVerilog::getSymOpName(Operation *symOp) {
           return attr.getValue();
         if (auto attr = op->getAttrOfType<StringAttr>("sv.namehint"))
           return attr.getValue();
-        if (auto attr =
-                op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
-          return attr.getValue();
+        if (auto symbol = dyn_cast<mlir::SymbolOpInterface>(op))
+          return symbol.getName();
         return StringRef("");
       });
 }
@@ -253,7 +258,7 @@ bool ExportVerilog::isVerilogExpression(Operation *op) {
           IndexedPartSelectInOutOp, StructFieldInOutOp, IndexedPartSelectOp,
           ParamValueOp, XMROp, XMRRefOp, SampledOp, EnumConstantOp, SFormatFOp,
           SystemFunctionOp, STimeOp, TimeOp, UnpackedArrayCreateOp,
-          UnpackedOpenArrayCastOp>(op))
+          UnpackedOpenArrayCastOp, ConcatStrOp>(op))
     return true;
 
   // These are Verif dialect expressions.
@@ -267,8 +272,9 @@ bool ExportVerilog::isVerilogExpression(Operation *op) {
 
 // NOLINTBEGIN(misc-no-recursion)
 /// Push this type's dimension into a vector.
-static void getTypeDims(SmallVectorImpl<Attribute> &dims, Type type,
-                        Location loc) {
+static void getTypeDims(
+    SmallVectorImpl<Attribute> &dims, Type type, Location loc,
+    llvm::function_ref<mlir::InFlightDiagnostic(Location)> errorHandler) {
   if (auto integer = hw::type_dyn_cast<IntegerType>(type)) {
     if (integer.getWidth() != 1)
       dims.push_back(getInt32Attr(type.getContext(), integer.getWidth()));
@@ -276,7 +282,7 @@ static void getTypeDims(SmallVectorImpl<Attribute> &dims, Type type,
   }
   if (auto array = hw::type_dyn_cast<ArrayType>(type)) {
     dims.push_back(getInt32Attr(type.getContext(), array.getNumElements()));
-    getTypeDims(dims, array.getElementType(), loc);
+    getTypeDims(dims, array.getElementType(), loc, errorHandler);
 
     return;
   }
@@ -286,26 +292,27 @@ static void getTypeDims(SmallVectorImpl<Attribute> &dims, Type type,
   }
 
   if (auto inout = hw::type_dyn_cast<InOutType>(type))
-    return getTypeDims(dims, inout.getElementType(), loc);
+    return getTypeDims(dims, inout.getElementType(), loc, errorHandler);
   if (auto uarray = hw::type_dyn_cast<hw::UnpackedArrayType>(type))
-    return getTypeDims(dims, uarray.getElementType(), loc);
+    return getTypeDims(dims, uarray.getElementType(), loc, errorHandler);
   if (auto uarray = hw::type_dyn_cast<sv::UnpackedOpenArrayType>(type))
-    return getTypeDims(dims, uarray.getElementType(), loc);
-
+    return getTypeDims(dims, uarray.getElementType(), loc, errorHandler);
   if (hw::type_isa<InterfaceType, StructType, EnumType, UnionType>(type))
     return;
 
-  mlir::emitError(loc, "value has an unsupported verilog type ") << type;
+  errorHandler(loc) << "value has an unsupported verilog type " << type;
 }
 // NOLINTEND(misc-no-recursion)
 
 /// True iff 'a' and 'b' have the same wire dims.
-static bool haveMatchingDims(Type a, Type b, Location loc) {
+static bool haveMatchingDims(
+    Type a, Type b, Location loc,
+    llvm::function_ref<mlir::InFlightDiagnostic(Location)> errorHandler) {
   SmallVector<Attribute, 4> aDims;
-  getTypeDims(aDims, a, loc);
+  getTypeDims(aDims, a, loc, errorHandler);
 
   SmallVector<Attribute, 4> bDims;
-  getTypeDims(bDims, b, loc);
+  getTypeDims(bDims, b, loc, errorHandler);
 
   return aDims == bDims;
 }
@@ -317,6 +324,10 @@ bool ExportVerilog::isZeroBitType(Type type) {
     return intType.getWidth() == 0;
   if (auto inout = dyn_cast<hw::InOutType>(type))
     return isZeroBitType(inout.getElementType());
+  if (auto net = dyn_cast<sv::NetType>(type))
+    return isZeroBitType(net.getElementType());
+  if (auto var = dyn_cast<sv::VarType>(type))
+    return isZeroBitType(var.getElementType());
   if (auto uarray = dyn_cast<hw::UnpackedArrayType>(type))
     return uarray.getNumElements() == 0 ||
            isZeroBitType(uarray.getElementType());
@@ -341,8 +352,8 @@ bool ExportVerilog::isZeroBitType(Type type) {
 // NOLINTBEGIN(misc-no-recursion)
 static Type stripUnpackedTypes(Type type) {
   return TypeSwitch<Type, Type>(type)
-      .Case<InOutType>([](InOutType inoutType) {
-        return stripUnpackedTypes(inoutType.getElementType());
+      .Case<InOutType, NetType, VarType>([](auto valueType) {
+        return stripUnpackedTypes(valueType.getElementType());
       })
       .Case<UnpackedArrayType, sv::UnpackedOpenArrayType>([](auto arrayType) {
         return stripUnpackedTypes(arrayType.getElementType());
@@ -357,13 +368,16 @@ static bool hasLeadingUnpackedType(Type type) {
   return stripUnpackedTypes(elementType) != elementType;
 }
 
-/// Return true if type has a struct type as a subtype.
+/// Return true if the element type is emitted as a type name or a keyword
+/// (struct, union, enum or typedef), so that no "logic" prefix is allowed.
 static bool hasStructType(Type type) {
   return TypeSwitch<Type, bool>(type)
-      .Case<InOutType, UnpackedArrayType, ArrayType>([](auto parentType) {
-        return hasStructType(parentType.getElementType());
-      })
-      .Case<StructType>([](auto) { return true; })
+      .Case<InOutType, VarType, UnpackedArrayType, ArrayType>(
+          [](auto parentType) {
+            return hasStructType(parentType.getElementType());
+          })
+      .Case<StructType, UnionType, EnumType, TypeAliasType>(
+          [](auto) { return true; })
       .Default([](auto) { return false; });
 }
 // NOLINTEND(misc-no-recursion)
@@ -735,7 +749,8 @@ static bool isExpressionUnableToInline(Operation *op,
                                        const LoweringOptions &options) {
   if (auto cast = dyn_cast<BitcastOp>(op))
     if (!haveMatchingDims(cast.getInput().getType(), cast.getResult().getType(),
-                          op->getLoc())) {
+                          op->getLoc(),
+                          [&](Location loc) { return emitError(loc); })) {
       // Even if dimentions don't match, we can inline when its user doesn't
       // rely on the type.
       if (op->hasOneUse() &&
@@ -774,7 +789,8 @@ static bool isExpressionUnableToInline(Operation *op,
     //
     // To handle these, we push the subexpression into a temporary.
     if (isa<ExtractOp, ArraySliceOp, ArrayGetOp, ArrayInjectOp, StructExtractOp,
-            UnionExtractOp, IndexedPartSelectOp>(user))
+            StructInjectOp, StructExplodeOp, UnionExtractOp,
+            IndexedPartSelectOp>(user))
       if (use.getOperandNumber() == 0 && // ignore index operands.
           !isOkToBitSelectFrom(use.get()))
         return true;
@@ -984,8 +1000,9 @@ StringRef getVerilogValueName(Value val) {
 
   if (auto port = dyn_cast<BlockArgument>(val)) {
     // If the value is defined by for op, use its associated verilog name.
-    if (auto forOp = dyn_cast<ForOp>(port.getParentBlock()->getParentOp()))
-      return forOp->getAttrOfType<StringAttr>("hw.verilogName");
+    auto parent = port.getParentBlock()->getParentOp();
+    if (isa<ForOp, GenerateForOp>(parent))
+      return parent->getAttrOfType<StringAttr>("hw.verilogName");
     return getInputPortVerilogName(port.getParentBlock()->getParentOp(),
                                    port.getArgNumber());
   }
@@ -1014,7 +1031,7 @@ public:
       : designOp(designOp), shared(shared), options(options),
         symbolCache(symbolCache), globalNames(globalNames),
         fileMapping(fileMapping), os(os), verilogLocMap(verilogLocMap),
-        pp(os, options.emittedLineLength), fileName(fileName) {
+        pp(os, options.getEmittedLineLength().value_or(0)), fileName(fileName) {
     pp.setListener(&saver);
   }
   /// This is the root mlir::ModuleOp that holds the whole design being emitted.
@@ -1111,6 +1128,11 @@ public:
   InFlightDiagnostic emitOpError(Operation *op, const Twine &message) {
     state.encounteredError = true;
     return op->emitOpError(message);
+  }
+
+  InFlightDiagnostic emitError(Location loc, const Twine &message = "") {
+    state.encounteredError = true;
+    return mlir::emitError(loc, message);
   }
 
   void emitLocationImpl(llvm::StringRef location) {
@@ -1307,7 +1329,9 @@ void EmitterBase::emitComment(StringAttr comment) {
   // Set a line length for the comment.  Subtract off the leading comment and
   // space ("// ") as well as the current indent level to simplify later
   // arithmetic.  Ensure that this line length doesn't go below zero.
-  auto lineLength = std::max<size_t>(state.options.emittedLineLength, 3) - 3;
+  std::optional<size_t> lineLength = state.options.getEmittedLineLength();
+  if (lineLength)
+    lineLength = std::max<size_t>(*lineLength, 3) - 3;
 
   // Process the comment in line chunks extracted from manually specified line
   // breaks.  This is done to preserve user-specified line breaking if used.
@@ -1321,7 +1345,7 @@ void EmitterBase::emitComment(StringAttr comment) {
       ps << "// ";
 
       // Base case 1: the entire comment fits on one line.
-      if (line.size() <= lineLength) {
+      if (!lineLength || line.size() <= lineLength) {
         ps << PPExtString(line);
         setPendingNewline();
         break;
@@ -1334,10 +1358,10 @@ void EmitterBase::emitComment(StringAttr comment) {
       //      and break there.
       // This algorithm violates the emittedLineLength if (2) ever occurrs,
       // but it's dead simple.
-      auto breakPos = line.rfind(' ', lineLength);
+      auto breakPos = line.rfind(' ', *lineLength);
       // No whitespace exists looking backwards.
       if (breakPos == StringRef::npos) {
-        breakPos = line.find(' ', lineLength);
+        breakPos = line.find(' ', *lineLength);
         // No whitespace exists looking forward (you hit the end of the
         // string).
         if (breakPos == StringRef::npos)
@@ -1518,6 +1542,7 @@ public:
 
   /// This is the current module being emitted for a HWModuleOp.
   Operation *currentModuleOp;
+  Operation *currentPackage = nullptr;
 
   /// This set keeps track of expressions that were emitted into their
   /// 'automatic logic' or 'localparam' declaration.  This is only used for
@@ -1534,6 +1559,19 @@ public:
 
 } // end anonymous namespace
 
+/// Returns true if `type` prints its own SystemVerilog `data_type`, so
+/// its declaration must not be prefixed with `logic` or `reg`. Integer types
+/// are the exception: they print only a packed range like `[3:0]`, so the
+/// declaration must supply `logic` or `reg`. Packed and unpacked arrays
+/// inherit this property from their elememt type. See SV Spec 6.8.
+static bool hasExplicitDataType(Type type) {
+  return TypeSwitch<Type, bool>(type)
+      .Case<UnpackedArrayType, ArrayType>(
+          [](auto t) { return hasExplicitDataType(t.getElementType()); })
+      .Case<IntegerType>([](auto) { return false; })
+      .Default([](auto) { return true; });
+}
+
 /// Return the word (e.g. "reg") in Verilog to declare the specified thing.
 /// If `stripAutomatic` is true, "automatic" is not used even for a declaration
 /// in a non-procedural region.
@@ -1545,24 +1583,31 @@ static StringRef getVerilogDeclWord(Operation *op,
     // should be left off.
     auto elementType =
         cast<InOutType>(op->getResult(0).getType()).getElementType();
-    if (isa<StructType>(elementType))
-      return "";
-    if (isa<UnionType>(elementType))
-      return "";
-    if (isa<EnumType>(elementType))
-      return "";
-    if (auto innerType = dyn_cast<ArrayType>(elementType)) {
-      while (isa<ArrayType>(innerType.getElementType()))
-        innerType = cast<ArrayType>(innerType.getElementType());
-      if (isa<StructType>(innerType.getElementType()) ||
-          isa<TypeAliasType>(innerType.getElementType()))
-        return "";
-    }
-    if (isa<TypeAliasType>(elementType))
+    // Unwrap arrays. Since packed arrays cannot contain unpacked arrays, we can
+    // unpack unpacked arrays first.
+    while (auto arrayType = hw::type_dyn_cast<UnpackedArrayType>(elementType))
+      elementType = arrayType.getElementType();
+    while (auto arrayType = hw::type_dyn_cast<ArrayType>(elementType))
+      elementType = arrayType.getElementType();
+
+    if (isa<StructType, UnionType, EnumType, TypeAliasType>(elementType))
       return "";
 
     return "reg";
   }
+
+  if (auto var = dyn_cast<VarOp>(op)) {
+    bool hasExplicitType = hasExplicitDataType(var.getElementType());
+    switch (emitter.state.options.varOpDeclStyle) {
+    case circt::LoweringOptions::VarOpDeclStyle::VarLogic:
+      return hasExplicitType ? "var" : "var logic";
+    case circt::LoweringOptions::VarOpDeclStyle::Logic:
+      return hasExplicitType ? "" : "logic";
+    case circt::LoweringOptions::VarOpDeclStyle::Reg:
+      return hasExplicitType ? "" : "reg";
+    }
+  }
+
   if (isa<sv::WireOp>(op))
     return "wire";
   if (isa<ConstantOp, AggregateConstantOp, LocalParamOp, ParamValueOp>(op))
@@ -1636,7 +1681,7 @@ static void emitDim(Attribute width, raw_ostream &os, Location loc,
   // attribute so it gets printed in canonical form.
   auto typedAttr = dyn_cast<TypedAttr>(width);
   if (!typedAttr) {
-    mlir::emitError(loc, "untyped dimension attribute ") << width;
+    emitter.emitError(loc, "untyped dimension attribute ") << width;
     return;
   }
   auto negOne =
@@ -1646,8 +1691,8 @@ static void emitDim(Attribute width, raw_ostream &os, Location loc,
   os << '[';
   if (!downTo)
     os << "0:";
-  emitter.printParamValue(width, os, [loc]() {
-    return mlir::emitError(loc, "invalid parameter in type");
+  emitter.printParamValue(width, os, [loc, &emitter]() {
+    return emitter.emitError(loc, "invalid parameter in type");
   });
   if (downTo)
     os << ":0";
@@ -1665,7 +1710,8 @@ static void emitDims(ArrayRef<Attribute> dims, raw_ostream &os, Location loc,
 /// Emit a type's packed dimensions.
 void ModuleEmitter::emitTypeDims(Type type, Location loc, raw_ostream &os) {
   SmallVector<Attribute, 4> dims;
-  getTypeDims(dims, type, loc);
+  getTypeDims(dims, type, loc,
+              [&](Location loc) { return this->emitError(loc); });
   emitDims(dims, os, loc, *this);
 }
 
@@ -1702,7 +1748,7 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
                                 Type optionalAliasType = {},
                                 bool emitAsTwoStateType = false) {
   return TypeSwitch<Type, bool>(type)
-      .Case<IntegerType>([&](IntegerType integerType) {
+      .Case<IntegerType>([&](IntegerType integerType) -> bool {
         if (emitAsTwoStateType && dims.empty()) {
           auto typeName = getTwoStateIntegerAtomType(integerType.getWidth());
           if (!typeName.empty()) {
@@ -1757,7 +1803,8 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
             enumType.getFields().getAsRange<StringAttr>(), os,
             [&](auto enumerator) {
               os << emitter.fieldNameResolver.getEnumFieldName(
-                  hw::EnumFieldAttr::get(loc, enumerator, enumPrefixType));
+                  hw::EnumFieldAttr::get(loc, enumerator, enumPrefixType),
+                  emitter.currentPackage);
             });
         os << "}";
         return true;
@@ -1795,6 +1842,8 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
         }
 
         int64_t unionWidth = hw::getBitWidth(unionType);
+        assert(unionWidth > 0 &&
+               "SV packed union must have known positive bitwidth");
         os << "union packed {";
         for (auto &element : unionType.getElements()) {
           if (isZeroBitType(element.type)) {
@@ -1803,12 +1852,16 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
             continue;
           }
           int64_t elementWidth = hw::getBitWidth(element.type);
-          bool needsPadding = elementWidth < unionWidth || element.offset > 0;
+          // Members share the LSB of the union and are moved towards the MSB
+          // by their offset.
+          auto elementOffset = static_cast<int64_t>(element.offset);
+          bool needsPadding = elementWidth < unionWidth || elementOffset > 0;
+          int64_t prePadding = unionWidth - (elementWidth + elementOffset);
           if (needsPadding) {
             os << " struct packed {";
-            if (element.offset) {
+            if (prePadding > 0) {
               os << (emitAsTwoStateType ? "bit" : "logic") << " ["
-                 << element.offset - 1 << ":0] "
+                 << prePadding - 1 << ":0] "
                  << "__pre_padding_" << element.name.getValue() << "; ";
             }
           }
@@ -1823,9 +1876,9 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
           os << ";";
 
           if (needsPadding) {
-            if (elementWidth + (int64_t)element.offset < unionWidth) {
+            if (elementOffset > 0) {
               os << " " << (emitAsTwoStateType ? "bit" : "logic") << " ["
-                 << unionWidth - (elementWidth + element.offset) - 1 << ":0] "
+                 << elementOffset - 1 << ":0] "
                  << "__post_padding_" << element.name.getValue() << ";";
             }
             os << "} " << emitter.getVerilogStructFieldName(element.name)
@@ -1838,30 +1891,42 @@ static bool printPackedTypeImpl(Type type, raw_ostream &os, Location loc,
       })
 
       .Case<InterfaceType>([](InterfaceType ifaceType) { return false; })
+      .Case<ModportType>([&](ModportType modportType) {
+        auto modportAttr = modportType.getModport();
+        os << modportAttr.getRootReference().getValue() << "."
+           << modportAttr.getNestedReferences().front().getValue();
+        return true;
+      })
       .Case<UnpackedArrayType>([&](UnpackedArrayType arrayType) {
         os << "<<unexpected unpacked array>>";
-        mlir::emitError(loc, "Unexpected unpacked array in packed type ")
+        emitter.emitError(loc, "Unexpected unpacked array in packed type ")
             << arrayType;
         return true;
       })
       .Case<TypeAliasType>([&](TypeAliasType typeRef) {
         auto typedecl = typeRef.getTypeDecl(emitter.state.symbolCache);
         if (!typedecl) {
-          mlir::emitError(loc, "unresolvable type reference");
+          emitter.emitError(loc, "unresolvable type reference");
           return false;
         }
         if (typedecl.getType() != typeRef.getInnerType()) {
-          mlir::emitError(loc, "declared type did not match aliased type");
+          emitter.emitError(loc, "declared type did not match aliased type");
           return false;
         }
 
+        if (auto *package = typedecl->getParentOp();
+            isa<PackageOp, PackageExternOp>(package)) {
+          if (package != emitter.currentPackage)
+            os << getSymOpName(package) << "::";
+        }
         os << typedecl.getPreferredName();
         emitDims(dims, os, typedecl->getLoc(), emitter);
         return true;
       })
       .Default([&](Type type) {
         os << "<<invalid type '" << type << "'>>";
-        mlir::emitError(loc, "value has an unsupported verilog type ") << type;
+        emitter.emitError(loc, "value has an unsupported verilog type ")
+            << type;
         return true;
       });
 }
@@ -1893,8 +1958,8 @@ bool ModuleEmitter::printPackedType(Type type, raw_ostream &os, Location loc,
 // NOLINTBEGIN(misc-no-recursion)
 void ModuleEmitter::printUnpackedTypePostfix(Type type, raw_ostream &os) {
   TypeSwitch<Type, void>(type)
-      .Case<InOutType>([&](InOutType inoutType) {
-        printUnpackedTypePostfix(inoutType.getElementType(), os);
+      .Case<InOutType, VarType>([&](auto valueType) {
+        printUnpackedTypePostfix(valueType.getElementType(), os);
       })
       .Case<UnpackedArrayType>([&](UnpackedArrayType arrayType) {
         auto loc = currentModuleOp ? currentModuleOp->getLoc()
@@ -2343,6 +2408,7 @@ private:
   SubExprInfo visitSV(ConstantXOp op);
   SubExprInfo visitSV(ConstantZOp op);
   SubExprInfo visitSV(ConstantStrOp op);
+  SubExprInfo visitSV(ConcatStrOp op);
 
   SubExprInfo visitSV(sv::UnpackedArrayCreateOp op);
   SubExprInfo visitSV(sv::UnpackedOpenArrayCastOp op) {
@@ -2517,8 +2583,12 @@ SubExprInfo ExprEmitter::emitBinary(Operation *op, VerilogPrecedence prec,
   auto operandSignReq =
       SubExprSignRequirement(emitBinaryFlags & EB_OperandSignRequirementMask);
   auto lhsInfo = emitSubExpr(op->getOperand(0), prec, operandSignReq);
-  // Bit of a kludge: if this is a comparison, don't break on either side.
-  auto lhsSpace = prec == VerilogPrecedence::Comparison ? PP::nbsp : PP::space;
+  // Bit of a kludge: if this is a comparison or equality, don't break on either
+  // side.
+  auto lhsSpace = (prec == VerilogPrecedence::Comparison ||
+                   prec == VerilogPrecedence::Equality)
+                      ? PP::nbsp
+                      : PP::space;
   // Use non-breaking space between op and RHS so breaking is consistent.
   ps << lhsSpace << syntax << PP::nbsp; // PP::space;
 
@@ -2643,7 +2713,7 @@ SubExprInfo ExprEmitter::emitSubExpr(Value exp,
   unsigned subExprStartIndex = buffer.tokens.size();
   if (op)
     ps.addCallback({op, true});
-  auto done = llvm::make_scope_exit([&]() {
+  llvm::scope_exit done([&]() {
     if (op)
       ps.addCallback({op, false});
   });
@@ -2735,7 +2805,9 @@ SubExprInfo ExprEmitter::visitTypeOp(BitcastOp op) {
   // their dimensions don't match. SystemVerilog uses the wire declaration to
   // know what type this value is being casted to.
   Type toType = op.getType();
-  if (!haveMatchingDims(toType, op.getInput().getType(), op.getLoc())) {
+  if (!haveMatchingDims(
+          toType, op.getInput().getType(), op.getLoc(),
+          [&](Location loc) { return emitter.emitError(loc, ""); })) {
     ps << "/*cast(bit";
     ps.invokeWithStringOS(
         [&](auto &os) { emitter.emitTypeDims(toType, op.getLoc(), os); });
@@ -2768,7 +2840,21 @@ SubExprInfo ExprEmitter::visitComb(ICmpOp op) {
   if (op.isNotEqualZero())
     return emitUnary(op, "|", true);
 
-  auto result = emitBinary(op, Comparison, symop[pred], signop[pred]);
+  VerilogPrecedence precedence = Comparison;
+  switch (op.getPredicate()) {
+  case ICmpPredicate::eq:
+  case ICmpPredicate::ne:
+  case ICmpPredicate::ceq:
+  case ICmpPredicate::cne:
+  case ICmpPredicate::weq:
+  case ICmpPredicate::wne:
+    precedence = Equality;
+    break;
+  default:
+    precedence = Comparison;
+    break;
+  }
+  auto result = emitBinary(op, precedence, symop[pred], signop[pred]);
 
   // SystemVerilog 11.8.1: "Comparison... operator results are unsigned,
   // regardless of the operands".
@@ -2937,6 +3023,16 @@ SubExprInfo ExprEmitter::visitSV(ConstantStrOp op) {
   return {Symbol, IsUnsigned}; // is a string unsigned?  Yes! SV 5.9
 }
 
+SubExprInfo ExprEmitter::visitSV(ConcatStrOp op) {
+  if (hasSVAttributes(op))
+    emitError(op, "SV attributes emission is unimplemented for the op");
+
+  // Emits the SystemVerilog concatenation `{a, b, ...}`. Strings are unsigned
+  // (SV 5.9) and braces bind at the primary/Symbol level.
+  emitBracedList(op.getInputs());
+  return {Symbol, IsUnsigned};
+}
+
 SubExprInfo ExprEmitter::visitSV(ConstantZOp op) {
   if (hasSVAttributes(op))
     emitError(op, "SV attributes emission is unimplemented for the op");
@@ -2991,7 +3087,7 @@ SubExprInfo ExprEmitter::visitTypeOp(ConstantOp op) {
     return {Unary, IsUnsigned};
   }
 
-  return printConstantScalar(value, cast<IntegerType>(op.getType()));
+  return printConstantScalar(value, hw::type_cast<IntegerType>(op.getType()));
 }
 
 void ExprEmitter::printConstantArray(ArrayAttr elementValues, Type elementType,
@@ -3451,17 +3547,20 @@ SubExprInfo ExprEmitter::visitTypeOp(UnionCreateOp op) {
     return {Unary, IsUnsigned};
   }
 
-  // Emit the value as a bitconcat, supplying 0 for the padding bits.
+  // Emit the value as a bitconcat, supplying 0 for the padding bits. The
+  // member shares the LSB of the union, moved towards the MSB by its offset.
+  auto elementOffset = static_cast<int64_t>(element.offset);
+  int64_t prePadding = unionWidth - elementWidth - elementOffset;
   ps << "{";
   ps.scopedBox(PP::ibox0, [&]() {
-    if (auto prePadding = element.offset) {
+    if (prePadding > 0) {
       ps.addAsString(prePadding);
       ps << "'h0," << PP::space;
     }
     emitSubExpr(op.getInput(), Selection);
-    if (auto postPadding = unionWidth - elementWidth - element.offset) {
+    if (elementOffset > 0) {
       ps << "," << PP::space;
-      ps.addAsString(postPadding);
+      ps.addAsString(elementOffset);
       ps << "'h0";
     }
     ps << "}";
@@ -3583,6 +3682,7 @@ private:
   EmittedProperty visitLTL(ltl::OrOp op);
   EmittedProperty visitLTL(ltl::IntersectOp op);
   EmittedProperty visitLTL(ltl::DelayOp op);
+  EmittedProperty visitLTL(ltl::ClockedDelayOp op);
   EmittedProperty visitLTL(ltl::ConcatOp op);
   EmittedProperty visitLTL(ltl::RepeatOp op);
   EmittedProperty visitLTL(ltl::GoToRepeatOp op);
@@ -3592,7 +3692,12 @@ private:
   EmittedProperty visitLTL(ltl::UntilOp op);
   EmittedProperty visitLTL(ltl::EventuallyOp op);
   EmittedProperty visitLTL(ltl::ClockOp op);
+  EmittedProperty visitLTL(ltl::WeakOp op);
+  EmittedProperty visitLTL(ltl::StrongOp op);
 
+  EmittedProperty emitWeakStrongOp(StringRef mnemonic, Value input);
+  void emitLTLDelay(int64_t delay, std::optional<int64_t> length);
+  void emitLTLClockingEvent(ltl::ClockEdge edge, Value clock);
   void emitLTLConcat(ValueRange inputs);
 
 public:
@@ -3751,32 +3856,55 @@ EmittedProperty PropertyEmitter::visitLTL(ltl::IntersectOp op) {
   return {PropertyPrecedence::Intersect};
 }
 
-EmittedProperty PropertyEmitter::visitLTL(ltl::DelayOp op) {
+void PropertyEmitter::emitLTLDelay(int64_t delay,
+                                   std::optional<int64_t> length) {
   ps << "##";
-  if (auto length = op.getLength()) {
+  if (length) {
     if (*length == 0) {
-      ps.addAsString(op.getDelay());
+      ps.addAsString(delay);
     } else {
       ps << "[";
-      ps.addAsString(op.getDelay());
+      ps.addAsString(delay);
       ps << ":";
-      ps.addAsString(op.getDelay() + *length);
+      ps.addAsString(delay + *length);
       ps << "]";
     }
   } else {
-    if (op.getDelay() == 0) {
+    if (delay == 0) {
       ps << "[*]";
-    } else if (op.getDelay() == 1) {
+    } else if (delay == 1) {
       ps << "[+]";
     } else {
       ps << "[";
-      ps.addAsString(op.getDelay());
+      ps.addAsString(delay);
       ps << ":$]";
     }
   }
+}
+
+void PropertyEmitter::emitLTLClockingEvent(ltl::ClockEdge edge, Value clock) {
+  ps << "@(";
+  ps.scopedBox(PP::ibox2, [&] {
+    ps << PPExtString(stringifyClockEdge(edge)) << PP::space;
+    emitNestedProperty(clock, PropertyPrecedence::Lowest);
+    ps << ")";
+  });
+}
+
+EmittedProperty PropertyEmitter::visitLTL(ltl::DelayOp op) {
+  emitLTLDelay(op.getDelay(), op.getLength());
   ps << PP::space;
   emitNestedProperty(op.getInput(), PropertyPrecedence::Concat);
   return {PropertyPrecedence::Concat};
+}
+
+EmittedProperty PropertyEmitter::visitLTL(ltl::ClockedDelayOp op) {
+  emitLTLClockingEvent(op.getEdge(), op.getClock());
+  ps << PP::space;
+  emitLTLDelay(op.getDelay(), op.getLength());
+  ps << PP::space;
+  emitNestedProperty(op.getInput(), PropertyPrecedence::Concat);
+  return {PropertyPrecedence::Clocking};
 }
 
 void PropertyEmitter::emitLTLConcat(ValueRange inputs) {
@@ -3852,6 +3980,20 @@ EmittedProperty PropertyEmitter::visitLTL(ltl::NonConsecutiveRepeatOp op) {
 }
 
 EmittedProperty PropertyEmitter::visitLTL(ltl::NotOp op) {
+  // Emit `not (s_eventually X)` as `always ...` by duality, pulling the
+  // quantifier to the top and cancelling any inner negation.
+  if (auto ev = op.getInput().getDefiningOp<ltl::EventuallyOp>()) {
+    ps << "always" << PP::space;
+    if (auto innerNot = ev.getInput().getDefiningOp<ltl::NotOp>()) {
+      // `not(strong_eventually(not(X)))` -> `always X`.
+      emitNestedProperty(innerNot.getInput(), PropertyPrecedence::Qualifier);
+    } else {
+      // `not(strong_eventually(X))` -> `always (not X)`.
+      ps << "not" << PP::space;
+      emitNestedProperty(ev.getInput(), PropertyPrecedence::Unary);
+    }
+    return {PropertyPrecedence::Qualifier};
+  }
   ps << "not" << PP::space;
   emitNestedProperty(op.getInput(), PropertyPrecedence::Unary);
   return {PropertyPrecedence::Unary};
@@ -3900,15 +4042,29 @@ EmittedProperty PropertyEmitter::visitLTL(ltl::EventuallyOp op) {
 }
 
 EmittedProperty PropertyEmitter::visitLTL(ltl::ClockOp op) {
-  ps << "@(";
-  ps.scopedBox(PP::ibox2, [&] {
-    ps << PPExtString(stringifyClockEdge(op.getEdge())) << PP::space;
-    emitNestedProperty(op.getClock(), PropertyPrecedence::Lowest);
-    ps << ")";
-  });
+  emitLTLClockingEvent(op.getEdge(), op.getClock());
   ps << PP::space;
   emitNestedProperty(op.getInput(), PropertyPrecedence::Clocking);
   return {PropertyPrecedence::Clocking};
+}
+
+// Weak and strong are emitted identically
+EmittedProperty PropertyEmitter::emitWeakStrongOp(StringRef mnemonic,
+                                                  Value input) {
+  ps << mnemonic << PP::space << "(";
+  ps.scopedBox(PP::ibox2, [&] {
+    emitNestedProperty(input, PropertyPrecedence::Unary);
+    ps << ")";
+  });
+  return {PropertyPrecedence::Lowest};
+}
+
+EmittedProperty PropertyEmitter::visitLTL(ltl::WeakOp op) {
+  return emitWeakStrongOp("weak", op.getInput());
+}
+
+EmittedProperty PropertyEmitter::visitLTL(ltl::StrongOp op) {
+  return emitWeakStrongOp("strong", op.getInput());
 }
 
 // NOLINTEND(misc-no-recursion)
@@ -3948,8 +4104,8 @@ void NameCollector::collectNames(Block &block) {
     // Instances have an instance name to recognize but we don't need to look
     // at the result values since wires used by instances should be traversed
     // anyway.
-    if (isa<InstanceOp, InstanceChoiceOp, InterfaceInstanceOp,
-            FuncCallProceduralOp, FuncCallOp>(op))
+    if (isa<InstanceOp, InterfaceInstanceOp, FuncCallProceduralOp, FuncCallOp>(
+            op))
       continue;
     if (isa<ltl::LTLDialect, debug::DebugDialect>(op.getDialect()))
       continue;
@@ -4032,6 +4188,7 @@ private:
   LogicalResult visitInvalidVerif(Operation *op) { return failure(); }
 
   LogicalResult visitSV(sv::WireOp op) { return emitDeclaration(op); }
+  LogicalResult visitSV(VarOp op) { return emitDeclaration(op); }
   LogicalResult visitSV(RegOp op) { return emitDeclaration(op); }
   LogicalResult visitSV(LogicOp op) { return emitDeclaration(op); }
   LogicalResult visitSV(LocalParamOp op) { return emitDeclaration(op); }
@@ -4044,6 +4201,7 @@ private:
                       PPExtString postSyntax = PPExtString(";"),
                       std::optional<PPExtString> wordBeforeLHS = std::nullopt);
   LogicalResult visitSV(AssignOp op);
+  LogicalResult visitSV(VarAssignOp op);
   LogicalResult visitSV(BPAssignOp op);
   LogicalResult visitSV(PAssignOp op);
   LogicalResult visitSV(ForceOp op);
@@ -4054,12 +4212,12 @@ private:
   LogicalResult visitStmt(OutputOp op);
 
   LogicalResult visitStmt(InstanceOp op);
-  LogicalResult visitStmt(InstanceChoiceOp op);
   void emitInstancePortList(Operation *op, ModulePortInfo &modPortInfo,
                             ArrayRef<Value> instPortValues);
 
   LogicalResult visitStmt(TypeScopeOp op);
   LogicalResult visitStmt(TypedeclOp op);
+  LogicalResult visitSV(PackageOp op);
 
   LogicalResult emitIfDef(Operation *op, MacroIdentAttr cond);
   LogicalResult visitSV(OrderedOutputOp op);
@@ -4073,8 +4231,14 @@ private:
   LogicalResult visitSV(AlwaysFFOp op);
   LogicalResult visitSV(InitialOp op);
   LogicalResult visitSV(CaseOp op);
+  template <typename OpTy, typename EmitPrefixFn>
+  LogicalResult
+  emitFormattedWriteLikeOp(OpTy op, StringRef callee, StringRef formatString,
+                           ValueRange substitutions, EmitPrefixFn emitPrefix);
+  LogicalResult visitSV(WriteOp op);
   LogicalResult visitSV(FWriteOp op);
   LogicalResult visitSV(FFlushOp op);
+  LogicalResult visitSV(FCloseOp op);
   LogicalResult visitSV(VerbatimOp op);
   LogicalResult visitSV(MacroRefOp op);
 
@@ -4088,7 +4252,26 @@ private:
                                         std::optional<unsigned> verbosity,
                                         StringAttr message,
                                         ValueRange operands);
+
+  // Helper template for nonfatal message operations
+  template <typename OpTy>
+  LogicalResult emitNonfatalMessageOp(OpTy op, const char *taskName) {
+    return emitSeverityMessageTask(op, PPExtString(taskName), {},
+                                   op.getMessageAttr(), op.getSubstitutions());
+  }
+
+  // Helper template for fatal message operations
+  template <typename OpTy>
+  LogicalResult emitFatalMessageOp(OpTy op) {
+    return emitSeverityMessageTask(op, PPExtString("$fatal"), op.getVerbosity(),
+                                   op.getMessageAttr(), op.getSubstitutions());
+  }
+
+  LogicalResult visitSV(FatalProceduralOp op);
   LogicalResult visitSV(FatalOp op);
+  LogicalResult visitSV(ErrorProceduralOp op);
+  LogicalResult visitSV(WarningProceduralOp op);
+  LogicalResult visitSV(InfoProceduralOp op);
   LogicalResult visitSV(ErrorOp op);
   LogicalResult visitSV(WarningOp op);
   LogicalResult visitSV(InfoOp op);
@@ -4097,6 +4280,7 @@ private:
 
   LogicalResult visitSV(GenerateOp op);
   LogicalResult visitSV(GenerateCaseOp op);
+  LogicalResult visitSV(GenerateForOp op);
 
   LogicalResult visitSV(ForOp op);
 
@@ -4236,6 +4420,13 @@ LogicalResult StmtEmitter::visitSV(AssignOp op) {
   return emitAssignLike(op, PPExtString("="), PPExtString("assign"));
 }
 
+LogicalResult StmtEmitter::visitSV(VarAssignOp op) {
+  // Emit SV attributes. See Spec 12.3.
+  emitSVAttributes(op);
+
+  return emitAssignLike(op, PPExtString("="), PPExtString("assign"));
+}
+
 LogicalResult StmtEmitter::visitSV(BPAssignOp op) {
   if (op.getSrc().getDefiningOp<FuncCallProceduralOp>())
     return success();
@@ -4355,7 +4546,7 @@ LogicalResult StmtEmitter::emitOutputLikeOp(Operation *op,
     // directly when the instance is emitted.
     // Keep synced with countStatements() and visitStmt(InstanceOp).
     if (operand.hasOneUse() && operand.getDefiningOp() &&
-        isa<InstanceOp, InstanceChoiceOp>(operand.getDefiningOp())) {
+        isa<InstanceOp>(operand.getDefiningOp())) {
       ++operandIndex;
       continue;
     }
@@ -4438,6 +4629,20 @@ LogicalResult StmtEmitter::visitStmt(TypedeclOp op) {
   if (zeroBitType)
     ps << PP::end;
   emitLocationInfoAndNewLine(ops);
+  return success();
+}
+
+LogicalResult StmtEmitter::visitSV(PackageOp op) {
+  llvm::SaveAndRestore<Operation *> package(emitter.currentPackage, op);
+  startStatement();
+  ps.addCallback({op, true});
+  ps << "package " << PPExtString(getSymOpName(op)) << ";";
+  setPendingNewline();
+  ps.scopedBox(PP::bbox2, [&]() { emitStatementBlock(*op.getBodyBlock()); });
+  startStatement();
+  ps << "endpackage";
+  ps.addCallback({op, false});
+  setPendingNewline();
   return success();
 }
 
@@ -4582,7 +4787,7 @@ LogicalResult StmtEmitter::visitSV(FFlushOp op) {
   return success();
 }
 
-LogicalResult StmtEmitter::visitSV(FWriteOp op) {
+LogicalResult StmtEmitter::visitSV(FCloseOp op) {
   if (hasSVAttributes(op))
     emitError(op, "SV attributes emission is unimplemented for the op");
 
@@ -4591,20 +4796,38 @@ LogicalResult StmtEmitter::visitSV(FWriteOp op) {
   ops.insert(op);
 
   ps.addCallback({op, true});
-  ps << "$fwrite(";
+  ps << "$fclose(";
+  ps.scopedBox(PP::ibox0, [&]() { emitExpression(op.getFd(), ops); });
+  ps << ");";
+  ps.addCallback({op, false});
+  emitLocationInfoAndNewLine(ops);
+  return success();
+}
+
+template <typename OpTy, typename EmitPrefixFn>
+LogicalResult StmtEmitter::emitFormattedWriteLikeOp(OpTy op, StringRef callee,
+                                                    StringRef formatString,
+                                                    ValueRange substitutions,
+                                                    EmitPrefixFn emitPrefix) {
+  if (hasSVAttributes(op))
+    emitError(op, "SV attributes emission is unimplemented for the op");
+
+  startStatement();
+  SmallPtrSet<Operation *, 8> ops;
+  ops.insert(op);
+
+  ps.addCallback({op, true});
+  ps << callee;
   ps.scopedBox(PP::ibox0, [&]() {
-    emitExpression(op.getFd(), ops);
-
-    ps << "," << PP::space;
-    ps.writeQuotedEscaped(op.getFormatString());
-
+    emitPrefix(ops);
+    ps.writeQuotedEscaped(formatString);
     // TODO: if any of these breaks, it'd be "nice" to break
     // after the comma, instead of:
     // $fwrite(5, "...", a + b,
     //         longexpr_goes
     //         + here, c);
     // (without forcing breaking between all elements, like braced list)
-    for (auto operand : op.getSubstitutions()) {
+    for (auto operand : substitutions) {
       ps << "," << PP::space;
       emitExpression(operand, ops);
     }
@@ -4613,6 +4836,21 @@ LogicalResult StmtEmitter::visitSV(FWriteOp op) {
   ps.addCallback({op, false});
   emitLocationInfoAndNewLine(ops);
   return success();
+}
+
+LogicalResult StmtEmitter::visitSV(WriteOp op) {
+  return emitFormattedWriteLikeOp(op, "$write(", op.getFormatString(),
+                                  op.getSubstitutions(),
+                                  [&](SmallPtrSetImpl<Operation *> &) {});
+}
+
+LogicalResult StmtEmitter::visitSV(FWriteOp op) {
+  return emitFormattedWriteLikeOp(op, "$fwrite(", op.getFormatString(),
+                                  op.getSubstitutions(),
+                                  [&](SmallPtrSetImpl<Operation *> &ops) {
+                                    emitExpression(op.getFd(), ops);
+                                    ps << "," << PP::space;
+                                  });
 }
 
 LogicalResult StmtEmitter::visitSV(VerbatimOp op) {
@@ -4770,24 +5008,36 @@ StmtEmitter::emitSeverityMessageTask(Operation *op, PPExtString taskName,
   return success();
 }
 
+LogicalResult StmtEmitter::visitSV(FatalProceduralOp op) {
+  return emitFatalMessageOp(op);
+}
+
 LogicalResult StmtEmitter::visitSV(FatalOp op) {
-  return emitSeverityMessageTask(op, PPExtString("$fatal"), op.getVerbosity(),
-                                 op.getMessageAttr(), op.getSubstitutions());
+  return emitFatalMessageOp(op);
+}
+
+LogicalResult StmtEmitter::visitSV(ErrorProceduralOp op) {
+  return emitNonfatalMessageOp(op, "$error");
+}
+
+LogicalResult StmtEmitter::visitSV(WarningProceduralOp op) {
+  return emitNonfatalMessageOp(op, "$warning");
+}
+
+LogicalResult StmtEmitter::visitSV(InfoProceduralOp op) {
+  return emitNonfatalMessageOp(op, "$info");
 }
 
 LogicalResult StmtEmitter::visitSV(ErrorOp op) {
-  return emitSeverityMessageTask(op, PPExtString("$error"), {},
-                                 op.getMessageAttr(), op.getSubstitutions());
+  return emitNonfatalMessageOp(op, "$error");
 }
 
 LogicalResult StmtEmitter::visitSV(WarningOp op) {
-  return emitSeverityMessageTask(op, PPExtString("$warning"), {},
-                                 op.getMessageAttr(), op.getSubstitutions());
+  return emitNonfatalMessageOp(op, "$warning");
 }
 
 LogicalResult StmtEmitter::visitSV(InfoOp op) {
-  return emitSeverityMessageTask(op, PPExtString("$info"), {},
-                                 op.getMessageAttr(), op.getSubstitutions());
+  return emitNonfatalMessageOp(op, "$info");
 }
 
 LogicalResult StmtEmitter::visitSV(ReadMemOp op) {
@@ -4890,6 +5140,64 @@ LogicalResult StmtEmitter::visitSV(GenerateCaseOp op) {
 
   startStatement();
   ps << "endcase";
+  ps.addCallback({op, false});
+  setPendingNewline();
+  return success();
+}
+
+LogicalResult StmtEmitter::visitSV(GenerateForOp op) {
+  emitSVAttributes(op);
+  llvm::SmallPtrSet<Operation *, 8> ops;
+  ps.addCallback({op, true});
+  startStatement();
+
+  StringRef inductionVarName = op->getAttrOfType<StringAttr>("hw.verilogName");
+
+  ps << "for (";
+  ps.scopedBox(PP::cbox0, [&]() {
+    emitAssignLike(
+        [&]() { ps << "genvar" << PP::nbsp << PPExtString(inductionVarName); },
+        [&]() {
+          ps.invokeWithStringOS([&](auto &os) {
+            emitter.printParamValue(
+                op.getLowerBound(), os, VerilogPrecedence::LowestPrecedence,
+                [&]() { return op->emitOpError("invalid lower bound"); });
+          });
+        },
+        PPExtString("="));
+    ps << PP::space;
+
+    emitAssignLike(
+        [&]() { ps << PPExtString(inductionVarName); },
+        [&]() {
+          ps.invokeWithStringOS([&](auto &os) {
+            emitter.printParamValue(
+                op.getUpperBound(), os, VerilogPrecedence::LowestPrecedence,
+                [&]() { return op->emitOpError("invalid upper bound"); });
+          });
+        },
+        PPExtString("<"));
+    ps << PP::space;
+
+    ps << PPExtString(inductionVarName) << PP::nbsp << "+=" << PP::nbsp;
+    ps.invokeWithStringOS([&](auto &os) {
+      emitter.printParamValue(
+          op.getStep(), os, VerilogPrecedence::LowestPrecedence,
+          [&]() { return op->emitOpError("invalid step"); });
+    });
+    ps << ") begin";
+    StringRef blockName = op.getGenBlockName();
+    if (!blockName.empty())
+      ps << " : " << PPExtString(blockName);
+  });
+
+  ps << PP::neverbreak;
+  setPendingNewline();
+  emitStatementBlock(op.getBody().getBlocks().front());
+  startStatement();
+  ps << "end";
+  if (StringRef blockName = op.getGenBlockName(); !blockName.empty())
+    ps << " // " << PPExtString(blockName);
   ps.addCallback({op, false});
   setPendingNewline();
   return success();
@@ -5174,7 +5482,8 @@ void StmtEmitter::emitBlockAsStatement(
 
   // Determine if we need begin/end by scanning the block.
   auto count = countStatements(*block);
-  auto needsBeginEnd = count != BlockStatementCount::One;
+  auto needsBeginEnd =
+      count != BlockStatementCount::One || state.options.alwaysEmitBeginEnd;
   if (needsBeginEnd)
     ps << " begin";
   emitLocationInfoAndNewLine(locationOps);
@@ -5545,29 +5854,6 @@ LogicalResult StmtEmitter::visitStmt(InstanceOp op) {
   return success();
 }
 
-LogicalResult StmtEmitter::visitStmt(InstanceChoiceOp op) {
-  startStatement();
-  Operation *choiceMacroDeclOp = state.symbolCache.getDefinition(
-      op->getAttrOfType<FlatSymbolRefAttr>("hw.choiceTarget"));
-
-  ps << "`" << PPExtString(getSymOpName(choiceMacroDeclOp)) << PP::nbsp
-     << PPExtString(getSymOpName(op));
-
-  Operation *defaultModuleOp =
-      state.symbolCache.getDefinition(op.getDefaultModuleNameAttr());
-  ModulePortInfo modPortInfo(cast<PortList>(defaultModuleOp).getPortList());
-  SmallVector<Value> instPortValues(modPortInfo.size());
-  op.getValues(instPortValues, modPortInfo);
-  emitInstancePortList(op, modPortInfo, instPortValues);
-
-  SmallPtrSet<Operation *, 8> ops;
-  ops.insert(op);
-  ps.addCallback({op, false});
-  emitLocationInfoAndNewLine(ops);
-
-  return success();
-}
-
 void StmtEmitter::emitInstancePortList(Operation *op,
                                        ModulePortInfo &modPortInfo,
                                        ArrayRef<Value> instPortValues) {
@@ -5580,9 +5866,13 @@ void StmtEmitter::emitInstancePortList(Operation *op,
   ps << " (";
 
   // Get the max port name length so we can align the '('.
+  // Exclude outlier names that span the whole line from the alignment column.
   size_t maxNameLength = 0;
+  auto lineLength = state.options.getEmittedLineLength();
   for (auto &elt : modPortInfo) {
-    maxNameLength = std::max(maxNameLength, elt.getVerilogName().size());
+    size_t nameLength = elt.getVerilogName().size();
+    if (!lineLength || nameLength <= *lineLength / 3)
+      maxNameLength = std::max(maxNameLength, nameLength);
   }
 
   auto getWireForValue = [&](Value result) {
@@ -5633,7 +5923,11 @@ void StmtEmitter::emitInstancePortList(Operation *op,
     ps.scopedBox(isZeroWidth ? PP::neverbox : PP::ibox2, [&]() {
       auto modPortName = modPort.getVerilogName();
       ps << "." << PPExtString(modPortName);
-      ps.spaces(maxNameLength - modPortName.size() + 1);
+      // Align to the column if fits, else no-break and accept possible overrun.
+      if (modPortName.size() <= maxNameLength)
+        ps.spaces(maxNameLength - modPortName.size() + 1);
+      else
+        ps.nbsp();
       ps << "(";
       ps.scopedBox(PP::ibox0, [&]() {
         // Emit the value as an expression.
@@ -6034,6 +6328,16 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
       });
     }
 
+    if (auto varOp = dyn_cast<VarOp>(op)) {
+      if (auto initValue = varOp.getInit()) {
+        ps << PP::space << "=" << PP::space;
+        ps.scopedBox(PP::ibox0, [&]() {
+          emitExpression(initValue, opsForLocation, LowestPrecedence,
+                         /*isAssignmentLikeContext=*/true);
+        });
+      }
+    }
+
     if (auto regOp = dyn_cast<RegOp>(op)) {
       if (auto initValue = regOp.getInit()) {
         ps << PP::space << "=" << PP::space;
@@ -6199,11 +6503,15 @@ void ModuleEmitter::emitBind(BindOp op) {
     ModulePortInfo childPortInfo(cast<PortList>(childMod).getPortList());
 
     // Get the max port name length so we can align the '('.
+    // Exclude outlier names longer than the line.
     size_t maxNameLength = 0;
+    auto lineLength = state.options.getEmittedLineLength();
     for (auto &elt : childPortInfo) {
       auto portName = elt.getVerilogName();
       elt.name = Builder(inst.getContext()).getStringAttr(portName);
-      maxNameLength = std::max(maxNameLength, elt.getName().size());
+      size_t nameLength = elt.getName().size();
+      if (!lineLength || nameLength <= *lineLength / 3)
+        maxNameLength = std::max(maxNameLength, nameLength);
     }
 
     SmallVector<Value> instPortValues(childPortInfo.size());
@@ -6244,7 +6552,9 @@ void ModuleEmitter::emitBind(BindOp op) {
       }
 
       ps << "." << PPExtString(elt.getName());
-      ps.nbsp(maxNameLength - elt.getName().size());
+      // Align to the column if fits, else no-break and accept possible overrun.
+      if (elt.getName().size() <= maxNameLength)
+        ps.nbsp(maxNameLength - elt.getName().size());
       ps << " (";
       llvm::SmallPtrSet<Operation *, 4> ops;
       if (elt.isOutput()) {
@@ -6440,31 +6750,52 @@ void ModuleEmitter::emitPortList(Operation *module,
         ps << (isZeroWidth ? "// " : "   ");
       }
 
-      // Emit the port direction.
-      auto thisPortDirection = portInfo.at(portIdx).dir;
-      switch (thisPortDirection) {
-      case ModulePort::Direction::Output:
-        ps << "output ";
+      // Emit the port direction and optional wire keyword.
+      auto thisPortInfo = portInfo.at(portIdx);
+      auto thisPortDirection = thisPortInfo.dir;
+      bool isInOut = isa<InOutType, sv::NetType>(portType);
+      StringRef direction;
+      if (isInOut) {
+        direction = hasOutputs ? "inout  " : "inout ";
+      } else {
+        switch (thisPortDirection) {
+        case ModulePort::Direction::Output:
+          direction = "output ";
+          break;
+        case ModulePort::Direction::Input:
+          direction = hasOutputs ? "input  " : "input ";
+          break;
+        }
+      }
+      StringRef portDecl;
+      switch (state.options.emitPortType) {
+      case circt::LoweringOptions::EmitPortType::emitWire:
+        portDecl = "wire ";
         break;
-      case ModulePort::Direction::Input:
-        ps << (hasOutputs ? "input  " : "input ");
+      case circt::LoweringOptions::EmitPortType::emitVarLogic:
+        if (!hasExplicitDataType(portType))
+          portDecl = emitAsTwoStateType ? "var " : "var logic ";
         break;
-      case ModulePort::Direction::InOut:
-        ps << (hasOutputs ? "inout  " : "inout ");
+      case circt::LoweringOptions::EmitPortType::emitNone:
         break;
       }
-      bool emitWireInPorts = state.options.emitWireInPorts;
-      if (emitWireInPorts)
-        ps << "wire ";
-
-      // Emit the type.
-      if (!portTypeStrings[portIdx].empty())
+      size_t startOfNamePos = direction.size() + portDecl.size() + maxTypeWidth;
+      // Modport-typed ports (e.g., MyBundle.sink) already encode their
+      // direction in the interface modport definition, so we suppress the
+      // direction and wire keywords for them.
+      if (!isa<ModportType>(portType)) {
+        ps << direction;
+        if (!portDecl.empty())
+          ps << portDecl;
+        if (!portTypeStrings[portIdx].empty())
+          ps << portTypeStrings[portIdx];
+        if (portTypeStrings[portIdx].size() < maxTypeWidth)
+          ps.nbsp(maxTypeWidth - portTypeStrings[portIdx].size());
+      } else {
         ps << portTypeStrings[portIdx];
-      if (portTypeStrings[portIdx].size() < maxTypeWidth)
-        ps.nbsp(maxTypeWidth - portTypeStrings[portIdx].size());
-
-      size_t startOfNamePos =
-          (hasOutputs ? 7 : 6) + (emitWireInPorts ? 5 : 0) + maxTypeWidth;
+        if (portTypeStrings[portIdx].size() < startOfNamePos)
+          ps.nbsp(startOfNamePos - portTypeStrings[portIdx].size());
+      }
 
       // Emit the name.
       ps << PPExtString(portInfo.at(portIdx).getVerilogName());
@@ -6494,11 +6825,16 @@ void ModuleEmitter::emitPortList(Operation *module,
 
       ++portIdx;
 
-      // If we have any more ports with the same types and the same
-      // direction, emit them in a list one per line. Optionally skip this
-      // behavior when requested by user.
+      // If we have any more ports with the same types, the same direction,
+      // and the same emitted kind (plain/net), emit them in a list one
+      // per line. Optionally skip this behavior when requested by user. This
+      // kind of check is important because two ports can share a direction and
+      // an (unwrapped) element type, emitting completely different keywords.
+      // Thus we must ensure they are not folded into one shared declaration.
       if (!state.options.disallowPortDeclSharing) {
         while (portIdx != e && portInfo.at(portIdx).dir == thisPortDirection &&
+               isInOut ==
+                   isa<InOutType, sv::NetType>(portInfo.at(portIdx).type) &&
                stripUnpackedTypes(portType) ==
                    stripUnpackedTypes(portInfo.at(portIdx).type)) {
           auto port = portInfo.at(portIdx);
@@ -6669,7 +7005,7 @@ void FileEmitter::emitOp(emit::RefOp op) {
       .Case<sv::FuncOp>([&](auto func) { ModuleEmitter(state).emitFunc(func); })
       .Case<hw::HWModuleOp>(
           [&](auto module) { ModuleEmitter(state).emitHWModule(module); })
-      .Case<TypeScopeOp>([&](auto typedecls) {
+      .Case<TypeScopeOp, PackageOp>([&](auto typedecls) {
         ModuleEmitter(state).emitStatement(typedecls);
       })
       .Default(
@@ -6720,9 +7056,9 @@ void SharedEmitterState::gatherFiles(bool separateModules) {
       // Populate the symbolCache with all operations that can define a symbol.
       if (auto name = op->getAttrOfType<InnerSymAttr>(
               hw::InnerSymbolTable::getInnerSymbolAttrName()))
-        symbolCache.addDefinition(moduleOp->getAttrOfType<StringAttr>(
-                                      SymbolTable::getSymbolAttrName()),
-                                  name.getSymName(), op);
+        symbolCache.addDefinition(
+            cast<mlir::SymbolOpInterface>(moduleOp).getNameAttr(),
+            name.getSymName(), op);
       if (isa<BindOp>(op))
         modulesContainingBinds.insert(moduleOp);
     });
@@ -6861,6 +7197,31 @@ void SharedEmitterState::gatherFiles(bool separateModules) {
           else
             rootFile.ops.push_back(info);
         })
+        .Case<PackageOp>([&](PackageOp package) {
+          // Build the IR cache.
+          auto sym = package.getSymNameAttr();
+          symbolCache.addDefinition(sym, package);
+
+          if (auto it = symbolsToFiles.find(sym); it != symbolsToFiles.end()) {
+            if (it->second.size() != 1 || attr) {
+              package.emitError(
+                  "packages can only be emitted to a single file");
+              encounteredError = true;
+            }
+            // Otherwise the package is pulled into the file operation which
+            // references it.
+            return;
+          }
+
+          // Emit into a separate file named after the package.
+          if (attr || separateModules)
+            separateFile(package, getSymOpName(package) + ".sv");
+          else
+            rootFile.ops.push_back(info);
+        })
+        .Case<PackageExternOp>([&](PackageExternOp package) {
+          symbolCache.addDefinition(package.getSymNameAttr(), package);
+        })
         .Case<sv::SVVerbatimSourceOp>([&](sv::SVVerbatimSourceOp op) {
           symbolCache.addDefinition(op.getNameAttr(), op);
           separateFile(op, op.getOutputFile().getFilename().getValue());
@@ -6888,7 +7249,7 @@ void SharedEmitterState::gatherFiles(bool separateModules) {
           } else
             separateFile(op, "");
 
-          symbolCache.addDefinition(op.getSymNameAttr(), op);
+          symbolCache.addDefinition(op.getNameAttr(), op);
         })
         .Case<HWGeneratorSchemaOp>([&](HWGeneratorSchemaOp schemaOp) {
           symbolCache.addDefinition(schemaOp.getNameAttr(), schemaOp);
@@ -6897,7 +7258,7 @@ void SharedEmitterState::gatherFiles(bool separateModules) {
           symbolCache.addDefinition(hierPathOp.getSymNameAttr(), hierPathOp);
         })
         .Case<TypeScopeOp>([&](TypeScopeOp op) {
-          symbolCache.addDefinition(op.getNameAttr(), op);
+          symbolCache.addDefinition(op.getSymNameAttr(), op);
           // TODO: How do we want to handle typedefs in a split output?
           if (!attr) {
             replicatedOps.push_back(op);
@@ -6999,16 +7360,17 @@ void SharedEmitterState::collectOpsForFile(const FileInfo &file,
 static void emitOperation(VerilogEmitterState &state, Operation *op) {
   TypeSwitch<Operation *>(op)
       .Case<HWModuleOp>([&](auto op) { ModuleEmitter(state).emitHWModule(op); })
-      .Case<HWModuleExternOp, sv::SVVerbatimModuleOp>([&](auto op) {
-        // External modules are _not_ emitted.
-      })
+      .Case<HWModuleExternOp, sv::SVVerbatimModuleOp, PackageExternOp>(
+          [&](auto op) {
+            // External declarations are _not_ emitted.
+          })
       .Case<HWModuleGeneratedOp>(
           [&](auto op) { ModuleEmitter(state).emitHWGeneratedModule(op); })
       .Case<HWGeneratorSchemaOp>([&](auto op) { /* Empty */ })
       .Case<BindOp>([&](auto op) { ModuleEmitter(state).emitBind(op); })
       .Case<InterfaceOp, VerbatimOp, IfDefOp, sv::SVVerbatimSourceOp>(
           [&](auto op) { ModuleEmitter(state).emitStatement(op); })
-      .Case<TypeScopeOp>([&](auto typedecls) {
+      .Case<TypeScopeOp, PackageOp>([&](auto typedecls) {
         ModuleEmitter(state).emitStatement(typedecls);
       })
       .Case<emit::FileOp, emit::FileListOp, emit::FragmentOp>(
@@ -7086,6 +7448,8 @@ void SharedEmitterState::emitOps(EmissionList &thingsToEmit,
                               stringOrOp.verilogLocs);
     emitOperation(state, op);
     stringOrOp.setString(buffer);
+    if (state.encounteredError)
+      encounteredError = true;
   });
 
   // Finally emit each entry now that we know it is a string.
@@ -7110,6 +7474,10 @@ void SharedEmitterState::emitOps(EmissionList &thingsToEmit,
                               entry.verilogLocs);
     emitOperation(state, op);
     state.addVerilogLocToOps(0, fileName);
+    if (state.encounteredError) {
+      encounteredError = true;
+      return;
+    }
   }
 }
 
@@ -7162,8 +7530,6 @@ static LogicalResult exportVerilogImpl(ModuleOp module, llvm::raw_ostream &os) {
 
 LogicalResult circt::exportVerilog(ModuleOp module, llvm::raw_ostream &os) {
   LoweringOptions options(module);
-  if (failed(lowerHWInstanceChoices(module)))
-    return failure();
   SmallVector<HWEmittableModuleLike> modulesToPrepare;
   module.walk(
       [&](HWEmittableModuleLike op) { modulesToPrepare.push_back(op); });
@@ -7183,7 +7549,6 @@ struct ExportVerilogPass
     // Prepare the ops in the module for emission.
     mlir::OpPassManager preparePM("builtin.module");
     preparePM.addPass(createLegalizeAnonEnums());
-    preparePM.addPass(createHWLowerInstanceChoices());
     auto &modulePM = preparePM.nestAny();
     modulePM.addPass(createPrepareForEmission());
     if (failed(runPipeline(preparePM, getOperation())))
@@ -7341,8 +7706,6 @@ static LogicalResult exportSplitVerilogImpl(ModuleOp module,
 
 LogicalResult circt::exportSplitVerilog(ModuleOp module, StringRef dirname) {
   LoweringOptions options(module);
-  if (failed(lowerHWInstanceChoices(module)))
-    return failure();
   SmallVector<HWEmittableModuleLike> modulesToPrepare;
   module.walk(
       [&](HWEmittableModuleLike op) { modulesToPrepare.push_back(op); });
@@ -7364,7 +7727,6 @@ struct ExportSplitVerilogPass
   void runOnOperation() override {
     // Prepare the ops in the module for emission.
     mlir::OpPassManager preparePM("builtin.module");
-    preparePM.addPass(createHWLowerInstanceChoices());
 
     auto &modulePM = preparePM.nest<hw::HWModuleOp>();
     modulePM.addPass(createPrepareForEmission());

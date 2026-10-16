@@ -111,6 +111,19 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
         return rtgArrayTypeGetElementType(self);
       });
 
+  mlir_type_subclass(m, "MapType", rtgTypeIsAMap)
+      .def_classmethod(
+          "get",
+          [](nb::object cls, MlirType keyType, MlirType valueType) {
+            return cls(rtgMapTypeGet(keyType, valueType));
+          },
+          nb::arg("self"), nb::arg("key_type"), nb::arg("value_type"))
+      .def_property_readonly(
+          "key_type", [](MlirType self) { return rtgMapTypeGetKeyType(self); })
+      .def_property_readonly("value_type", [](MlirType self) {
+        return rtgMapTypeGetValueType(self);
+      });
+
   mlir_type_subclass(m, "TupleType", rtgTypeIsATuple)
       .def_classmethod(
           "get",
@@ -128,6 +141,25 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
         return fields;
       });
 
+  mlir_type_subclass(m, "StringType", rtgTypeIsAString)
+      .def_classmethod(
+          "get",
+          [](nb::object cls, MlirContext ctxt) {
+            return cls(rtgStringTypeGet(ctxt));
+          },
+          nb::arg("self"), nb::arg("ctxt") = nullptr);
+
+  mlir_type_subclass(m, "ContinuationType", rtgTypeIsAContinuation)
+      .def_classmethod(
+          "get",
+          [](nb::object cls, MlirType resumeType) {
+            return cls(rtgContinuationTypeGet(resumeType));
+          },
+          nb::arg("self"), nb::arg("resume_type"))
+      .def_property_readonly("resume_type", [](MlirType self) {
+        return rtgContinuationTypeGetResumeType(self);
+      });
+
   // Types for ISA targets
   //===--------------------------------------------------------------------===//
 
@@ -138,17 +170,6 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
             return cls(rtgLabelTypeGet(ctxt));
           },
           nb::arg("self"), nb::arg("ctxt") = nullptr);
-
-  mlir_type_subclass(m, "ImmediateType", rtgTypeIsAImmediate)
-      .def_classmethod(
-          "get",
-          [](nb::object cls, uint32_t width, MlirContext ctx) {
-            return cls(rtgImmediateTypeGet(ctx, width));
-          },
-          nb::arg("self"), nb::arg("width"), nb::arg("ctx") = nullptr)
-      .def_property_readonly("width", [](MlirType self) {
-        return rtgImmediateTypeGetWidth(self);
-      });
 
   mlir_type_subclass(m, "MemoryBlockType", rtgTypeIsAMemoryBlock)
       .def_classmethod(
@@ -192,6 +213,38 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
           },
           nb::arg("self"), nb::arg("type"), nb::arg("ctxt") = nullptr);
 
+  mlir_attribute_subclass(m, "MapAttr", rtgAttrIsAMap)
+      .def_classmethod(
+          "get",
+          [](nb::object cls, MlirType mapType,
+             const std::vector<std::pair<MlirAttribute, MlirAttribute>>
+                 &entries,
+             MlirContext ctxt) {
+            std::vector<MlirAttribute> keys;
+            std::vector<MlirAttribute> values;
+            for (auto entry : entries) {
+              keys.push_back(entry.first);
+              values.push_back(entry.second);
+            }
+            return cls(rtgMapAttrGet(ctxt, mapType, keys.size(), keys.data(),
+                                     values.data()));
+          },
+          nb::arg("self"), nb::arg("map_type"),
+          nb::arg("entries") =
+              std::vector<std::pair<MlirAttribute, MlirAttribute>>(),
+          nb::arg("ctxt") = nullptr)
+      .def(
+          "lookup",
+          [](MlirAttribute self, MlirAttribute key) {
+            auto val = rtgMapAttrLookup(self, key);
+            if (mlirAttributeIsNull(val))
+              return nb::none();
+            return nb::cast(val);
+          },
+          nb::arg("key"),
+          "Look up the value associated with the given key. Returns None if "
+          "the key is not found.");
+
   // Attributes for ISA targets
   //===--------------------------------------------------------------------===//
 
@@ -213,21 +266,6 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
         return rtgLabelVisibilityAttrGetValue(self);
       });
 
-  mlir_attribute_subclass(m, "ImmediateAttr", rtgAttrIsAImmediate)
-      .def_classmethod(
-          "get",
-          [](nb::object cls, uint32_t width, uint64_t value, MlirContext ctx) {
-            return cls(rtgImmediateAttrGet(ctx, width, value));
-          },
-          nb::arg("self"), nb::arg("width"), nb::arg("value"),
-          nb::arg("ctx") = nullptr)
-      .def_property_readonly(
-          "width",
-          [](MlirAttribute self) { return rtgImmediateAttrGetWidth(self); })
-      .def_property_readonly("value", [](MlirAttribute self) {
-        return rtgImmediateAttrGetValue(self);
-      });
-
   mlir_attribute_subclass(m, "VirtualRegisterConfigAttr",
                           rtgAttrIsAVirtualRegisterConfig)
       .def_classmethod(
@@ -246,5 +284,19 @@ void circt::python::populateDialectRTGSubmodule(nb::module_ &m) {
              i < numRegs; ++i)
           regs.push_back(rtgVirtualRegisterConfigAttrGetRegister(self, i));
         return regs;
+      });
+
+  mlir_attribute_subclass(m, "LabelAttr", rtgAttrIsALabel)
+      .def_classmethod(
+          "get",
+          [](nb::object cls, const std::string &name, MlirContext ctxt) {
+            MlirStringRef nameRef =
+                mlirStringRefCreate(name.data(), name.size());
+            return cls(rtgLabelAttrGet(ctxt, nameRef));
+          },
+          nb::arg("self"), nb::arg("name"), nb::arg("ctxt") = nullptr)
+      .def_property_readonly("name", [](MlirAttribute self) {
+        MlirStringRef name = rtgLabelAttrGetName(self);
+        return nb::str(name.data, name.length);
       });
 }

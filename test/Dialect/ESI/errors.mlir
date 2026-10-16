@@ -1,51 +1,5 @@
 // RUN: circt-opt %s --verify-esi-connections --esi-connect-services -split-input-file -verify-diagnostics
 
-sv.interface @IData {
-  sv.interface.signal @data : i32
-  sv.interface.signal @valid : i1
-  sv.interface.signal @stall : i1
-  sv.interface.modport @Sink (output @data, output @valid, input @ready)
-}
-
-hw.module @test() {
-  %ifaceOut = sv.interface.instance : !sv.interface<@IData>
-  %ifaceOutSink = sv.modport.get %ifaceOut @Sink: !sv.interface<@IData> -> !sv.modport<@IData::@Sink>
-  // expected-error @+1 {{Interface is not a valid ESI interface.}}
-  %idataChanOut = esi.wrap.iface %ifaceOutSink: !sv.modport<@IData::@Sink> -> !esi.channel<i32>
-}
-
-// -----
-
-sv.interface @IData {
-  sv.interface.signal @data : i2
-  sv.interface.signal @valid : i1
-  sv.interface.signal @ready : i1
-  sv.interface.modport @Sink (output @data, output @valid, input @ready)
-}
-
-hw.module @test() {
-  %ifaceOut = sv.interface.instance : !sv.interface<@IData>
-  %ifaceOutSink = sv.modport.get %ifaceOut @Sink: !sv.interface<@IData> -> !sv.modport<@IData::@Sink>
-  // expected-error @+1 {{Operation specifies '!esi.channel<i32>' but type inside doesn't match interface data type 'i2'.}}
-  %idataChanOut = esi.wrap.iface %ifaceOutSink: !sv.modport<@IData::@Sink> -> !esi.channel<i32>
-}
-
-// -----
-
-sv.interface @IData {
-  sv.interface.signal @data : i2
-  sv.interface.signal @valid : i1
-  sv.interface.signal @ready : i1
-  sv.interface.modport @Sink (output @data, output @valid, input @ready)
-}
-
-hw.module @test(in %m : !sv.modport<@IData::@Noexist>) {
-  // expected-error @+1 {{Could not find modport @IData::@Noexist in symbol table.}}
-  %idataChanOut = esi.wrap.iface %m: !sv.modport<@IData::@Noexist> -> !esi.channel<i32>
-}
-
-// -----
-
 hw.module @testFifoTypes(in %clk: !seq.clock, in %rst: i1, in %a: !esi.channel<i32, FIFO>, in %b: !esi.channel<i16, FIFO(2)>) {
   // expected-error @+1 {{input and output types must match}}
   %fifo = esi.fifo in %a clk %clk rst %rst depth 12 : !esi.channel<i32, FIFO> -> !esi.channel<i16, FIFO(2)>
@@ -211,4 +165,29 @@ hw.module @wrap_multi_unwrap(in %a_data: i8, in %a_valid: i1, out a_ready: i1) {
   // expected-note @+1 {{channel used here}}
   %ab_data, %ab_valid = esi.unwrap.vr %a_chan, %true : i8
   hw.output %a_ready : i1
+}
+
+// -----
+
+hw.module @wrap_vo_multi_unwrap(in %a_data: i8, in %a_valid: i1) {
+  // expected-error @+1 {{'esi.wrap.vo' op channels must have at most one consumer}}
+  %a_chan = esi.wrap.vo %a_data, %a_valid : i8
+  // expected-note @+1 {{channel used here}}
+  %ap_data, %ap_valid = esi.unwrap.vo %a_chan : !esi.channel<i8, ValidOnly>
+  // expected-note @+1 {{channel used here}}
+  %ab_data, %ab_valid = esi.unwrap.vo %a_chan : !esi.channel<i8, ValidOnly>
+}
+
+// -----
+
+// HostMem 'read_list' requires the request's 'length' field to be an unsigned
+// integer (of any width).
+esi.service.std.hostmem @hostmem
+!respWin = !esi.window<"HostMemReadResp", !hw.struct<tag: ui8, data: !esi.list<i64>>, [<"", [<"tag">, <"data", 4>]>]>
+!badReadListReq = !esi.bundle<[!esi.channel<!hw.struct<address: ui64, tag: ui8, length: i32>> from "req", !esi.channel<!respWin> to "resp"]>
+hw.module @BadReadListLength(in %req : !esi.channel<!hw.struct<address: ui64, tag: ui8, length: i32>>, out resp : !esi.channel<!respWin>) {
+  // expected-error @+1 {{'read_list' request 'length' must be an unsigned integer, got 'i32'}}
+  %bundle = esi.service.req <@hostmem::@read_list> (#esi.appid<"badReadList">) : !badReadListReq
+  %resp = esi.bundle.unpack %req from %bundle : !badReadListReq
+  hw.output %resp : !esi.channel<!respWin>
 }

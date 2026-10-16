@@ -134,6 +134,23 @@ MlirType rtgArrayTypeGetElementType(MlirType type) {
   return wrap(cast<ArrayType>(unwrap(type)).getElementType());
 }
 
+// MapType
+//===----------------------------------------------------------------------===//
+
+bool rtgTypeIsAMap(MlirType type) { return isa<MapType>(unwrap(type)); }
+
+MlirType rtgMapTypeGet(MlirType keyType, MlirType valueType) {
+  return wrap(MapType::get(unwrap(keyType), unwrap(valueType)));
+}
+
+MlirType rtgMapTypeGetKeyType(MlirType type) {
+  return wrap(cast<MapType>(unwrap(type)).getKeyType());
+}
+
+MlirType rtgMapTypeGetValueType(MlirType type) {
+  return wrap(cast<MapType>(unwrap(type)).getValueType());
+}
+
 // TupleType
 //===----------------------------------------------------------------------===//
 
@@ -155,21 +172,6 @@ intptr_t rtgTypeGetNumFields(MlirType type) {
 
 MlirType rtgTupleTypeGetFieldType(MlirType type, intptr_t idx) {
   return wrap(cast<rtg::TupleType>(unwrap(type)).getFieldTypes()[idx]);
-}
-
-// ImmediateType
-//===----------------------------------------------------------------------===//
-
-bool rtgTypeIsAImmediate(MlirType type) {
-  return isa<ImmediateType>(unwrap(type));
-}
-
-MlirType rtgImmediateTypeGet(MlirContext ctx, uint32_t width) {
-  return wrap(ImmediateType::get(unwrap(ctx), width));
-}
-
-uint32_t rtgImmediateTypeGetWidth(MlirType type) {
-  return cast<ImmediateType>(unwrap(type)).getWidth();
 }
 
 // MemoryType
@@ -198,6 +200,30 @@ MlirType rtgMemoryBlockTypeGet(MlirContext ctxt, uint32_t addressWidth) {
 
 uint32_t rtgMemoryBlockTypeGetAddressWidth(MlirType type) {
   return cast<MemoryBlockType>(unwrap(type)).getAddressWidth();
+}
+
+// StringType
+//===----------------------------------------------------------------------===//
+
+bool rtgTypeIsAString(MlirType type) { return isa<StringType>(unwrap(type)); }
+
+MlirType rtgStringTypeGet(MlirContext ctxt) {
+  return wrap(StringType::get(unwrap(ctxt)));
+}
+
+// ContinuationType
+//===----------------------------------------------------------------------===//
+
+bool rtgTypeIsAContinuation(MlirType type) {
+  return isa<ContinuationType>(unwrap(type));
+}
+
+MlirType rtgContinuationTypeGet(MlirType resumeType) {
+  return wrap(ContinuationType::get(unwrap(resumeType)));
+}
+
+MlirType rtgContinuationTypeGetResumeType(MlirType type) {
+  return wrap(cast<ContinuationType>(unwrap(type)).getResumeType());
 }
 
 //===----------------------------------------------------------------------===//
@@ -251,26 +277,6 @@ MlirAttribute rtgLabelVisibilityAttrGet(MlirContext ctxt,
   return wrap(LabelVisibilityAttr::get(unwrap(ctxt), convert(visibility)));
 }
 
-// ImmediateAttr
-//===----------------------------------------------------------------------===//
-
-bool rtgAttrIsAImmediate(MlirAttribute attr) {
-  return isa<ImmediateAttr>(unwrap(attr));
-}
-
-MlirAttribute rtgImmediateAttrGet(MlirContext ctx, uint32_t width,
-                                  uint64_t value) {
-  return wrap(rtg::ImmediateAttr::get(unwrap(ctx), APInt(width, value)));
-}
-
-uint32_t rtgImmediateAttrGetWidth(MlirAttribute attr) {
-  return cast<ImmediateAttr>(unwrap(attr)).getValue().getBitWidth();
-}
-
-uint64_t rtgImmediateAttrGetValue(MlirAttribute attr) {
-  return cast<ImmediateAttr>(unwrap(attr)).getValue().getZExtValue();
-}
-
 // AnyContexts
 //===----------------------------------------------------------------------===//
 
@@ -307,6 +313,50 @@ MlirAttribute rtgVirtualRegisterConfigAttrGetRegister(MlirAttribute attr,
   auto allowedRegs =
       cast<VirtualRegisterConfigAttr>(unwrap(attr)).getAllowedRegs();
   return wrap(allowedRegs[index]);
+}
+
+// LabelAttr
+//===----------------------------------------------------------------------===//
+
+bool rtgAttrIsALabel(MlirAttribute attr) {
+  return isa<LabelAttr>(unwrap(attr));
+}
+
+MlirAttribute rtgLabelAttrGet(MlirContext ctx, MlirStringRef name) {
+  return wrap(LabelAttr::get(unwrap(ctx), unwrap(name)));
+}
+
+MlirStringRef rtgLabelAttrGetName(MlirAttribute attr) {
+  return wrap(cast<LabelAttr>(unwrap(attr)).getName());
+}
+
+// MapAttr
+//===----------------------------------------------------------------------===//
+
+bool rtgAttrIsAMap(MlirAttribute attr) {
+  return isa<rtg::MapAttr>(unwrap(attr));
+}
+
+MlirAttribute rtgMapAttrGet(MlirContext ctx, MlirType mapType,
+                            intptr_t numEntries, MlirAttribute const *keys,
+                            MlirAttribute const *values) {
+  DenseMap<TypedAttr, TypedAttr> entries;
+  for (unsigned i = 0; i < numEntries; ++i) {
+    entries.insert(
+        {cast<TypedAttr>(unwrap(keys[i])), cast<TypedAttr>(unwrap(values[i]))});
+  }
+  return wrap(rtg::MapAttr::get(cast<rtg::MapType>(unwrap(mapType)), &entries));
+}
+
+MlirAttribute rtgMapAttrLookup(MlirAttribute attr, MlirAttribute key) {
+  auto mapAttr = cast<rtg::MapAttr>(unwrap(attr));
+  auto keyAttr = cast<TypedAttr>(unwrap(key));
+
+  auto it = mapAttr.getEntries()->find(keyAttr);
+  if (it == mapAttr.getEntries()->end())
+    return wrap(Attribute()); // Return null attribute if key not found
+
+  return wrap(it->second);
 }
 
 //===----------------------------------------------------------------------===//

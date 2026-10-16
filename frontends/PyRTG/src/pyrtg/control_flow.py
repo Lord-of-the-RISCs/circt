@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from .integers import Bool, Integer
+from .integers import Integer
+from .immediates import Immediate
 from .arrays import Array
 from .core import Value
 from .base import ir
@@ -22,9 +23,9 @@ _current_if_stmt = ContextVar("current_pyrtg_if_stmt")
 
 class If:
   """
-  This class can be used to generate if-else statements with RTG 'Bool' values
-  as condition. They will be captured in the generated IR unlike regular Python
-  if-else statements.
+  This class can be used to generate if-else statements with single-bit RTG
+  immediate values as condition. They will be captured in the generated IR
+  unlike regular Python if-else statements.
 
   Example:
   ```
@@ -37,7 +38,11 @@ class If:
   ```
   """
 
-  def __init__(self, cond: Bool):
+  def __init__(self, cond: Immediate):
+    bitwidth = cond.get_type().width
+    if bitwidth != 1:
+      raise ValueError(f"Condition must be a 1-bit immediate, got {bitwidth}")
+
     self._cond = cond
     self._then_results: Dict[str, Value] = {}
     self._else_results: Dict[str, Value] = {}
@@ -52,7 +57,7 @@ class If:
     self._old_system_token = _current_if_stmt.set(self)
     # Keep all the important logic in the _IfBlock class so we can share it with
     # 'Else'.
-    self._op = scf.IfOp(self._cond._get_ssa_value(), hasElse=True)
+    self._op = scf.IfOp(self._cond._get_ssa_value(), has_else=True)
     self.then = _IfBlock(True)
     self.then.__enter__(stack_level=2)
 
@@ -95,7 +100,7 @@ class If:
     hasElse = self._hasElse or len(else_list) > 0
     new_if = scf.IfOp(self._cond._get_ssa_value(),
                       [v.get_type()._codegen() for v in then_list],
-                      hasElse=hasElse)
+                      has_else=hasElse)
     for op in self._op.then_block.operations:
       new_if.operation.regions[0].blocks[0].append(op)
     if hasElse:

@@ -21,7 +21,6 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 
-using namespace llvm;
 using namespace circt;
 
 LogicalResult firtool::populatePreprocessTransforms(mlir::PassManager &pm,
@@ -53,11 +52,6 @@ LogicalResult firtool::populatePreprocessTransforms(mlir::PassManager &pm,
 
 LogicalResult firtool::populateCHIRRTLToLowFIRRTL(mlir::PassManager &pm,
                                                   const FirtoolOptions &opt) {
-  // TODO: Ensure instance graph and other passes can handle instance choice
-  // then run this pass after all diagnostic passes have run.
-  pm.addNestedPass<firrtl::CircuitOp>(firrtl::createSpecializeOption(
-      {/*selectDefaultInstanceChoice*/ opt
-           .shouldSelectDefaultInstanceChoice()}));
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createLowerSignatures());
 
   // This pass is _not_ idempotent.  It preserves its controlling annotation for
@@ -89,13 +83,20 @@ LogicalResult firtool::populateCHIRRTLToLowFIRRTL(mlir::PassManager &pm,
       firrtl::createLowerMatches());
 
   // Width inference creates canonicalization opportunities.
-  pm.nest<firrtl::CircuitOp>().addPass(firrtl::createInferWidths());
-
-  pm.nest<firrtl::CircuitOp>().addPass(firrtl::createMemToRegOfVec(
-      {/*replSeqMem=*/opt.shouldReplaceSequentialMemories(),
-       /*replSeqMemFile=*/opt.shouldIgnoreReadEnableMemories()}));
+  firrtl::InferWidthsOptions inferWidthsOptions;
+  inferWidthsOptions.warnOnTruncation = opt.shouldWarnOnTruncation();
+  pm.nest<firrtl::CircuitOp>().addPass(
+      firrtl::createInferWidths(inferWidthsOptions));
+  pm.nest<firrtl::CircuitOp>().nest<firrtl::FModuleOp>().addPass(
+      firrtl::createLowerSizeOf());
 
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createInferResets());
+  pm.nest<firrtl::CircuitOp>().addPass(firrtl::createFullReset());
+
+  // TODO: Move this to the same location as SpecializeLayers.
+  pm.addNestedPass<firrtl::CircuitOp>(firrtl::createSpecializeOption(
+      {/*selectDefaultInstanceChoice*/ opt
+           .shouldSelectDefaultInstanceChoice()}));
 
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createDropConst());
 
@@ -128,6 +129,23 @@ LogicalResult firtool::populateCHIRRTLToLowFIRRTL(mlir::PassManager &pm,
     modulePM.addPass(firrtl::createExpandWhens());
     modulePM.addPass(firrtl::createSFCCompat());
   }
+
+  // InferDomains runs after ExpandWhens because FIRRTL allows for last-connect
+  // semantics and users have historically relied on this behavior to set
+  // default connections that are then overridden later.  If this pass is run
+  // before ExpandWhens, then users can get errors if they rely on last-connect
+  // semantics.
+  if (auto mode = FirtoolOptions::toInferDomainsPassMode(opt.getDomainMode())) {
+    firrtl::InferDomainsOptions passOptions;
+    passOptions.mode = *mode;
+    passOptions.skippedDomains.assign(opt.getSkippedDomains().begin(),
+                                      opt.getSkippedDomains().end());
+    pm.nest<firrtl::CircuitOp>().addPass(
+        firrtl::createInferDomains(passOptions));
+  }
+
+  if (opt.shouldStripDomain())
+    pm.nest<firrtl::CircuitOp>().addPass(firrtl::createStripDomains());
 
   pm.addNestedPass<firrtl::CircuitOp>(firrtl::createCheckCombLoops());
 
@@ -219,16 +237,17 @@ LogicalResult firtool::populateCHIRRTLToLowFIRRTL(mlir::PassManager &pm,
           {/*enableAggressiveMergin=*/!opt
                .shouldDisableAggressiveMergeConnections()}));
 
-  if (!opt.shouldDisableOptimization())
-    pm.nest<firrtl::CircuitOp>().nest<firrtl::FModuleOp>().addPass(
-        firrtl::createVectorization());
-
   return success();
 }
 
 LogicalResult firtool::populateLowFIRRTLToHW(mlir::PassManager &pm,
                                              const FirtoolOptions &opt,
                                              StringRef inputFilename) {
+  // Populate instance macros for instance choice operations before lowering to
+  // HW.
+  pm.nest<firrtl::CircuitOp>().addPass(
+      firrtl::createPopulateInstanceChoiceSymbols());
+
   // Run layersink immediately before LowerXMR. LowerXMR will "freeze" the
   // location of probed objects by placing symbols on them. Run layersink first
   // so that probed objects can be sunk if possible.
@@ -285,7 +304,6 @@ LogicalResult firtool::populateLowFIRRTLToHW(mlir::PassManager &pm,
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createLowerDPI());
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createLowerDomains());
   pm.nest<firrtl::CircuitOp>().addPass(firrtl::createLowerClasses());
-  pm.nest<firrtl::CircuitOp>().addPass(om::createVerifyObjectFieldsPass());
 
   // Check for static asserts.
   pm.nest<firrtl::CircuitOp>().addPass(circt::firrtl::createLint(
@@ -293,7 +311,8 @@ LogicalResult firtool::populateLowFIRRTLToHW(mlir::PassManager &pm,
        /*lintXmrsInDesign=*/opt.getLintXmrsInDesign()}));
 
   pm.addPass(createLowerFIRRTLToHWPass(opt.shouldEnableAnnotationWarning(),
-                                       opt.getVerificationFlavor()));
+                                       opt.getVerificationFlavor(),
+                                       opt.shouldLowerToCore()));
 
   if (!opt.shouldDisableOptimization()) {
     auto &modulePM = pm.nest<hw::HWModuleOp>();
@@ -303,9 +322,6 @@ LogicalResult firtool::populateLowFIRRTLToHW(mlir::PassManager &pm,
 
   // Check inner symbols and inner refs.
   pm.addPass(hw::createVerifyInnerRefNamespace());
-
-  // Check OM object fields.
-  pm.addPass(om::createVerifyObjectFieldsPass());
 
   // Run the verif op verification pass
   pm.addNestedPass<hw::HWModuleOp>(verif::createVerifyClockedAssertLikePass());
@@ -320,13 +336,7 @@ LogicalResult firtool::populateHWToSV(mlir::PassManager &pm,
   pm.addPass(
       verif::createLowerSymbolicValuesPass({opt.getSymbolicValueLowering()}));
 
-  if (opt.shouldExtractTestCode())
-    pm.addPass(sv::createSVExtractTestCodePass(
-        opt.shouldEtcDisableInstanceExtraction(),
-        opt.shouldEtcDisableRegisterExtraction(),
-        opt.shouldEtcDisableModuleInlining()));
-
-  pm.addPass(seq::createExternalizeClockGatePass(opt.getClockGateOptions()));
+  pm.addPass(seq::createExternalizeClockGate(opt.getClockGateOptions()));
   pm.addPass(circt::createLowerSimToSVPass());
   pm.addPass(circt::createLowerSeqToSVPass(
       {/*disableRegRandomization=*/!opt.isRandomEnabled(
@@ -336,7 +346,7 @@ LogicalResult firtool::populateHWToSV(mlir::PassManager &pm,
        /*emitSeparateAlwaysBlocks=*/
        opt.shouldEmitSeparateAlwaysBlocks()}));
   pm.addNestedPass<hw::HWModuleOp>(createLowerVerifToSVPass());
-  pm.addPass(seq::createHWMemSimImplPass(
+  pm.addPass(seq::createHWMemSimImpl(
       {/*disableMemRandomization=*/!opt.isRandomEnabled(
            FirtoolOptions::RandomKind::Mem),
        /*disableRegRandomization=*/
@@ -355,15 +365,12 @@ LogicalResult firtool::populateHWToSV(mlir::PassManager &pm,
     modulePM.addPass(mlir::createCSEPass());
     modulePM.addPass(createSimpleCanonicalizerPass());
     modulePM.addPass(mlir::createCSEPass());
-    modulePM.addPass(sv::createHWCleanupPass(
-        /*mergeAlwaysBlocks=*/!opt.shouldEmitSeparateAlwaysBlocks()));
+    modulePM.addPass(sv::createHWCleanup(
+        {/*mergeAlwaysBlocks=*/!opt.shouldEmitSeparateAlwaysBlocks()}));
   }
 
   // Check inner symbols and inner refs.
   pm.addPass(hw::createVerifyInnerRefNamespace());
-
-  // Check OM object fields.
-  pm.addPass(om::createVerifyObjectFieldsPass());
 
   return success();
 }
@@ -377,11 +384,11 @@ populatePrepareForExportVerilog(mlir::PassManager &pm,
   pm.addNestedPass<hw::HWModuleOp>(verif::createVerifyClockedAssertLikePass());
 
   // Legalize unsupported operations within the modules.
-  pm.nest<hw::HWModuleOp>().addPass(sv::createHWLegalizeModulesPass());
+  pm.nest<hw::HWModuleOp>().addPass(sv::createHWLegalizeModules());
 
   // Tidy up the IR to improve verilog emission quality.
   if (!opt.shouldDisableOptimization())
-    pm.nest<hw::HWModuleOp>().addPass(sv::createPrettifyVerilogPass());
+    pm.nest<hw::HWModuleOp>().addPass(sv::createPrettifyVerilog());
 
   if (opt.shouldStripFirDebugInfo())
     pm.addPass(circt::createStripDebugInfoWithPredPass([](mlir::Location loc) {
@@ -396,13 +403,10 @@ populatePrepareForExportVerilog(mlir::PassManager &pm,
 
   // Emit module and testbench hierarchy JSON files.
   if (opt.shouldExportModuleHierarchy())
-    pm.addPass(sv::createHWExportModuleHierarchyPass());
+    pm.addPass(sv::createHWExportModuleHierarchy());
 
   // Check inner symbols and inner refs.
   pm.addPass(hw::createVerifyInnerRefNamespace());
-
-  // Check OM object fields.
-  pm.addPass(om::createVerifyObjectFieldsPass());
 
   return success();
 }
@@ -442,15 +446,29 @@ LogicalResult firtool::populateFinalizeIR(mlir::PassManager &pm,
                                           const FirtoolOptions &opt) {
   pm.addPass(firrtl::createFinalizeIR());
   pm.addPass(om::createFreezePathsPass());
+  om::ElaborateObjectOptions options;
+  options.allPublicClasses = true;
+  options.allowUnevaluated = true;
+  pm.addPass(om::createElaborateObject(options));
+  // TODO: Add SymbolDCE to elimiate unused private classes once after we
+  // stopped using private classes.
 
   return success();
 }
 
+/// BTOR2 emission pipeline, triggered with `--btor2` flag.
 LogicalResult firtool::populateHWToBTOR2(mlir::PassManager &pm,
                                          const FirtoolOptions &opt,
                                          llvm::raw_ostream &os) {
-  pm.addNestedPass<hw::HWModuleOp>(circt::createLowerLTLToCorePass());
-  pm.addNestedPass<hw::HWModuleOp>(circt::verif::createPrepareForFormalPass());
+  auto &mpm = pm.nest<hw::HWModuleOp>();
+  // Lower all supported `ltl` ops
+  mpm.addPass(circt::createLowerLTLToCorePass());
+  // LTLToCore can generate shiftreg which should be lowered before emission
+  mpm.addPass(circt::seq::createLowerSeqShiftReg());
+  // ShiftReg Lowering generates compreg.ce, which we don't support, so lower
+  mpm.addPass(circt::seq::createLowerSeqCompRegCE());
+  // Do final formal specific lowerings, e.g. inline wires eagerly
+  mpm.addPass(circt::verif::createPrepareForFormalPass());
   pm.addPass(circt::hw::createFlattenModules());
   pm.addPass(circt::createConvertHWToBTOR2Pass(os));
   return success();
@@ -461,10 +479,11 @@ LogicalResult firtool::populateHWToBTOR2(mlir::PassManager &pm,
 //===----------------------------------------------------------------------===//
 
 namespace {
-/// This struct contains command line options that can be used to initialize
-/// various bits of a Firtool pipeline. This uses a struct wrapper to avoid the
+/// This class contains command line options that can be used to initialize
+/// various bits of a Firtool pipeline. This uses a class wrapper to avoid the
 /// need for global command line options.
-struct FirtoolCmdOptions {
+class FirtoolCmdOptions {
+public:
   llvm::cl::opt<std::string> outputFilename{
       "o",
       llvm::cl::desc("Output filename, or directory for split output"),
@@ -540,7 +559,7 @@ struct FirtoolCmdOptions {
 
   llvm::cl::opt<bool> disableLayerSink{"disable-layer-sink",
                                        llvm::cl::desc("Disable layer sink"),
-                                       cl::init(false)};
+                                       llvm::cl::init(false)};
 
   llvm::cl::opt<bool> disableOptimization{
       "disable-opt",
@@ -615,31 +634,50 @@ struct FirtoolCmdOptions {
       "repl-seq-mem-file", llvm::cl::desc("File name for seq mem metadata"),
       llvm::cl::init("")};
 
-  llvm::cl::opt<bool> extractTestCode{
-      "extract-test-code", llvm::cl::desc("Run the extract test code pass"),
-      llvm::cl::init(false)};
-
   llvm::cl::opt<bool> ignoreReadEnableMem{
       "ignore-read-enable-mem",
       llvm::cl::desc("Ignore the read enable signal, instead of "
                      "assigning X on read disable"),
       llvm::cl::init(false)};
 
-  llvm::cl::opt<firtool::FirtoolOptions::RandomKind> disableRandom{
-      llvm::cl::desc(
-          "Disable random initialization code (may break semantics!)"),
-      llvm::cl::values(
-          clEnumValN(firtool::FirtoolOptions::RandomKind::Mem,
-                     "disable-mem-randomization",
-                     "Disable emission of memory randomization code"),
-          clEnumValN(firtool::FirtoolOptions::RandomKind::Reg,
-                     "disable-reg-randomization",
-                     "Disable emission of register randomization code"),
-          clEnumValN(firtool::FirtoolOptions::RandomKind::All,
-                     "disable-all-randomization",
-                     "Disable emission of all randomization code")),
-      llvm::cl::init(firtool::FirtoolOptions::RandomKind::None)};
+  firtool::FirtoolOptions::RandomKind disableRandomValue =
+      firtool::FirtoolOptions::RandomKind::None;
 
+  // Make these options (and their grouping category) inaccessible as their
+  // values are not intended to be used directly.  These change a lattice of
+  // randomization disable settings and directly accessing the command line
+  // option the user provided is not useful.
+private:
+  llvm::cl::OptionCategory randomizationCategory{
+      "Disable random initialization code (may break semantics!)"};
+
+  llvm::cl::opt<bool> disableMemRandom{
+      "disable-mem-randomization",
+      llvm::cl::desc("Disable emission of memory randomization code"),
+      llvm::cl::cat(randomizationCategory), llvm::cl::ValueDisallowed,
+      llvm::cl::callback([&](const bool &) {
+        disableRandomValue = firtool::FirtoolOptions::mergeRandomKind(
+            disableRandomValue, firtool::FirtoolOptions::RandomKind::Mem);
+      })};
+
+  llvm::cl::opt<bool> disableRegRandom{
+      "disable-reg-randomization",
+      llvm::cl::desc("Disable emission of register randomization code"),
+      llvm::cl::cat(randomizationCategory), llvm::cl::ValueDisallowed,
+      llvm::cl::callback([&](const bool &) {
+        disableRandomValue = firtool::FirtoolOptions::mergeRandomKind(
+            disableRandomValue, firtool::FirtoolOptions::RandomKind::Reg);
+      })};
+
+  llvm::cl::opt<bool> disableAllRandom{
+      "disable-all-randomization",
+      llvm::cl::desc("Disable emission of all randomization code"),
+      llvm::cl::cat(randomizationCategory), llvm::cl::ValueDisallowed,
+      llvm::cl::callback([&](const bool &) {
+        disableRandomValue = firtool::FirtoolOptions::RandomKind::All;
+      })};
+
+public:
   llvm::cl::opt<std::string> outputAnnotationFilename{
       "output-annotation-file",
       llvm::cl::desc("Optional output annotation file"),
@@ -649,6 +687,17 @@ struct FirtoolCmdOptions {
       "warn-on-unprocessed-annotations",
       llvm::cl::desc(
           "Warn about annotations that were not removed by lower-to-hw"),
+      llvm::cl::init(false)};
+
+  llvm::cl::opt<bool> warnOnTruncation{
+      "warn-on-implicit-truncation",
+      llvm::cl::desc("Warn when connects require implicit truncation"),
+      llvm::cl::init(false)};
+
+  llvm::cl::opt<bool> lowerToCore{
+      "lower-to-core",
+      llvm::cl::desc("Prefer core dialects over direct SV lowering for FIRRTL "
+                     "verification and printf operations"),
       llvm::cl::init(false)};
 
   llvm::cl::opt<bool> addMuxPragmas{
@@ -674,21 +723,6 @@ struct FirtoolCmdOptions {
       llvm::cl::desc(
           "Prevent always blocks from being merged and emit constructs into "
           "separate always blocks whenever possible"),
-      llvm::cl::init(false)};
-
-  llvm::cl::opt<bool> etcDisableInstanceExtraction{
-      "etc-disable-instance-extraction",
-      llvm::cl::desc("Disable extracting instances only that feed test code"),
-      llvm::cl::init(false)};
-
-  llvm::cl::opt<bool> etcDisableRegisterExtraction{
-      "etc-disable-register-extraction",
-      llvm::cl::desc("Disable extracting registers that only feed test code"),
-      llvm::cl::init(false)};
-
-  llvm::cl::opt<bool> etcDisableModuleInlining{
-      "etc-disable-module-inlining",
-      llvm::cl::desc("Disable inlining modules that only feed test code"),
       llvm::cl::init(false)};
 
   llvm::cl::opt<bool> addVivadoRAMAddressConflictSynthesisBugWorkaround{
@@ -771,6 +805,32 @@ struct FirtoolCmdOptions {
       "inline-input-only-modules", llvm::cl::desc("Inline input-only modules"),
       llvm::cl::init(false)};
 
+  llvm::cl::opt<firtool::FirtoolOptions::DomainMode> domainMode{
+      "domain-mode", llvm::cl::desc("Enable domain inference and checking"),
+      llvm::cl::init(firtool::FirtoolOptions::DomainMode::Disable),
+      llvm::cl::values(
+          clEnumValN(firtool::FirtoolOptions::DomainMode::Check, "check",
+                     "Check domains without inference"),
+          clEnumValN(firtool::FirtoolOptions::DomainMode::Disable, "disable",
+                     "Disable domain checking"),
+          clEnumValN(firtool::FirtoolOptions::DomainMode::Infer, "infer",
+                     "Check domains with inference for private modules"),
+          clEnumValN(firtool::FirtoolOptions::DomainMode::InferAll, "infer-all",
+                     "Check domains with inference for both public and private "
+                     "modules"))};
+
+  llvm::cl::opt<bool> stripDomain{
+      "strip-domain",
+      llvm::cl::desc(
+          "Erase all domain information after inference and checking"),
+      llvm::cl::init(true)};
+
+  llvm::cl::list<std::string> skippedDomains{
+      "skip-domain",
+      llvm::cl::desc("Names of domains (e.g. \"ClockDomain\") to exclude from "
+                     "domain checking. Skipped domains will be erased from the "
+                     "circuit after inference")};
+
   //===----------------------------------------------------------------------===
   // Lint options
   //===----------------------------------------------------------------------===
@@ -808,12 +868,12 @@ circt::firtool::FirtoolOptions::FirtoolOptions()
       dedupClasses(true), companionMode(firrtl::CompanionMode::Bind),
       noViews(false), disableAggressiveMergeConnections(false),
       lowerMemories(false), blackBoxRootPath(""), replSeqMem(false),
-      replSeqMemFile(""), extractTestCode(false), ignoreReadEnableMem(false),
+      replSeqMemFile(""), ignoreReadEnableMem(false),
       disableRandom(RandomKind::None), outputAnnotationFilename(""),
-      enableAnnotationWarning(false), addMuxPragmas(false),
+      enableAnnotationWarning(false), warnOnTruncation(false),
+      lowerToCore(false), addMuxPragmas(false),
       verificationFlavor(firrtl::VerificationFlavor::None),
-      emitSeparateAlwaysBlocks(false), etcDisableInstanceExtraction(false),
-      etcDisableRegisterExtraction(false), etcDisableModuleInlining(false),
+      emitSeparateAlwaysBlocks(false),
       addVivadoRAMAddressConflictSynthesisBugWorkaround(false),
       ckgModuleName("EICG_wrapper"), ckgInputName("in"), ckgOutputName("out"),
       ckgEnableName("en"), ckgTestEnableName("test_en"), ckgInstName("ckg"),
@@ -823,7 +883,8 @@ circt::firtool::FirtoolOptions::FirtoolOptions()
       symbolicValueLowering(verif::SymbolicValueLowering::ExtModule),
       disableWireElimination(false), lintStaticAsserts(true),
       lintXmrsInDesign(true), emitAllBindFiles(false),
-      inlineInputOnlyModules(false) {
+      inlineInputOnlyModules(false), domainMode(DomainMode::Disable),
+      stripDomain(true) {
   if (!clOptions.isConstructed())
     return;
   outputFilename = clOptions->outputFilename;
@@ -848,17 +909,15 @@ circt::firtool::FirtoolOptions::FirtoolOptions()
   blackBoxRootPath = clOptions->blackBoxRootPath;
   replSeqMem = clOptions->replSeqMem;
   replSeqMemFile = clOptions->replSeqMemFile;
-  extractTestCode = clOptions->extractTestCode;
   ignoreReadEnableMem = clOptions->ignoreReadEnableMem;
-  disableRandom = clOptions->disableRandom;
+  disableRandom = clOptions->disableRandomValue;
   outputAnnotationFilename = clOptions->outputAnnotationFilename;
   enableAnnotationWarning = clOptions->enableAnnotationWarning;
+  warnOnTruncation = clOptions->warnOnTruncation;
+  lowerToCore = clOptions->lowerToCore;
   addMuxPragmas = clOptions->addMuxPragmas;
   verificationFlavor = clOptions->verificationFlavor;
   emitSeparateAlwaysBlocks = clOptions->emitSeparateAlwaysBlocks;
-  etcDisableInstanceExtraction = clOptions->etcDisableInstanceExtraction;
-  etcDisableRegisterExtraction = clOptions->etcDisableRegisterExtraction;
-  etcDisableModuleInlining = clOptions->etcDisableModuleInlining;
   addVivadoRAMAddressConflictSynthesisBugWorkaround =
       clOptions->addVivadoRAMAddressConflictSynthesisBugWorkaround;
   ckgModuleName = clOptions->ckgModuleName;
@@ -877,4 +936,8 @@ circt::firtool::FirtoolOptions::FirtoolOptions()
   lintXmrsInDesign = clOptions->lintXmrsInDesign;
   emitAllBindFiles = clOptions->emitAllBindFiles;
   inlineInputOnlyModules = clOptions->inlineInputOnlyModules;
+  domainMode = clOptions->domainMode;
+  stripDomain = clOptions->stripDomain;
+  skippedDomains.assign(clOptions->skippedDomains.begin(),
+                        clOptions->skippedDomains.end());
 }

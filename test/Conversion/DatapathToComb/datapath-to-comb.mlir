@@ -35,6 +35,18 @@ hw.module @compressor_add(in %a : i2, in %b : i2, in %c : i2, out carry : i2, ou
   hw.output %0#0, %0#1 : i2, i2
 }
 
+// CHECK-LABEL: @compress_const_ones
+hw.module @compress_const_ones(in %a : i2, out carry : i2, out save : i2) {
+  // CHECK-NEXT: %[[TWO:.+]] = hw.constant -2 : i2
+  // CHECK-NEXT: %[[A0:.+]] = comb.extract %a from 0 : (i2) -> i1
+  // CHECK-NEXT: %[[A1:.+]] = comb.extract %a from 1 : (i2) -> i1
+  // CHECK-NEXT: %[[A:.+]] = comb.concat %[[A1]], %[[A0]] : i1, i1
+  // CHECK-NEXT: hw.output %[[A]], %[[TWO]] : i2, i2
+  %c3_i2 = hw.constant 3 : i2
+  %0:2 = datapath.compress %a, %c3_i2, %c3_i2 : i2 [3 -> 2]
+  hw.output %0#0, %0#1 : i2, i2
+}
+
 // CHECK-LABEL: @partial_product
 hw.module @partial_product(in %a : i3, in %b : i3, out pp0 : i3, out pp1 : i3, out pp2 : i3) {
   // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
@@ -53,6 +65,27 @@ hw.module @partial_product(in %a : i3, in %b : i3, out pp0 : i3, out pp1 : i3, o
   // CHECK-NEXT: %[[CONCAT2:.+]] = comb.concat %[[PP2]], %c0_i2 : i3, i2
   // CHECK-NEXT: comb.extract %[[CONCAT2]] from 0 : (i5) -> i3
   %0:3 = datapath.partial_product %a, %b : (i3, i3) -> (i3, i3, i3)
+  hw.output %0#0, %0#1, %0#2 : i3, i3, i3
+}
+
+// CHECK-LABEL: @partial_product_partial_known_bits
+hw.module @partial_product_partial_known_bits(in %a : i3, in %x : i1, out pp0 : i3, out pp1 : i3, out pp2 : i3) {
+  // CHECK: %[[ZERO2:.+]] = hw.constant 0 : i2
+  // CHECK: %false = hw.constant false
+  // CHECK: %[[ZERO3:.+]] = hw.constant 0 : i3
+  // CHECK: %[[TWO:.+]] = hw.constant -2 : i2
+  // CHECK: %[[IN:.+]] = comb.concat %x, %[[TWO]] : i1, i2
+  // CHECK: %[[B2:.+]] = comb.extract %[[IN]] from 2 : (i3) -> i1
+  // CHECK: %[[ROW1S:.+]] = comb.concat %a, %false : i3, i1
+  // CHECK: %[[ROW1:.+]] = comb.extract %[[ROW1S]] from 0 : (i4) -> i3
+  // CHECK: %[[B2R:.+]] = comb.replicate %[[B2]] : (i1) -> i3
+  // CHECK: %[[PP2:.+]] = comb.and %[[B2R]], %a : i3
+  // CHECK: %[[ROW2S:.+]] = comb.concat %[[PP2]], %[[ZERO2]] : i3, i2
+  // CHECK: %[[ROW2:.+]] = comb.extract %[[ROW2S]] from 0 : (i5) -> i3
+  // CHECK: hw.output %[[ZERO3]], %[[ROW1]], %[[ROW2]] : i3, i3, i3
+  %c2_i2 = hw.constant 2 : i2
+  %in = comb.concat %x, %c2_i2 : i1, i2
+  %0:3 = datapath.partial_product %a, %in : (i3, i3) -> (i3, i3, i3)
   hw.output %0#0, %0#1, %0#2 : i3, i3, i3
 }
 
@@ -129,9 +162,9 @@ hw.module @partial_product_square_zext(in %a : i3, out pp0 : i6, out pp1 : i6, o
 // CHECK-LABEL: @partial_product_booth
 // FORCE-BOOTH-LABEL: @partial_product_booth
 // Constants
+// FORCE-BOOTH-NEXT: %c0_i3 = hw.constant 0 : i3
 // FORCE-BOOTH-NEXT: %true = hw.constant true
 // FORCE-BOOTH-NEXT: %false = hw.constant false
-// FORCE-BOOTH-NEXT: %c0_i3 = hw.constant 0 : i3
 // 2*a
 // FORCE-BOOTH-NEXT: %0 = comb.extract %a from 0 : (i3) -> i2
 // FORCE-BOOTH-NEXT: %[[TWOA:.+]] = comb.concat %0, %false : i2, i1
@@ -179,8 +212,6 @@ hw.module @partial_product_booth_zext(in %a : i3, in %b : i3, out pp0 : i6, out 
   // FORCE-BOOTH-NEXT: %[[ROW0A:.*]] = comb.and %[[RB0]], %[[A]] : i4
   // FORCE-BOOTH-NEXT: %[[ROW0:.*]] = comb.or bin %[[ROW02A]], %[[ROW0A]] : i4
   // FORCE-BOOTH-NEXT: %[[NROW0:.*]] = comb.xor bin %[[ROW0]], %[[RB1]] : i4
-  // FORCE-BOOTH-NEXT: %[[SEXTB1:.*]] = comb.replicate %[[B1]] : (i1) -> i2
-  // FORCE-BOOTH-NEXT: %[[PP0:.*]] = comb.concat %[[SEXTB1]], %[[NROW0]] : i2, i4
   // FORCE-BOOTH-NEXT: %[[B2XORB1:.*]] = comb.xor bin %[[B2]], %[[B1]] : i1
   // FORCE-BOOTH-NEXT: %[[B2B1:.*]] = comb.and %[[B2]], %[[B1]] : i1
   // FORCE-BOOTH-NEXT: %[[RB2XORB1:.*]] = comb.replicate %[[B2XORB1]] : (i1) -> i4
@@ -189,6 +220,8 @@ hw.module @partial_product_booth_zext(in %a : i3, in %b : i3, out pp0 : i6, out 
   // FORCE-BOOTH-NEXT: %[[ROW1A:.*]] = comb.and %[[RB2XORB1]], %[[A]] : i4
   // FORCE-BOOTH-NEXT: %[[ROW1:.*]] = comb.or bin %[[ROW12A]], %[[ROW1A]] : i4
   // FORCE-BOOTH-NEXT: %[[PP1:.*]] = comb.concat %[[ROW1]], %false, %[[B1]] : i4, i1, i1
+  // FORCE-BOOTH-NEXT: %[[SEXTB1:.*]] = comb.replicate %[[B1]] : (i1) -> i2
+  // FORCE-BOOTH-NEXT: %[[PP0:.*]] = comb.concat %[[SEXTB1]], %[[NROW0]] : i2, i4
   // FORCE-BOOTH-NEXT: hw.output %[[PP0]], %[[PP1]], %c0_i6 : i6, i6, i6
   %c0_i3 = hw.constant 0 : i3
   %0 = comb.concat %c0_i3, %a : i3, i3
@@ -229,6 +262,13 @@ hw.module @timing(in %a : i1, in %b : i1, in %c : i1, out carry : i1, out save :
 }
 
 // CHECK-LABEL: @pos_partial_product
+// FORCE-BOOTH-LABEL: @pos_partial_product
+// The carry-save operand is recoded directly; no carry-propagate add is used.
+// FORCE-BOOTH-NOT: comb.add
+// FORCE-BOOTH: comb.xor bin
+// FORCE-BOOTH: comb.and bin
+// FORCE-BOOTH: comb.replicate
+// FORCE-BOOTH: hw.output {{%.+}}, {{%.+}}, {{%.+}} : i3, i3, i3
 hw.module @pos_partial_product(in %a : i3, in %b : i3, in %c : i3, out pp0 : i3, out pp1 : i3, out pp2 : i3) {
   // CHECK-NEXT: %c0_i2 = hw.constant 0 : i2
   // CHECK-NEXT: %false = hw.constant false

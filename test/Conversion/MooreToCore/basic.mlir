@@ -115,14 +115,14 @@ func.func @Expressions(%arg0: !moore.i1, %arg1: !moore.l1, %arg2: !moore.i6, %ar
   // CHECK-NEXT: comb.concat [[C0]], %arg2, [[C1]] : i2, i6, i2
   moore.extract %arg2 from -2 : !moore.i6 -> !moore.i10
 
-  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 4 : (i6) -> i2
   // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
-  // CHECK-NEXT: comb.concat [[V0]], [[C0]] : i2, i2
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 4 : (i6) -> i2
+  // CHECK-NEXT: comb.concat [[C0]], [[V0]] : i2, i2
   moore.extract %arg2 from 4 : !moore.i6 -> !moore.i4
 
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
   // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 0 : (i6) -> i2
-  // CHECK-NEXT: comb.concat [[C0]], [[V0]] : i2, i2
+  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
+  // CHECK-NEXT: comb.concat [[V0]], [[C0]] : i2, i2
   moore.extract %arg2 from -2 : !moore.i6 -> !moore.i4
 
   // CHECK-NEXT: hw.constant 0 : i4
@@ -131,34 +131,53 @@ func.func @Expressions(%arg0: !moore.i1, %arg1: !moore.l1, %arg2: !moore.i6, %ar
   // CHECK-NEXT: hw.constant 0 : i4
   moore.extract %arg2 from 6 : !moore.i6 -> !moore.i4
 
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i64
-  // CHECK-NEXT: [[V0:%..+]] = hw.bitcast [[C0]] : (i64) -> !hw.array<2xi32>
-  // CHECK-NEXT: hw.constant 0 : i3
-  // CHECK-NEXT: [[C1:%.+]] = hw.constant 0 : i64
-  // CHECK-NEXT: [[V1:%.+]] = hw.bitcast [[C1]] : (i64) -> !hw.array<2xi32>
-  // CHECK-NEXT: hw.array_concat [[V0]], %arg5, [[V1]] : !hw.array<2xi32>, !hw.array<5xi32>, !hw.array<2xi32>
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 0 : (i6) -> i2
+  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[V1:%.+]] = comb.concat [[V0]], [[C0]] : i2, i2
+  // CHECK-NEXT: hw.bitcast [[V1]] : (i4) -> !hw.struct<a: i2, b: i2>
+  moore.extract %arg2 from -2 : !moore.i6 -> !moore.struct<{a: i2, b: i2}>
+
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 0 : (i6) -> i2
+  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[V1:%.+]] = comb.concat [[V0]], [[C0]] : i2, i2
+  // CHECK-NEXT: hw.bitcast [[V1]] : (i4) -> !hw.array<2xi2>
+  moore.extract %arg2 from -2 : !moore.i6 -> !moore.array<2 x i2>
+
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 0 : (i6) -> i4
+  // CHECK-NEXT: hw.bitcast [[V0]] : (i4) -> !hw.struct<a: i2, b: i2>
+  moore.extract %arg2 from 0 : !moore.i6 -> !moore.struct<{a: i2, b: i2}>
+
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 1 : (i6) -> i4
+  // CHECK-NEXT: hw.bitcast [[V0]] : (i4) -> !hw.struct<a: i2, b: i2>
+  moore.extract %arg2 from 1 : !moore.i6 -> !moore.struct<{a: i2, b: i2}>
+
+  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[V0:%.+]] = comb.extract %arg2 from 4 : (i6) -> i2
+  // CHECK-NEXT: [[V1:%.+]] = comb.concat [[C0]], [[V0]] : i2, i2
+  // CHECK-NEXT: hw.bitcast [[V1]] : (i4) -> !hw.struct<a: i2, b: i2>
+  moore.extract %arg2 from 4 : !moore.i6 -> !moore.struct<{a: i2, b: i2}>
+
+  // CHECK:      [[C0:%.+]] = hw.aggregate_constant [0 : i32, 0 : i32] : !hw.array<2xi32>
+  // CHECK:      [[C1:%.+]] = hw.aggregate_constant [0 : i32, 0 : i32] : !hw.array<2xi32>
+  // CHECK-NEXT: hw.array_concat [[C0]], %arg5, [[C1]] : !hw.array<2xi32>, !hw.array<5xi32>, !hw.array<2xi32>
   moore.extract %arg5 from -2 : !moore.array<5 x i32> -> !moore.array<9 x i32>
 
+  // CHECK:      [[C0:%.+]] = hw.aggregate_constant [0 : i32] : !hw.array<1xi32>
   // CHECK-NEXT: [[IDX:%.+]] = hw.constant 2 : i3
   // CHECK-NEXT: [[V0:%.+]] = hw.array_slice %arg5[[[IDX]]] : (!hw.array<5xi32>) -> !hw.array<3xi32>
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i32
-  // CHECK-NEXT: [[V1:%.+]] = hw.bitcast [[C0]] : (i32) -> !hw.array<1xi32>
-  // CHECK-NEXT: hw.array_concat [[V0]], [[V1]] : !hw.array<3xi32>, !hw.array<1xi32>
+  // CHECK-NEXT: hw.array_concat [[C0]], [[V0]] : !hw.array<1xi32>, !hw.array<3xi32>
   moore.extract %arg5 from 2 : !moore.array<5 x i32> -> !moore.array<4 x i32>
 
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i32
-  // CHECK-NEXT: [[V0:%.+]] = hw.bitcast [[C0]] : (i32) -> !hw.array<1xi32>
   // CHECK-NEXT: [[IDX:%.+]] = hw.constant 0 : i3
-  // CHECK-NEXT: [[V1:%.+]] = hw.array_slice %arg5[[[IDX]]] : (!hw.array<5xi32>) -> !hw.array<1xi32>
-  // CHECK-NEXT: hw.array_concat [[V0]], [[V1]] : !hw.array<1xi32>, !hw.array<1xi32>
+  // CHECK-NEXT: [[V0:%.+]] = hw.array_slice %arg5[[[IDX]]] : (!hw.array<5xi32>) -> !hw.array<1xi32>
+  // CHECK:      [[C0:%.+]] = hw.aggregate_constant [0 : i32] : !hw.array<1xi32>
+  // CHECK-NEXT: hw.array_concat [[V0]], [[C0]] : !hw.array<1xi32>, !hw.array<1xi32>
   moore.extract %arg5 from -1 : !moore.array<5 x i32> -> !moore.array<2 x i32>
 
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i64
-  // CHECK-NEXT: hw.bitcast [[C0]] : (i64) -> !hw.array<2xi32>
+  // CHECK: hw.aggregate_constant [0 : i32, 0 : i32] : !hw.array<2xi32>
   moore.extract %arg5 from -2 : !moore.array<5 x i32> -> !moore.array<2 x i32>
 
-  // CHECK-NEXT: [[C0:%.+]] = hw.constant 0 : i64
-  // CHECK-NEXT: hw.bitcast [[C0]] : (i64) -> !hw.array<2xi32>
+  // CHECK: hw.aggregate_constant [0 : i32, 0 : i32] : !hw.array<2xi32>
   moore.extract %arg5 from 5 : !moore.array<5 x i32> -> !moore.array<2 x i32>
 
   // CHECK-NEXT: hw.constant 0 : i32
@@ -363,7 +382,7 @@ func.func @DynExtractRefArrayElement(%j: !moore.ref<array<2 x array<1 x l3>>>, %
 func.func @AdvancedConversion(%arg0: !moore.array<5 x struct<{exp_bits: i32, man_bits: i32}>>) -> (!moore.array<5 x struct<{exp_bits: i32, man_bits: i32}>>, !moore.i320) {
   // CHECK: [[V0:%.+]] = hw.constant 3978585893941511189997889893581765703992223160870725712510875979948892565035285336817671 : i320
   %0 = moore.constant 3978585893941511189997889893581765703992223160870725712510875979948892565035285336817671 : i320
-  // CHECK: [[V1:%.+]] = hw.bitcast [[V0]] : (i320) -> !hw.array<5xstruct<exp_bits: i32, man_bits: i32>> 
+  // CHECK: [[V1:%.+]] = hw.bitcast [[V0]] : (i320) -> !hw.array<5xstruct<exp_bits: i32, man_bits: i32>>
   %1 = moore.sbv_to_packed %0 : array<5 x struct<{exp_bits: i32, man_bits: i32}>>
   // CHECK: [[V2:%.+]] = hw.bitcast %arg0 : (!hw.array<5xstruct<exp_bits: i32, man_bits: i32>>) -> i320
   %2 = moore.packed_to_sbv %arg0 : array<5 x struct<{exp_bits: i32, man_bits: i32}>>
@@ -386,7 +405,7 @@ func.func @Statements(%arg0: !moore.i42) {
 }
 
 // CHECK-LABEL: func @FormatStrings
-func.func @FormatStrings(%arg0: !moore.i42, %arg1: !moore.f32, %arg2: !moore.f64) {
+func.func @FormatStrings(%arg0: !moore.i42, %arg1: !moore.f32, %arg2: !moore.f64, %arg3: !moore.string, %arg4: !moore.i8) {
   // CHECK: [[TMP:%.+]] = sim.fmt.literal "hello"
   %0 = moore.fmt.literal "hello"
   // CHECK: sim.fmt.concat ([[TMP]], [[TMP]])
@@ -426,8 +445,25 @@ func.func @FormatStrings(%arg0: !moore.i42, %arg1: !moore.f32, %arg2: !moore.f64
   moore.fmt.real general %arg2, align right : f64
   // CHECK: sim.fmt.flt %arg1 fieldWidth 15 : f32
   moore.fmt.real float %arg1, align right fieldWidth 15 : f32
+
+  // CHECK: sim.fmt.string %arg3 specifierWidth 16 : !sim.dstring
+  moore.fmt.string %arg3, width 16, alignment right, padding space
+  // CHECK: sim.fmt.string %arg3 isLeftAligned true paddingChar 48 specifierWidth 8 : !sim.dstring
+  moore.fmt.string %arg3, width 8, alignment left, padding zero
+
+  // CHECK: sim.fmt.hier_path
+  // CHECK-NOT: escaped
+  moore.fmt.hier_path
+  // CHECK: sim.fmt.hier_path escaped
+  moore.fmt.hier_path escaped
+
   // CHECK: sim.proc.print [[TMP]]
   moore.builtin.display %0
+
+  // CHECK: sim.fmt.char %arg0 : i42
+  moore.fmt.char %arg0 : i42
+  // CHECK: sim.fmt.char %arg4 : i8
+  moore.fmt.char %arg4 : i8
   return
 }
 
@@ -493,55 +529,65 @@ moore.module private @PreservePortOrder(in %x: !moore.i42, out y: !moore.i42, in
   moore.output %x : !moore.i42
 }
 
+// CHECK-LABEL: hw.module @AssocArrayInputPort
+// CHECK-SAME: (in %assoc_array_port : !sim.assoc_array<i32, !sim.dstring>)
+moore.module @AssocArrayInputPort(in %assoc_array_port : !moore.assoc_array<i32, string>) {
+  moore.output
+}
+
+// CHECK-LABEL: hw.module @MixedPortsWithAssocArray
+// CHECK-SAME: (in %valid : i1, in %data : !sim.assoc_array<i32, !sim.dstring>, out out : i1)
+moore.module @MixedPortsWithAssocArray(in %valid : !moore.l1, in %data : !moore.assoc_array<i32, string>, out out : !moore.l1) {
+  moore.output %valid : !moore.l1
+}
+
 // CHECK-LABEL: hw.module @Variable
 moore.module @Variable() {
   // CHECK: [[TMP0:%.+]] = hw.constant 0 : i32
-  // CHECK: %a = llhd.sig [[TMP0]] : i32
+  // CHECK: %a = llhd.sig [[TMP0]] : <i32>
   %a = moore.variable : <i32>
 
   // CHECK: [[TMP1:%.+]] = hw.constant 0 : i8
-  // CHECK: %b1 = llhd.sig [[TMP1]] : i8
+  // CHECK: %b1 = llhd.sig [[TMP1]] : <i8>
   %b1 = moore.variable : <i8>
 
   // CHECK: [[PRB:%.+]] = llhd.prb %b1 : i8
   %0 = moore.read %b1 : <i8>
-  // CHECK: %b2 = llhd.sig [[PRB]] : i8
+  // CHECK: %b2 = llhd.sig [[PRB]] : <i8>
   %b2 = moore.variable %0 : <i8>
 
   // CHECK: %true = hw.constant true
   %1 = moore.constant 1 : l1
-  // CHECK: %l = llhd.sig %true : i1
+  // CHECK: %l = llhd.sig %true : <i1>
   %l = moore.variable %1 : <l1>
-  // CHECK: [[TMP:%.+]] = hw.constant 0 : i19
-  // CHECK: %m = llhd.sig [[TMP]] : i19
+  // CHECK: %m = llhd.sig : <i19>
   %m = moore.variable : <l19>
 
   // CHECK: [[TMP2:%.+]] = hw.constant 10 : i32
   %3 = moore.constant 10 : i32
-  
+
   // CHECK: [[TIME:%.+]] = llhd.constant_time <0ns, 0d, 1e>
   // CHECK: llhd.drv %a, [[TMP2]] after [[TIME]] : i32
   moore.assign %a, %3 : i32
 
   // CHECK: [[TMP:%.+]] = llvm.mlir.zero : !llvm.ptr
-  // CHECK: llhd.sig [[TMP]] : !llvm.ptr
+  // CHECK: llhd.sig [[TMP]] : <!llvm.ptr>
   moore.variable : <!moore.chandle>
 
-  // CHECK: [[TMP:%.+]] = llhd.constant_time <0
-  // CHECK: llhd.sig [[TMP]] : !llhd.time
+  // CHECK: llhd.sig : <!llhd.time>
   moore.variable : <!moore.time>
 
   // CHECK: [[TMP:%.+]] = llhd.constant_time
-  // CHECK: llhd.sig [[TMP]] : !llhd.time
+  // CHECK: llhd.sig [[TMP]] : <!llhd.time>
   %c42_fs = moore.constant_time 42 fs
   moore.variable %c42_fs : <!moore.time>
 
   // CHECK: [[TMP:%.+]] = arith.constant {{0.*}} : f32
-  // CHECK: llhd.sig [[TMP]] : f32
+  // CHECK: llhd.sig [[TMP]] : <f32>
   moore.variable : <!moore.f32>
 
   // CHECK: [[TMP:%.+]] = arith.constant {{0.*}} : f64
-  // CHECK: llhd.sig [[TMP]] : f64
+  // CHECK: llhd.sig [[TMP]] : <f64>
   moore.variable : <!moore.f64>
 
   // CHECK: hw.output
@@ -551,14 +597,14 @@ moore.module @Variable() {
 // CHECK-LABEL: hw.module @Net
 moore.module @Net() {
   // CHECK: [[TMP:%.+]] = hw.constant 0 : i32
-  // CHECK: %a = llhd.sig [[TMP]] : i32
+  // CHECK: %a = llhd.sig [[TMP]] : <i32>
   %a = moore.net wire : <i32>
 
   // CHECK: [[PRB:%.+]] = llhd.prb %a : i32
   %0 = moore.read %a : <i32>
 
   // CHECK: [[TMP:%.+]] = hw.constant 0 : i32
-  // CHECK: %b = llhd.sig [[TMP]] : i32
+  // CHECK: %b = llhd.sig [[TMP]] : <i32>
   // CHECK: [[TIME:%.+]] = llhd.constant_time <0ns, 0d, 1e>
   // CHECK: llhd.drv %b, [[PRB]] after [[TIME]] : i32
   %b = moore.net wire %0 : <i32>
@@ -579,9 +625,23 @@ moore.module @UnpackedArray(in %arr : !moore.uarray<2 x i32>, in %sel : !moore.i
   // CHECK: hw.array_get %arr[[[TRUE]]] : !hw.array<2xi32>, i1
   %1 = moore.extract %arr from 1 : !moore.uarray<2 x i32> -> !moore.i32
 
-  // CHECK: [[C0_128:%.+]] = hw.constant 0 : i128
-  // CHECK: [[INIT:%.+]] = hw.bitcast [[C0_128]] : (i128) -> !hw.array<4xi32>
-  // CHECK: [[SIG_0:%.+]] = llhd.sig [[INIT]] : !hw.array<4xi32>
+  // CHECK: hw.aggregate_constant [0 : i32, 0 : i32] : !hw.array<2xi32>
+  %oob = moore.extract %arr from 5 : !moore.uarray<2 x i32> -> !moore.uarray<2 x i32>
+
+  // CHECK: [[C0:%.+]] = hw.aggregate_constant [0 : i32] : !hw.array<1xi32>
+  // CHECK: [[IDX:%.+]] = hw.constant true
+  // CHECK: [[V0:%.+]] = hw.array_slice %arr[[[IDX]]] : (!hw.array<2xi32>) -> !hw.array<1xi32>
+  // CHECK: hw.array_concat [[C0]], [[V0]] : !hw.array<1xi32>, !hw.array<1xi32>
+  %pover = moore.extract %arr from 1 : !moore.uarray<2 x i32> -> !moore.uarray<2 x i32>
+
+  // CHECK: [[IDX:%.+]] = hw.constant false
+  // CHECK: [[V0:%.+]] = hw.array_slice %arr[[[IDX]]] : (!hw.array<2xi32>) -> !hw.array<1xi32>
+  // CHECK: [[C0:%.+]] = hw.aggregate_constant [0 : i32] : !hw.array<1xi32>
+  // CHECK: hw.array_concat [[V0]], [[C0]] : !hw.array<1xi32>, !hw.array<1xi32>
+  %punder = moore.extract %arr from -1 : !moore.uarray<2 x i32> -> !moore.uarray<2 x i32>
+
+  // CHECK: [[INIT:%.+]] = hw.aggregate_constant [0 : i32, 0 : i32, 0 : i32, 0 : i32] : !hw.array<4xi32>
+  // CHECK: [[SIG_0:%.+]] = llhd.sig [[INIT]] : <!hw.array<4xi32>>
   %2 = moore.variable : <uarray<4 x i32>>
 
   // CHECK: [[C1:%.+]] = hw.constant 1 : i2
@@ -589,12 +649,30 @@ moore.module @UnpackedArray(in %arr : !moore.uarray<2 x i32>, in %sel : !moore.i
   %3 = moore.extract_ref %2 from 1 : !moore.ref<!moore.uarray<4 x i32>> -> !moore.ref<!moore.i32>
   moore.assign %3, %0 : i32
 
-  // CHECK: [[C0_1024:%.+]] = hw.constant 0 : i1024
-  // CHECK: [[INIT:%.+]] = hw.bitcast [[C0_1024]] : (i1024) -> !hw.array<4xarray<8xarray<8xi4>>>
-  // CHECK: [[SIG_1:%.+]] = llhd.sig [[INIT]] : !hw.array<4xarray<8xarray<8xi4>>>
+  // CHECK: [[INIT:%.+]] = hw.aggregate_constant
+  // CHECK-SAME{LITERAL}: [[[0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4]], [[0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4]], [[0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4]], [[0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4], [0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4, 0 : i4]]] : !hw.array<4xarray<8xarray<8xi4>>>
+  // CHECK: [[SIG_1:%.+]] = llhd.sig [[INIT]] : <!hw.array<4xarray<8xarray<8xi4>>>>
   %4 = moore.variable : <uarray<4 x uarray<8 x array<8 x i4>>>>
 
   moore.output %0 : !moore.i32
+}
+
+// CHECK-LABEL: hw.module private @QueueRefPort(out mem : !llhd.ref<!sim.queue<i8, 0>>)
+moore.module private @QueueRefPort(out mem : !moore.ref<queue<i8, 0>>) {
+  // CHECK: [[EMPTY:%.+]] = sim.queue.empty : <i8, 0>
+  // CHECK: [[SIG:%.+]] = llhd.sig [[EMPTY]] : <!sim.queue<i8, 0>>
+  %mem = moore.variable : <queue<i8, 0>>
+  // CHECK: hw.output [[SIG]] : !llhd.ref<!sim.queue<i8, 0>>
+  moore.output %mem : !moore.ref<queue<i8, 0>>
+}
+
+// CHECK-LABEL: hw.module @QueueHierRef()
+moore.module @QueueHierRef() {
+  // CHECK: [[INST:%.+]] = hw.instance "u_leaf" @QueueRefPort() -> (mem: !llhd.ref<!sim.queue<i8, 0>>)
+  %u_leaf.mem = moore.instance "u_leaf" @QueueRefPort() -> (mem: !moore.ref<queue<i8, 0>>)
+  // CHECK: llhd.prb [[INST]] : !sim.queue<i8, 0>
+  %0 = moore.read %u_leaf.mem : <queue<i8, 0>>
+  moore.output
 }
 
 // CHECK-LABEL: hw.module @Struct
@@ -605,11 +683,10 @@ moore.module @Struct(in %a : !moore.i32, in %b : !moore.i32, in %arg0 : !moore.s
   // CHECK: llhd.sig.struct_extract %arg1["exp_bits"] : <!hw.struct<exp_bits: i32, man_bits: i32>>
   %ref = moore.struct_extract_ref %arg1, "exp_bits" : <!moore.struct<{exp_bits: i32, man_bits: i32}>> -> <i32>
   moore.assign %ref, %0 : !moore.i32
-  
-  // CHECK: [[C0:%.+]] = hw.constant 0 : i64
-  // CHECK: [[INIT:%.+]] = hw.bitcast [[C0]] : (i64) -> !hw.struct<exp_bits: i32, man_bits: i32>
-  // CHECK: llhd.sig [[INIT]] : !hw.struct<exp_bits: i32, man_bits: i32>
-  // CHECK: llhd.sig %arg0 : !hw.struct<exp_bits: i32, man_bits: i32>
+
+  // CHECK: [[INIT:%.+]] = hw.aggregate_constant [0 : i32, 0 : i32] : !hw.struct<exp_bits: i32, man_bits: i32>
+  // CHECK: llhd.sig [[INIT]] : <!hw.struct<exp_bits: i32, man_bits: i32>>
+  // CHECK: llhd.sig %arg0 : <!hw.struct<exp_bits: i32, man_bits: i32>>
   %1 = moore.variable : <struct<{exp_bits: i32, man_bits: i32}>>
   %2 = moore.variable %arg0 : <struct<{exp_bits: i32, man_bits: i32}>>
 
@@ -622,10 +699,25 @@ moore.module @Struct(in %a : !moore.i32, in %b : !moore.i32, in %arg0 : !moore.s
   moore.output %0, %3, %4 : !moore.i32, !moore.struct<{exp_bits: i32, man_bits: i32}>, !moore.struct<{exp_bits: i32, man_bits: i32}>
 }
 
+// CHECK-LABEL: hw.module @Union
+moore.module @Union(in %a : !moore.i32, in %arg0 : !moore.union<{x: i32, y: i32}>, in %arg1 : !moore.ref<union<{x: i32, y: i32}>>, out o : !moore.i32, out p : !moore.union<{x: i32, y: i32}>) {
+  // CHECK: hw.union_extract %arg0["x"] : !hw.union<x: i32, y: i32>
+  %0 = moore.union_extract %arg0, "x" : !moore.union<{x: i32, y: i32}> -> !moore.i32
+
+  // CHECK: llhd.sig.struct_extract %arg1["x"] : <!hw.union<x: i32, y: i32>>
+  %ref = moore.union_extract_ref %arg1, "x" : <union<{x: i32, y: i32}>> -> <i32>
+  moore.assign %ref, %0 : !moore.i32
+
+  // CHECK: hw.union_create "x", %a : !hw.union<x: i32, y: i32>
+  %1 = moore.union_create %a {fieldName = "x"} : !moore.i32 -> union<{x: i32, y: i32}>
+
+  moore.output %0, %1 : !moore.i32, !moore.union<{x: i32, y: i32}>
+}
+
 // CHECK-LABEL: func @ArrayCreate
 // CHECK-SAME: () ->  !hw.array<2xi8>
 func.func @ArrayCreate() -> !moore.array<2x!moore.i8> {
-  // CHECK-NEXT: %c42_i8 = hw.constant 42 : i8 
+  // CHECK-NEXT: %c42_i8 = hw.constant 42 : i8
   %c0 = moore.constant 42 : !moore.i8
   // CHECK-NEXT: [[ARR:%.*]] = hw.array_create %c42_i8, %c42_i8 : i8
   %arr = moore.array_create %c0, %c0 : !moore.i8, !moore.i8 -> !moore.array<2x!moore.i8>
@@ -636,7 +728,7 @@ func.func @ArrayCreate() -> !moore.array<2x!moore.i8> {
 // CHECK-LABEL: func @UnpackedArrayCreate
 // CHECK-SAME: () ->  !hw.array<2xi8>
 func.func @UnpackedArrayCreate() -> !moore.uarray<2x!moore.i8> {
-  // CHECK-NEXT: %c7_i8 = hw.constant 7 : i8 
+  // CHECK-NEXT: %c7_i8 = hw.constant 7 : i8
   %a = moore.constant 7 : !moore.i8
   // CHECK-NEXT: [[ARR:%.*]] = hw.array_create %c7_i8, %c7_i8 : i8
   %arr = moore.array_create %a, %a : !moore.i8, !moore.i8 -> !moore.uarray<2x!moore.i8>
@@ -651,9 +743,8 @@ moore.module @UnpackedStruct() {
   %0 = moore.constant 1 : i32
   %1 = moore.constant 0 : i32
 
-  // CHECK: %[[C0_64:.*]] = hw.constant 0 : i64
-  // CHECK: %[[INIT:.*]] = hw.bitcast %[[C0_64]] : (i64) -> !hw.struct<a: i32, b: i32>
-  // CHECK: %[[USTRUCT:.*]] = llhd.sig %[[INIT]] : !hw.struct<a: i32, b: i32>
+  // CHECK: %[[INIT:.*]] = hw.aggregate_constant [0 : i32, 0 : i32] : !hw.struct<a: i32, b: i32>
+  // CHECK: %[[USTRUCT:.*]] = llhd.sig %[[INIT]] : <!hw.struct<a: i32, b: i32>>
   %ms = moore.variable : <ustruct<{a: i32, b: i32}>>
 
 // CHECK: llhd.process {
@@ -728,7 +819,7 @@ func.func @CaseXZ(%arg0: !moore.l8, %arg1: !moore.l8) {
 
 // CHECK-LABEL: func.func @CmpReal
 func.func @CmpReal(%arg0: !moore.f32, %arg1: !moore.f32) {
-  // CHECK: arith.cmpf one, %arg0, %arg1 : f32
+  // CHECK: arith.cmpf une, %arg0, %arg1 : f32
   moore.fne %arg0, %arg1 : f32 -> i1
   // CHECK: arith.cmpf olt, %arg0, %arg1 : f32
   moore.flt %arg0, %arg1 : f32 -> i1
@@ -740,6 +831,14 @@ func.func @CmpReal(%arg0: !moore.f32, %arg1: !moore.f32) {
   moore.fge %arg0, %arg1 : f32 -> i1
   // CHECK: arith.cmpf oeq, %arg0, %arg1 : f32
   moore.feq %arg0, %arg1 : f32 -> i1
+
+  return
+}
+
+// CHECK-LABEL: func.func @UnaryRealOps
+func.func @UnaryRealOps(%arg0: !moore.f32) {
+  // CHECK: arith.negf %arg0 : f32
+  moore.fneg %arg0 : f32
 
   return
 }
@@ -757,6 +856,73 @@ func.func @BinaryRealOps(%arg0: !moore.f32, %arg1: !moore.f32) {
   // CHECK: math.powf %arg0, %arg1 : f32
   moore.fpow %arg0, %arg1 : f32
 
+  return
+}
+
+// CHECK-LABEL: func.func @MathBuiltins
+func.func @MathBuiltins(%arg0: !moore.i32, %arg1: !moore.l42,
+                            %arg2: !moore.f64, %arg3: !moore.f64) {
+    // CHECK-DAG: %c0_i32 = hw.constant 0 : i32
+    // CHECK-DAG: %c32_i32 = hw.constant 32 : i32
+    // CHECK-DAG: %c1_i32 = hw.constant 1 : i32
+    // CHECK-DAG: [[V0:%.+]] = comb.sub %arg0, %c1_i32 : i32
+    // CHECK-DAG: [[V1:%.+]] = math.ctlz [[V0:%.+]] : i32
+    // CHECK-DAG: [[V2:%.+]] = comb.sub %c32_i32, [[V1:%.+]] : i32
+    // CHECK-DAG: [[V3:%.+]] = comb.icmp eq %arg0, %c0_i32  : i32
+    // CHECK: [[V4:%.+]] = comb.mux [[V3:%.+]], %c0_i32, [[V2:%.+]]: i32
+    moore.builtin.clog2 %arg0 : i32
+    // CHECK-DAG: %c0_i42 = hw.constant 0 : i42
+    // CHECK-DAG: %c42_i42 = hw.constant 42 : i42
+    // CHECK-DAG: %c1_i42 = hw.constant 1 : i42
+    // CHECK-DAG: [[V5:%.+]] = comb.sub %arg1, %c1_i42 : i42
+    // CHECK-DAG: [[V6:%.+]] = math.ctlz [[V5:%.+]] : i42
+    // CHECK-DAG: [[V7:%.+]] = comb.sub %c42_i42, [[V5:%.+]] : i42
+    // CHECK-DAG: [[V8:%.+]] = comb.icmp eq %arg1, %c0_i42 : i42
+    // CHECK: [[V9:%.+]] = comb.mux [[V14:%.+]], %c0_i42, [[V7:%.+]]: i42
+    moore.builtin.clog2 %arg1 : l42
+    // CHECK: math.log %arg2 : f64
+    moore.builtin.ln %arg2 : f64
+    // CHECK: math.log10 %arg2 : f64
+    moore.builtin.log10 %arg2 : f64
+    // CHECK: math.powf %arg2, %arg3 : f64
+    moore.fpow %arg2, %arg3 : f64
+    // CHECK: math.exp %arg2 : f64
+    moore.builtin.exp %arg2 : f64
+    // CHECK: math.floor %arg2 : f64
+    moore.builtin.floor %arg2 : f64
+    // CHECK: math.ceil %arg2 : f64
+    moore.builtin.ceil %arg2 : f64
+    // CHECK: math.sin %arg2 : f64
+    moore.builtin.sin %arg2 : f64
+    // CHECK: math.cos %arg2 : f64
+    moore.builtin.cos %arg2 : f64
+    // CHECK: math.tan %arg2 : f64
+    moore.builtin.tan %arg2 : f64
+    // CHECK: math.asin %arg2 : f64
+    moore.builtin.asin %arg2 : f64
+    // CHECK: math.acos %arg2 : f64
+    moore.builtin.acos %arg2 : f64
+    // CHECK: math.atan %arg2 : f64
+    moore.builtin.atan %arg2 : f64
+    // CHECK math.atan2 %arg2, %arg3 : f64
+    moore.builtin.atan2 %arg2, %arg3  : f64
+    // CHECK-DAG: [[V6:%.+]] = arith.mulf %arg2, %arg2 : f64
+    // CHECK-DAG: [[V7:%.+]] = arith.mulf %arg3, %arg3 : f64
+    // CHECK-DAG: [[V8:%.+]] = arith.addf [[V6]], [[V7]] : f64
+    // CHECK: math.sqrt [[V8]] : f64
+    moore.builtin.hypot %arg2, %arg3  : f64
+    // CHECK: math.sinh %arg2 : f64
+    moore.builtin.sinh %arg2 : f64
+    // CHECK: math.cosh %arg2 : f64
+    moore.builtin.cosh %arg2 : f64
+    // CHECK: math.tanh %arg2 : f64
+    moore.builtin.tanh %arg2 : f64
+    // CHECK: math.asinh %arg2 : f64
+    moore.builtin.asinh %arg2 : f64
+    // CHECK: math.acosh %arg2 : f64
+    moore.builtin.acosh %arg2 : f64
+    // CHECK: math.atanh %arg2 : f64
+    moore.builtin.atanh %arg2 : f64
   return
 }
 
@@ -1083,7 +1249,7 @@ moore.module @WaitEvent() {
 
 // CHECK-LABEL: hw.module @EmptyWaitEvent(
 moore.module @EmptyWaitEvent(out out : !moore.l32) {
-  // CHECK: [[OUT:%.+]] = llhd.sig %c0_i32
+  // CHECK: [[OUT:%.+]] = llhd.sig : <i32>
   // CHECK: llhd.process {
   // CHECK:   cf.br
   // CHECK: ^bb
@@ -1235,7 +1401,7 @@ func.func @RecurciveConditional(%arg0 : !moore.l1, %arg1 : !moore.l1) {
 }
 
 // CHECK-LABEL: func.func @Conversions
-func.func @Conversions(%arg0: !moore.i16, %arg1: !moore.l16, %arg2: !moore.l1) {
+func.func @Conversions(%arg0: !moore.i16, %arg1: !moore.l16) {
   // CHECK: [[TMP:%.+]] = comb.extract %arg0 from 0 : (i16) -> i8
   // CHECK: dbg.variable "trunc", [[TMP]]
   %0 = moore.trunc %arg0 : i16 -> i8
@@ -1262,9 +1428,15 @@ func.func @Conversions(%arg0: !moore.i16, %arg1: !moore.l16, %arg2: !moore.l1) {
   %4 = moore.logic_to_int %arg1 : l16
   dbg.variable "l2i", %4 : !moore.i16
 
-  // CHECK: dbg.variable "builtin_bool", %arg2 : i1
-  %5 = moore.to_builtin_bool %arg2 : l1
-  dbg.variable "builtin_bool", %5 : i1
+  // CHECK: dbg.variable "builtin_bool", %arg1 : i16
+  %5 = moore.logic_to_int %arg1 : l16
+  %6 = moore.to_builtin_int %5 : i16
+  dbg.variable "builtin_bool", %6 : i16
+
+  // CHECK: dbg.variable "builtin2moore", %arg0 : i16
+  %7 = moore.to_builtin_int %arg0 : !moore.i16
+  %8 = moore.from_builtin_int %7 : i16
+  dbg.variable "builtin2moore", %8 : !moore.i16
 
   return
 }
@@ -1284,6 +1456,20 @@ func.func @PowUOp(%arg0: !moore.l32, %arg1: !moore.l32) {
 func.func @PowSOp(%arg0: !moore.i32, %arg1: !moore.i32) {
   // CHECK: %[[RES:.*]] = math.ipowi %arg0, %arg1 : i32
   %0 = moore.pows %arg0, %arg1 : i32
+  return
+}
+
+// CHECK-LABEL: func.func @Clog2
+func.func @Clog2(%arg0: !moore.i32) {
+  // CHECK: [[C0:%.+]] = hw.constant 0 : i32
+  // CHECK: [[C1:%.+]] = hw.constant 1 : i32
+  // CHECK: [[WIDTH:%.+]] = hw.constant 32 : i32
+  // CHECK: [[VALMINUS1:%.+]] = comb.sub %arg0, [[C1]] : i32
+  // CHECK: [[NZEROS:%.+]] = math.ctlz [[VALMINUS1]] : i32
+  // CHECK: [[SUB:%.+]] = comb.sub [[WIDTH]], [[NZEROS]] : i32
+  // CHECK: [[ISZERO:%.+]] = comb.icmp eq %arg0, [[C0]] : i32
+  // CHECK: comb.mux [[ISZERO]], [[C0]], [[SUB]] : i32
+  %0 = moore.builtin.clog2 %arg0 : i32
   return
 }
 
@@ -1312,6 +1498,29 @@ moore.module @blockArgAsObservedValue(in %in0: !moore.i32, in %in1: !moore.i32) 
   }
 }
 
+// CHECK-LABEL: hw.module @StringAssignInAlwaysComb
+moore.module @StringAssignInAlwaysComb(in %cond: !moore.i1) {
+  %str = moore.variable : <!moore.string>
+  // CHECK: llhd.process
+  moore.procedure always_comb {
+    %on = moore.constant_string "on" : i16
+    %on_s = moore.int_to_string %on : i16
+    %off = moore.constant_string "off" : i24
+    %off_s = moore.int_to_string %off : i24
+    %c = moore.to_builtin_int %cond :i1
+    cf.cond_br %c, ^bb1, ^bb2
+  ^bb1:
+    moore.blocking_assign %str, %on_s : string
+    cf.br ^bb3
+  ^bb2:
+    moore.blocking_assign %str, %off_s : string
+    cf.br ^bb3
+  ^bb3:
+    // CHECK: llhd.wait (%cond : i1), ^bb1
+    moore.return
+  }
+}
+
 // CHECK-LABEL: @Time
 // CHECK-SAME: (%arg0: !llhd.time) -> (!llhd.time, !llhd.time)
 func.func @Time(%arg0: !moore.time) -> (!moore.time, !moore.time) {
@@ -1325,9 +1534,15 @@ func.func @Time(%arg0: !moore.time) -> (!moore.time, !moore.time) {
 moore.module @Unreachable() {
   // CHECK: llhd.process
   moore.procedure initial {
-    // CHECK-NEXT: llhd.halt
+    // CHECK-NEXT: ub.unreachable
     moore.unreachable
   }
+}
+
+// CHECK-LABEL: @UnreachableInFunction
+func.func @UnreachableInFunction() {
+  // CHECK-NEXT: ub.unreachable
+  moore.unreachable
 }
 
 // CHECK-LABEL: @SimulationControl
@@ -1369,6 +1584,13 @@ func.func @SeverityToPrint() {
   // CHECK-NEXT: sim.proc.print [[CONCAT]]
   %2 = moore.fmt.literal "Warning condition met!"
   moore.builtin.severity warning %2
+
+  // CHECK: [[MSG:%.*]] = sim.fmt.literal "Info condition met!"
+  // CHECK-NEXT: [[PFX:%.*]] = sim.fmt.literal "Info: "
+  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[PFX]], [[MSG]])
+  // CHECK-NEXT: sim.proc.print [[CONCAT]]
+  %3 = moore.fmt.literal "Info condition met!"
+  moore.builtin.severity info %3
 
   return
 }
@@ -1455,4 +1677,632 @@ func.func @TimeConversion(%arg0: !moore.l64, %arg1: !moore.time) -> (!moore.time
   %1 = moore.time_to_logic %arg1
   // CHECK-NEXT: return [[TMP0]], [[TMP1]]
   return %0, %1 : !moore.time, !moore.l64
+}
+
+// CHECK-LABEL: func.func @BoolCastAggregates
+func.func @BoolCastAggregates(%arg0: !moore.struct<{valid: l1, is_read: l1}>, %arg1: !moore.array<4 x i8>) -> (!moore.l1, !moore.i1) {
+  // CHECK-NEXT: [[CAST0:%.+]] = hw.bitcast %arg0 : (!hw.struct<valid: i1, is_read: i1>) -> i2
+  // CHECK-NEXT: [[ZERO0:%.+]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[NE0:%.+]] = comb.icmp ne [[CAST0]], [[ZERO0]] : i2
+  %0 = moore.bool_cast %arg0 : !moore.struct<{valid: l1, is_read: l1}> -> !moore.l1
+  // CHECK-NEXT: [[CAST1:%.+]] = hw.bitcast %arg1 : (!hw.array<4xi8>) -> i32
+  // CHECK-NEXT: [[ZERO1:%.+]] = hw.constant 0 : i32
+  // CHECK-NEXT: [[NE1:%.+]] = comb.icmp ne [[CAST1]], [[ZERO1]] : i32
+  %1 = moore.bool_cast %arg1 : !moore.array<4 x i8> -> !moore.i1
+  // CHECK-NEXT: return [[NE0]], [[NE1]]
+  return %0, %1 : !moore.l1, !moore.i1
+}
+
+// CHECK-LABEL: func.func @IntToStringConversion
+func.func @IntToStringConversion(%arg0: !moore.i45) {
+  // CHECK-NEXT: sim.string.int_to_string %arg0 : i45
+  moore.int_to_string %arg0 : i45
+  return
+}
+
+// CHECK-LABEL: func.func @StringToIntConversion
+func.func @StringToIntConversion(%arg0: !moore.string) {
+  // CHECK-NEXT: sim.string.string_to_int %arg0 : i45
+  moore.string_to_int %arg0 : i45
+  return
+}
+
+// CHECK-LABEL: func.func @FormatStringToStringConversion
+func.func @FormatStringToStringConversion(%arg0: !moore.format_string) {
+  // CHECK-NEXT: sim.string.format_to_string %arg0
+  %0 = moore.fstring_to_string %arg0
+  return
+}
+
+// CHECK-LABEL: func.func @ConvertRealOperations
+func.func @ConvertRealOperations(%arg0: !moore.f32, %arg1: !moore.f64) {
+  // CHECK: arith.extf %arg0 : f32 to f64
+  moore.convert_real %arg0 : f32 -> f64
+
+  // CHECK: arith.truncf %arg1 : f64 to f32
+  moore.convert_real %arg1 : f64 -> f32
+
+  return
+}
+
+// CHECK-LABEL: func.func @RealBitsLowering
+func.func @RealBitsLowering(%arg0: !moore.f64, %arg1: !moore.i64, %arg2: !moore.f32, %arg3: !moore.i32) {
+  // CHECK-NEXT: arith.bitcast %arg0 : f64 to i64
+  %0 = moore.builtin.realtobits %arg0
+
+  // CHECK-NEXT: arith.bitcast %arg1 : i64 to f64
+  %1 = moore.builtin.bitstoreal %arg1 : i64
+
+  // CHECK-NEXT: arith.bitcast %arg2 : f32 to i32
+  %2 = moore.builtin.shortrealtobits %arg2
+
+  // CHECK-NEXT: arith.bitcast %arg3 : i32 to f32
+  %3 = moore.builtin.bitstoshortreal %arg3 : i32
+  return
+}
+
+// CHECK-LABEL: func.func @StringOperations
+// CHECK-SAME: %arg0: i32
+// CHECK-SAME: %arg1: !sim.dstring
+// CHECK-SAME: %arg2: !sim.dstring
+func.func @StringOperations(%arg0: !moore.i32, %arg1: !moore.string, %arg2: !moore.string) {
+  // CHECK: sim.string.int_to_string %arg0 : i32
+  moore.int_to_string %arg0 : i32
+  // CHECK: sim.string.concat ()
+  moore.string.concat ()
+  // CHECK: sim.string.concat (%arg1)
+  moore.string.concat (%arg1)
+  // CHECK: sim.string.concat (%arg1, %arg2)
+  moore.string.concat (%arg1, %arg2)
+  // CHECK: sim.string.length %arg1
+  moore.string.len %arg1
+  // CHECK: sim.string.cmp eq %arg1, %arg2 : !sim.dstring
+  moore.string_cmp eq %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.cmp ne %arg1, %arg2 : !sim.dstring
+  moore.string_cmp ne %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.cmp le %arg1, %arg2 : !sim.dstring
+  moore.string_cmp le %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.cmp lt %arg1, %arg2 : !sim.dstring
+  moore.string_cmp lt %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.cmp ge %arg1, %arg2 : !sim.dstring
+  moore.string_cmp ge %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.cmp gt %arg1, %arg2 : !sim.dstring
+  moore.string_cmp gt %arg1, %arg2 : string -> i1
+  // CHECK: sim.string.compare %arg1, %arg2
+  moore.string.compare %arg1, %arg2
+  // CHECK: [[LOWER_LHS:%.+]] = sim.string.tolower %arg1
+  // CHECK: [[LOWER_RHS:%.+]] = sim.string.tolower %arg2
+  // CHECK: sim.string.compare [[LOWER_LHS]], [[LOWER_RHS]]
+  moore.string.icompare %arg1, %arg2
+  // CHECK: sim.string.tolower %arg1
+  moore.string.tolower %arg1
+  // CHECK: sim.string.toupper %arg1
+  moore.string.toupper %arg1
+  return
+}
+
+// CHECK-LABEL: func.func @StringIndexing
+// CHECK-SAME: %arg0: !sim.dstring
+// CHECK-SAME: %arg1: i32
+func.func @StringIndexing(%arg0: !moore.string, %arg1: !moore.i32) {
+  // CHECK: sim.string.get %arg0[%arg1]
+  %0 = moore.string.get %arg0[%arg1]
+  return
+}
+
+// CHECK-LABEL func.func @QueueOperations
+func.func @QueueOperations(%arg0: !moore.i32, %arg1: !moore.i32) {
+  // CHECK: [[EMPTY:%.+]] = sim.queue.empty : <i32, 10>
+  // CHECK: [[Q:%.+]] = llhd.sig [[EMPTY]] : <!sim.queue<i32, 10>>
+  %q = moore.variable : <!moore.queue<i32, 10>>
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]] = sim.queue.push_back %arg0 into [[QR]] : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.push_back %arg0 into %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]] = sim.queue.push_front %arg0 into [[QR]] : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.push_front %arg0 into %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]], [[POPPED:%.+]] = sim.queue.pop_back from [[QR]] : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.pop_back from %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]], [[POPPED:%.+]] = sim.queue.pop_front from [[QR]] : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.pop_front from %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]] = sim.queue.delete index %arg0 of [[QR]] : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.queue.delete index %arg0 of %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]] = sim.queue.insert %arg0 into [[QR]] at %arg1 : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.queue.insert %arg0 into %q at %arg1 : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  // CHECK: [[NEWQ:%.+]] = sim.queue.set [[QR]][%arg1] = %arg0 : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.queue.set %q[%arg1] = %arg0 : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR:%.+]] = llhd.prb [[Q]]
+  %qr = moore.read %q : <!moore.queue<i32, 10>>
+
+  // CHECK: [[NEWQ:%.+]] = sim.queue.empty : <i32, 10>
+  // CHECK: llhd.drv [[Q]], [[NEWQ]]
+  moore.queue.clear %q : <!moore.queue<i32, 10>>
+
+  // CHECK: sim.queue.size [[QR]]
+  moore.builtin.size %qr : <i32, 10>
+
+  // CHECK: [[QEL:%.+]] = sim.queue.get %arg0 of [[QR]] : <i32, 10>
+  %el = moore.dyn_queue_extract %qr from %arg0 to %arg0 : <i32, 10>, i32 -> i32
+
+  // CHECK: [[NEWQ:%.+]] = sim.queue.slice [[QR]] from %arg0 to %arg1 : <i32, 10>
+  %newq = moore.dyn_queue_extract %qr from %arg0 to %arg1 : <i32, 10>, i32 -> queue<i32, 10>
+
+  // CHECK: [[DIFFB:%.+]] = sim.queue.resize [[QR]] : <i32, 10> -> <i32, 0>
+  %diffbounds = moore.queue.resize %qr : <i32, 10> -> <i32, 0>
+
+  // CHECK: [[EMPTY:%.+]] = sim.queue.empty : <i32, 10>
+  // CHECK: [[Q:%.+]] = llhd.sig [[EMPTY]] : <!sim.queue<i32, 10>>
+  %q2 = moore.variable : <!moore.queue<i32, 10>>
+
+  // CHECK: [[QR2:%.+]] = llhd.prb [[Q]]
+  %qr2 = moore.read %q2 : <!moore.queue<i32, 10>>
+
+  // CHECK: [[CMPR:%.+]] = sim.queue.cmp eq [[QR]], [[QR2]] : <i32, 10>
+  moore.queue.cmp eq %qr, %qr2 : <i32, 10>
+
+  // CHECK: [[CMPR:%.+]] = sim.queue.cmp ne [[QR]], [[QR2]] : <i32, 10>
+  moore.queue.cmp ne %qr, %qr2 : <i32, 10>
+
+  // CHECK: [[UPARR:%.+]] = hw.aggregate_constant [0 : i32, 0 : i32, 0 : i32, 0 : i32] : !hw.array<4xi32>
+  // CHECK: [[UPVAR:%.+]] = llhd.sig [[UPARR]] : <!hw.array<4xi32>>
+  %uparray = moore.variable : <!moore.uarray<4 x i32>>
+  // CHECK: [[UPR:%.+]] = llhd.prb [[UPVAR]]
+  %upr = moore.read %uparray : <!moore.uarray<4 x i32>>
+
+  // CHECK: [[LHSI:%.+]] = hw.bitcast [[UPR]] : (!hw.array<4xi32>) -> i128
+  // CHECK: [[RHSI:%.+]] = hw.bitcast [[UPR]] : (!hw.array<4xi32>) -> i128
+  // CHECK: comb.icmp eq [[LHSI]], [[RHSI]] : i128
+  moore.uarray_cmp eq %upr, %upr : !moore.uarray<4 x i32> -> i1
+
+  // CHECK: [[LHSI2:%.+]] = hw.bitcast [[UPR]] : (!hw.array<4xi32>) -> i128
+  // CHECK: [[RHSI2:%.+]] = hw.bitcast [[UPR]] : (!hw.array<4xi32>) -> i128
+  // CHECK: comb.icmp ne [[LHSI2]], [[RHSI2]] : i128
+  moore.uarray_cmp ne %upr, %upr : !moore.uarray<4 x i32> -> i1
+
+  // CHECK: [[QFROMUP:%.+]] = sim.queue.from_array [[UPR]] : !hw.array<4xi32> -> <i32, 0>
+  %2 = moore.queue.from_unpacked_array %upr : !moore.uarray<4 x i32> -> <i32, 0>
+
+  // CHECK: [[CONCAT:%.+]] = sim.queue.concat ([[QR]], [[DIFFB]]) : (!sim.queue<i32, 10>, !sim.queue<i32, 0>) <i32, 5>
+  %concatres = moore.queue.concat (%qr, %diffbounds) : (!moore.queue<i32, 10>, !moore.queue<i32, 0>) <i32, 5>
+
+  return
+}
+
+// CHECK-LABEL: func.func @AssocArrayOperations
+func.func @AssocArrayOperations(%arg0: !moore.i32, %arg1: !moore.i8) {
+  // CHECK: [[EMPTY:%.+]] = sim.assoc_array.empty : <i8, i32>
+  // CHECK: [[AA:%.+]] = llhd.sig [[EMPTY]] : <!sim.assoc_array<i8, i32>>
+  %aa = moore.variable : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR:%.+]] = llhd.prb [[AA]]
+  %aar = moore.read %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i8
+  // CHECK: [[RAW:%.+]] = sim.assoc_array.get [[AAR]][%arg0] : <i8, i32>
+  // CHECK: [[FOUND:%.+]] = sim.assoc_array.exists %arg0 in [[AAR]] : <i8, i32>
+  // CHECK: [[C0:%.+]] = hw.constant 0 : i32
+  // CHECK: [[EXISTSBIT:%.+]] = comb.icmp ne [[FOUND]], [[C0]] : i32
+  // CHECK: [[EL:%.+]] = comb.mux [[EXISTSBIT]], [[RAW]], [[ZERO]] : i8
+  %el = moore.assoc_array_extract %aar[%arg0] : <i8, i32>
+
+  // CHECK: [[AAR2:%.+]] = llhd.prb [[AA]]
+  // CHECK: [[NEWAA:%.+]] = sim.assoc_array.set [[AAR2]][%arg0] = %arg1 : <i8, i32>
+  // CHECK: llhd.drv [[AA]], [[NEWAA]]
+  moore.assoc_array.set %aa[%arg0] = %arg1 : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR3:%.+]] = llhd.prb [[AA]]
+  // CHECK: [[NEWAA2:%.+]] = sim.assoc_array.delete index %arg0 of [[AAR3]] : <i8, i32>
+  // CHECK: llhd.drv [[AA]], [[NEWAA2]]
+  moore.assoc_array.delete index %arg0 from %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[NEWAA3:%.+]] = sim.assoc_array.empty : <i8, i32>
+  // CHECK: llhd.drv [[AA]], [[NEWAA3]]
+  moore.assoc_array.clear %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR4:%.+]] = llhd.prb [[AA]]
+  // CHECK: sim.assoc_array.size [[AAR4]] : <i8, i32>
+  moore.assoc_array.size %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR5:%.+]] = llhd.prb [[AA]]
+  // CHECK: sim.assoc_array.exists %arg0 in [[AAR5]] : <i8, i32>
+  moore.assoc_array.exists %arg0 in %aa : <!moore.assoc_array<i8, i32>>
+
+  %idx = moore.variable : <i32>
+
+  // CHECK: [[AAR6:%.+]] = llhd.prb [[AA]]
+  // CHECK: sim.assoc_array.first [[AAR6]] : <i8, i32>
+  moore.assoc_array.first to %idx from %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR7:%.+]] = llhd.prb [[AA]]
+  // CHECK: sim.assoc_array.last [[AAR7]] : <i8, i32>
+  moore.assoc_array.last to %idx from %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR8:%.+]] = llhd.prb [[AA]]
+  // CHECK: [[CURIDX1:%.+]] = llhd.prb
+  // CHECK: sim.assoc_array.next [[AAR8]][[[CURIDX1]]] : <i8, i32>
+  moore.assoc_array.next to %idx from %aa : <!moore.assoc_array<i8, i32>>
+
+  // CHECK: [[AAR9:%.+]] = llhd.prb [[AA]]
+  // CHECK: [[CURIDX2:%.+]] = llhd.prb
+  // CHECK: sim.assoc_array.prev [[AAR9]][[[CURIDX2]]] : <i8, i32>
+  moore.assoc_array.prev to %idx from %aa : <!moore.assoc_array<i8, i32>>
+
+  return
+}
+
+// CHECK-LABEL: llhd.global_signal @GlobalFoo
+// CHECK-SAME: : i42 init {
+moore.global_variable @GlobalFoo : !moore.i42 init {
+  // CHECK: [[TMP:%.+]] = hw.constant 1337 : i42
+  %0 = moore.constant 1337 : i42
+  // CHECK: llhd.yield [[TMP]] : i42
+  moore.yield %0 : i42
+}
+
+// CHECK-LABEL: @GlobalFooUse
+moore.module @GlobalFooUse() {
+  // CHECK: llhd.process
+  moore.procedure initial {
+    // CHECK: [[REF:%.+]] = llhd.get_global_signal @GlobalFoo : <i42>
+    %0 = moore.get_global_variable @GlobalFoo : <i42>
+    // CHECK: [[TMP:%.+]] = llhd.prb [[REF]]
+    %1 = moore.read %0 : <i42>
+    // CHECK: llhd.drv [[REF]], [[TMP]]
+    moore.blocking_assign %0, %1 : i42
+    moore.return
+  }
+}
+
+// CHECK-LABEL: @Nets
+moore.module @Nets(out o1 : !moore.l1, out o2 : !moore.l2, out o3 : !moore.l1, out o4 : !moore.l2, out o5 : !moore.l1, out o6 : !moore.l2, out o7 : !moore.l1, out o8 : !moore.l2, out o9 : !moore.l1, out o10 : !moore.l2, out o11 : !moore.l1, out o12 : !moore.l2, out o13 : !moore.l1, out o14 : !moore.l2, out o15 : !moore.l1, out o16 : !moore.l2, out o17 : !moore.l1, out o18 : !moore.l2, out o19 : !moore.l1, out o20 : !moore.l2, out o21 : !moore.l1, out o22 : !moore.l2, out o23 : !moore.l1, out o24 : !moore.l2) {
+  // CHECK: [[N1:%.*]] = llhd.sig %false : <i1>
+  %n1 = moore.net wire : <l1>
+  // CHECK: [[C0:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N2:%.*]] = llhd.sig [[C0]] : <i2>
+  %n2 = moore.net wire : <l2>
+  // CHECK: [[N3:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n3 = moore.net tri : <l1>
+  // CHECK: [[C0_1:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N4:%.*]] = llhd.sig [[C0_1]] : <i2>
+  %n4 = moore.net tri : <l2>
+  // CHECK: [[N5:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n5 = moore.net uwire : <l1>
+  // CHECK: [[C0_2:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N6:%.*]] = llhd.sig [[C0_2]] : <i2>
+  %n6 = moore.net uwire : <l2>
+  // CHECK: [[N7:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n7 = moore.net supply0 : <l1>
+  // CHECK: [[C0_3:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N8:%.*]] = llhd.sig [[C0_3]] : <i2>
+  %n8 = moore.net supply0 : <l2>
+  // CHECK: [[N9:%.*]] = llhd.sig %true : <i1>
+  %n9 = moore.net supply1 : <l1>
+  // CHECK: [[C1:%.*]] = hw.constant -1 : i2
+  // CHECK-NEXT: [[N10:%.*]] = llhd.sig [[C1]] : <i2>
+  %n10 = moore.net supply1 : <l2>
+  // CHECK: [[N11:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n11 = moore.net tri0 : <l1>
+  // CHECK: [[C0_4:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N12:%.*]] = llhd.sig [[C0_4]] : <i2>
+  %n12 = moore.net tri0 : <l2>
+  // CHECK: [[N13:%.*]] = llhd.sig %true{{.*}} : <i1>
+  %n13 = moore.net tri1 : <l1>
+  // CHECK: [[C1_1:%.*]] = hw.constant -1 : i2
+  // CHECK-NEXT: [[N14:%.*]] = llhd.sig [[C1_1]] : <i2>
+  %n14 = moore.net tri1 : <l2>
+  // CHECK: [[N15:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n15 = moore.net wand : <l1>
+  // CHECK: [[C0_5:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N16:%.*]] = llhd.sig [[C0_5]] : <i2>
+  %n16 = moore.net wand : <l2>
+  // CHECK: [[N17:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n17 = moore.net triand : <l1>
+  // CHECK: [[C0_6:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N18:%.*]] = llhd.sig [[C0_6]] : <i2>
+  %n18 = moore.net triand : <l2>
+  // CHECK: [[N19:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n19 = moore.net wor : <l1>
+  // CHECK: [[C0_7:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N20:%.*]] = llhd.sig [[C0_7]] : <i2>
+  %n20 = moore.net wor : <l2>
+  // CHECK: [[N21:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n21 = moore.net trior : <l1>
+  // CHECK: [[C0_8:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N22:%.*]] = llhd.sig [[C0_8]] : <i2>
+  %n22 = moore.net trior : <l2>
+  // CHECK: [[N23:%.*]] = llhd.sig %false{{.*}} : <i1>
+  %n23 = moore.net trireg : <l1>
+  // CHECK: [[C0_9:%.*]] = hw.constant 0 : i2
+  // CHECK-NEXT: [[N24:%.*]] = llhd.sig [[C0_9]] : <i2>
+  %n24 = moore.net trireg : <l2>
+
+  // CHECK: llhd.prb [[N1]] : i1
+  %0 = moore.read %n1 : <l1>
+  // CHECK: llhd.prb [[N2]] : i2
+  %1 = moore.read %n2 : <l2>
+  // CHECK: llhd.prb [[N3]] : i1
+  %2 = moore.read %n3 : <l1>
+  // CHECK: llhd.prb [[N4]] : i2
+  %3 = moore.read %n4 : <l2>
+  // CHECK: llhd.prb [[N5]] : i1
+  %4 = moore.read %n5 : <l1>
+  // CHECK: llhd.prb [[N6]] : i2
+  %5 = moore.read %n6 : <l2>
+  // CHECK: llhd.prb [[N7]] : i1
+  %6 = moore.read %n7 : <l1>
+  // CHECK: llhd.prb [[N8]] : i2
+  %7 = moore.read %n8 : <l2>
+  // CHECK: llhd.prb [[N9]] : i1
+  %8 = moore.read %n9 : <l1>
+  // CHECK: llhd.prb [[N10]] : i2
+  %9 = moore.read %n10 : <l2>
+  // CHECK: llhd.prb [[N11]] : i1
+  %10 = moore.read %n11 : <l1>
+  // CHECK: llhd.prb [[N12]] : i2
+  %11 = moore.read %n12 : <l2>
+  // CHECK: llhd.prb [[N13]] : i1
+  %12 = moore.read %n13 : <l1>
+  // CHECK: llhd.prb [[N14]] : i2
+  %13 = moore.read %n14 : <l2>
+  // CHECK: llhd.prb [[N15]] : i1
+  %14 = moore.read %n15 : <l1>
+  // CHECK: llhd.prb [[N16]] : i2
+  %15 = moore.read %n16 : <l2>
+  // CHECK: llhd.prb [[N17]] : i1
+  %16 = moore.read %n17 : <l1>
+  // CHECK: llhd.prb [[N18]] : i2
+  %17 = moore.read %n18 : <l2>
+  // CHECK: llhd.prb [[N19]] : i1
+  %18 = moore.read %n19 : <l1>
+  // CHECK: llhd.prb [[N20]] : i2
+  %19 = moore.read %n20 : <l2>
+  // CHECK: llhd.prb [[N21]] : i1
+  %20 = moore.read %n21 : <l1>
+  // CHECK: llhd.prb [[N22]] : i2
+  %21 = moore.read %n22 : <l2>
+  // CHECK: llhd.prb [[N23]] : i1
+  %22 = moore.read %n23 : <l1>
+  // CHECK: llhd.prb [[N24]] : i2
+  %23 = moore.read %n24 : <l2>
+
+  moore.output %0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23 : !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2, !moore.l1, !moore.l2
+}
+
+// CHECK-LABEL: func.func @QueuePopBack
+func.func @QueuePopBack() -> !moore.i16 {
+  %q = moore.variable : <queue<i16, 0>>
+  // CHECK: [[QUEUE:%.+]], [[POPPED:%.+]] = sim.queue.pop_back from
+  // CHECK: llhd.drv %q, [[QUEUE]] after
+  %v = moore.pop_back from %q : <queue<i16, 0>>
+  // CHECK: return [[POPPED]] : i16
+  return %v : !moore.i16
+}
+
+// CHECK-LABEL: func.func @QueuePopFront
+func.func @QueuePopFront() -> !moore.i16 {
+  %q = moore.variable : <queue<i16, 0>>
+  // CHECK: [[QUEUE:%.+]], [[POPPED:%.+]] = sim.queue.pop_front from
+  // CHECK: llhd.drv %q, [[QUEUE]] after
+  %v = moore.pop_front from %q : <queue<i16, 0>>
+  // CHECK: return [[POPPED]] : i16
+  return %v : !moore.i16
+}
+
+// CHECK-LABEL: llhd.coroutine private @myTask
+// CHECK-SAME: (%arg0: !llhd.ref<i1>)
+moore.coroutine private @myTask(%arg0: !moore.ref<l1>) {
+  // CHECK: llhd.return
+  moore.return
+}
+
+// CHECK-LABEL: hw.module @CoroutineLowering
+moore.module @CoroutineLowering() {
+  %clk = moore.variable : <l1>
+  moore.procedure initial {
+    // CHECK: llhd.call_coroutine @myTask(%clk) : (!llhd.ref<i1>) -> ()
+    moore.call_coroutine @myTask(%clk) : (!moore.ref<l1>) -> ()
+    moore.return
+  }
+  moore.output
+}
+
+// CHECK-LABEL: func.func @FOpenNoMode
+func.func @FOpenNoMode(%arg0: !moore.string) {
+  // CHECK: [[FD:%.+]] = sim.sv.fopen %arg0
+  %fd = moore.builtin.fopen %arg0
+  return
+}
+
+// CHECK-LABEL: func.func @FOpenWithMode
+func.func @FOpenWithMode(%arg0: !moore.string) {
+  // CHECK: [[FD:%.+]] = sim.sv.fopen %arg0 mode = w
+  %fd = moore.builtin.fopen %arg0 mode = w
+  return
+}
+
+// CHECK-LABEL: func.func @FClose
+func.func @FClose(%arg0: !moore.i32) {
+  // CHECK: sim.sv.fclose %arg0
+  moore.builtin.fclose %arg0
+  return
+}
+
+// CHECK-LABEL: func.func @FDisplay
+func.func @FDisplay(%arg0: !moore.i32) {
+  // CHECK: [[MSG:%.+]] = sim.fmt.literal "hello"
+  %msg = moore.fmt.literal "hello"
+  // CHECK: [[STREAM:%.+]] = sim.sv.channel_to_output_stream %arg0
+  // CHECK: sim.proc.print [[MSG]] to [[STREAM]]
+  moore.builtin.fdisplay %arg0, %msg
+  return
+}
+
+// CHECK-LABEL: func.func @PlusArgs
+func.func @PlusArgs() {
+  // CHECK: sim.plusargs.test "FOO"
+  %0 = moore.builtin.plusargs_test "FOO" : i1
+  // CHECK: %{{.+}}, %{{.+}} = sim.plusargs.value "BAR=%d" : i32
+  %found, %result = moore.builtin.plusargs_value "BAR=%d" : i1, i32
+  return
+}
+
+// CHECK-LABEL: hw.module @MooreTypedArithSelect
+moore.module @MooreTypedArithSelect(in %s: i1, in %a: !moore.i8, in %b: !moore.i8, out o: !moore.i8) {
+  // CHECK-NOT: !moore.i8
+  %sel = arith.select %s, %a, %b : !moore.i8
+  moore.output %sel : !moore.i8
+}
+
+// CHECK-LABEL: func.func @FFlushNoArg
+func.func @FFlushNoArg() {
+  // CHECK: sim.sv.fflush_all
+  moore.builtin.fflush
+  return
+}
+
+// CHECK-LABEL: func.func @FFlushWithArg
+func.func @FFlushWithArg(%arg0: !moore.i32) {
+  // CHECK: [[STREAM:%.+]] = sim.sv.channel_to_output_stream %arg0
+  // CHECK-NEXT: sim.flush [[STREAM]]
+  moore.builtin.fflush %arg0
+  return
+}
+
+// CHECK-LABEL: hw.module @ReadMem
+moore.module @ReadMem() {
+  %mem = moore.variable : <uarray<256 x l8>>
+  %mem3 = moore.variable : <uarray<3 x uarray<5 x uarray<4 x l32>>>>
+  %qmem = moore.variable : <queue<l8, 0>>
+  %emem = moore.variable : <uarray<8 x l2>>
+  moore.procedure initial {
+    %0 = moore.constant_string "mem.data" : i64
+    %1 = moore.int_to_string %0 : i64
+    %start = moore.constant 16 : i32
+    %finish = moore.constant 128 : i32
+    // CHECK: [[M1:%.+]] = llhd.prb %mem
+    // CHECK: [[L1:%.+]] = sim.sv.readmem %{{.+}}, [[M1]] {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !hw.array<256xi8>
+    // CHECK: llhd.drv %mem, [[L1]] after %{{.+}}
+    moore.builtin.readmem hex %1, %mem {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !moore.ref<uarray<256 x l8>>
+    // CHECK: [[M2:%.+]] = llhd.prb %mem
+    // CHECK: [[L2:%.+]] = sim.sv.readmem %{{.+}}, [[M2]] start = %{{.+}} {dimDescending = array<i1: false>, dimLows = array<i64: 1>, isBinary = true} : !hw.array<256xi8>
+    // CHECK: llhd.drv %mem, [[L2]] after %{{.+}}
+    moore.builtin.readmem bin %1, %mem start = %start {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !moore.ref<uarray<256 x l8>>
+    // CHECK: [[M3:%.+]] = llhd.prb %mem
+    // CHECK: [[L3:%.+]] = sim.sv.readmem %{{.+}}, [[M3]] start = %{{.+}} finish = %{{.+}} {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !hw.array<256xi8>
+    // CHECK: llhd.drv %mem, [[L3]] after %{{.+}}
+    moore.builtin.readmem hex %1, %mem start = %start finish = %finish {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !moore.ref<uarray<256 x l8>>
+    // CHECK: [[M4:%.+]] = llhd.prb %mem
+    // CHECK: [[L4:%.+]] = sim.sv.readmem %{{.+}}, [[M4]] slice[%{{.+}}, %{{.+}}] {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !hw.array<256xi8>
+    // CHECK: llhd.drv %mem, [[L4]] after %{{.+}}
+    moore.builtin.readmem hex %1, %mem slice[%start, %finish] {dimDescending = array<i1: false>, dimLows = array<i64: 1>} : !moore.ref<uarray<256 x l8>>
+    // CHECK: [[M5:%.+]] = llhd.prb %mem3
+    // CHECK: [[L5:%.+]] = sim.sv.readmem %{{.+}}, [[M5]] {dimDescending = array<i1: false, false, false>, dimLows = array<i64: 0, 0, 5>} : !hw.array<3xarray<5xarray<4xi32>>>
+    // CHECK: llhd.drv %mem3, [[L5]] after %{{.+}}
+    moore.builtin.readmem hex %1, %mem3 {dimDescending = array<i1: false, false, false>, dimLows = array<i64: 0, 0, 5>} : !moore.ref<uarray<3 x uarray<5 x uarray<4 x l32>>>>
+    // CHECK: [[M6:%.+]] = llhd.prb %qmem
+    // CHECK: [[L6:%.+]] = sim.sv.readmem %{{.+}}, [[M6]] {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !sim.queue<i8, 0>
+    // CHECK: llhd.drv %qmem, [[L6]] after %{{.+}}
+    moore.builtin.readmem hex %1, %qmem {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<queue<l8, 0>>
+    // CHECK: [[M7:%.+]] = llhd.prb %emem
+    // CHECK: [[L7:%.+]] = sim.sv.readmem %{{.+}}, [[M7]] {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !hw.array<8xi2>
+    // CHECK: llhd.drv %emem, [[L7]] after %{{.+}}
+    moore.builtin.readmem hex %1, %emem {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !moore.ref<uarray<8 x l2>>
+    moore.return
+  }
+  moore.output
+}
+
+// CHECK-LABEL: hw.module @StringArrayVariable
+moore.module @StringArrayVariable() {
+  // CHECK-NEXT: [[ZERO:%.+]] = sim.string.literal ""
+  // CHECK-NEXT: [[INIT:%.+]] = hw.array_create [[ZERO]], [[ZERO]] : !sim.dstring
+  // CHECK-NEXT: [[SIG:%.+]] = llhd.sig [[INIT]] : <!hw.array<2x!sim.dstring>>
+  %names = moore.variable : <uarray<2 x string>>
+
+  // CHECK-NEXT: llhd.process
+  moore.procedure initial {
+    // CHECK-NEXT: [[LIT:%.+]] = hw.constant {{.*}} : i32
+    %0 = moore.constant_string "zero" : i32
+    // CHECK-NEXT: [[STR:%.+]] = sim.string.int_to_string [[LIT]] : i32
+    %1 = moore.int_to_string %0 : i32
+    // CHECK-NEXT: [[IDX:%.+]] = hw.constant false
+    // CHECK-NEXT: [[ELEM:%.+]] = llhd.sig.array_get [[SIG]]{{\[}}[[IDX]]{{\]}} : <!hw.array<2x!sim.dstring>>
+    %ref = moore.extract_ref %names from 0 : !moore.ref<!moore.uarray<2 x string>> -> !moore.ref<!moore.string>
+    // CHECK-NEXT: [[TIME:%.+]] = llhd.constant_time <0ns, 0d, 1e>
+    // CHECK-NEXT: llhd.drv [[ELEM]], [[STR]] after [[TIME]] : !sim.dstring
+    moore.blocking_assign %ref, %1 : string
+
+    // CHECK-NEXT: [[READ:%.+]] = llhd.prb [[ELEM]] : !sim.dstring
+    %2 = moore.read %ref : <string>
+    // CHECK-NEXT: [[FMT:%.+]] = sim.fmt.string [[READ]] : !sim.dstring
+    %3 = moore.fmt.string %2
+    // CHECK-NEXT: sim.proc.print [[FMT]]
+    moore.builtin.display %3
+    // CHECK-NEXT: llhd.halt
+    moore.return
+  }
+}
+
+// CHECK-LABEL: func.func @UArrayCmpElementFallback
+func.func @UArrayCmpElementFallback(
+  %s1: !moore.uarray<2 x string>, %s2: !moore.uarray<2 x string>,
+  %q1: !moore.uarray<2 x queue<i32, 0>>, %q2: !moore.uarray<2 x queue<i32, 0>>,
+  %a1: !moore.uarray<2 x assoc_array<i32, string>>,
+  %a2: !moore.uarray<2 x assoc_array<i32, string>>,
+  %r1: !moore.uarray<2 x f64>, %r2: !moore.uarray<2 x f64>) {
+
+  // CHECK: arith.cmpf oeq, %{{.+}}, %{{.+}} : f64
+  // CHECK: arith.cmpf oeq, %{{.+}}, %{{.+}} : f64
+  // CHECK: comb.and bin %{{.+}}, %{{.+}} : i1
+  %0 = moore.uarray_cmp eq %r1, %r2 : !moore.uarray<2 x f64> -> i1
+
+  // CHECK: [[SL0:%.+]] = hw.array_get %{{.+}}[%{{.+}}] : !hw.array<2x!sim.dstring>
+  // CHECK: [[SR0:%.+]] = hw.array_get %{{.+}}[%{{.+}}] : !hw.array<2x!sim.dstring>
+  // CHECK: [[SEQ0:%.+]] = sim.string.cmp eq [[SL0]], [[SR0]] : !sim.dstring
+  // CHECK: [[SL1:%.+]] = hw.array_get %{{.+}}[%{{.+}}] : !hw.array<2x!sim.dstring>
+  // CHECK: [[SR1:%.+]] = hw.array_get %{{.+}}[%{{.+}}] : !hw.array<2x!sim.dstring>
+  // CHECK: [[SEQ1:%.+]] = sim.string.cmp eq [[SL1]], [[SR1]] : !sim.dstring
+  // CHECK: comb.and bin [[SEQ0]], [[SEQ1]] : i1
+  %1 = moore.uarray_cmp eq %s1, %s2 : !moore.uarray<2 x string> -> i1
+
+  // CHECK: sim.string.cmp ne %{{.+}}, %{{.+}} : !sim.dstring
+  // CHECK: sim.string.cmp ne %{{.+}}, %{{.+}} : !sim.dstring
+  // CHECK: comb.or bin %{{.+}}, %{{.+}} : i1
+  %2 = moore.uarray_cmp ne %s1, %s2 : !moore.uarray<2 x string> -> i1
+
+  // CHECK: sim.queue.cmp eq %{{.+}}, %{{.+}} : <i32, 0>
+  // CHECK: sim.queue.cmp eq %{{.+}}, %{{.+}} : <i32, 0>
+  // CHECK: comb.and bin %{{.+}}, %{{.+}} : i1
+  %3 = moore.uarray_cmp eq %q1, %q2 : !moore.uarray<2 x queue<i32, 0>> -> i1
+
+  // CHECK: sim.assoc_array.cmp eq %{{.+}}, %{{.+}}
+  // CHECK: sim.assoc_array.cmp eq %{{.+}}, %{{.+}}
+  // CHECK: comb.and bin %{{.+}}, %{{.+}} : i1
+  %4 = moore.uarray_cmp eq %a1, %a2 : !moore.uarray<2 x assoc_array<i32, string>> -> i1
+
+  func.return
+}
+
+// CHECK-LABEL: hw.module @ModuleWithAttrs() attributes {sv.attributes = [#sv.attribute<"flag_attr">, #sv.attribute<"str_attr" = "\22hello\22">, #sv.attribute<"int_attr" = "42">]}
+moore.module @ModuleWithAttrs() attributes {sv.attributes = [#sv.attribute<"flag_attr">, #sv.attribute<"str_attr" = "\22hello\22">, #sv.attribute<"int_attr" = "42">]} {
+  moore.output
 }

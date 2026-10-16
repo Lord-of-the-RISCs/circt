@@ -13,8 +13,11 @@
 #ifndef CIRCT_DIALECT_FIRRTL_FIRRTLUTILS_H
 #define CIRCT_DIALECT_FIRRTL_FIRRTLUTILS_H
 
+#include "circt/Dialect/FIRRTL/FIRRTLInstanceGraph.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include <optional>
 
 namespace circt {
 namespace hw {
@@ -23,8 +26,13 @@ struct InnerSymbolNamespace;
 
 namespace firrtl {
 /// Emit a connect between two values.
-void emitConnect(OpBuilder &builder, Location loc, Value lhs, Value rhs);
-void emitConnect(ImplicitLocOpBuilder &builder, Value lhs, Value rhs);
+void emitConnect(OpBuilder &builder, Location loc, Value lhs, Value rhs,
+                 bool warnOnTruncation = false);
+void emitConnect(ImplicitLocOpBuilder &builder, Value lhs, Value rhs,
+                 bool warnOnTruncation = false);
+void emitConnect(ImplicitLocOpBuilder &builder, Value lhs, Value rhs,
+                 llvm::function_ref<Location()> getDiagLoc,
+                 bool warnOnTruncation = false);
 
 /// Utiility for generating a constant attribute.
 IntegerAttr getIntAttr(Type type, const APInt &value);
@@ -34,6 +42,11 @@ IntegerAttr getIntZerosAttr(Type type);
 
 /// Utility for generating a constant all ones attribute.
 IntegerAttr getIntOnesAttr(Type type);
+
+/// Return true if replacing a register carrying the time-zero `initial` value
+/// with `foldedValue` does not change the register's time-zero behavior.
+bool preservesInitial(IntegerAttr initial,
+                      std::optional<APInt> foldedValue = std::nullopt);
 
 /// Return the single assignment to a Property value.
 PropAssignOp getPropertyAssignment(FIRRTLPropertyValue value);
@@ -51,6 +64,45 @@ Value getValueSource(Value val, bool lookThroughWires, bool lookThroughNodes,
 /// assumes a single driver and should only be run after `ExpandWhens`.
 Value getModuleScopedDriver(Value val, bool lookThroughWires,
                             bool lookThroughNodes, bool lookThroughCasts);
+
+//===----------------------------------------------------------------------===//
+// TieOffCache
+//===----------------------------------------------------------------------===//
+
+/// Helper class to cache tie-off values for different FIRRTL types.
+/// This avoids creating duplicate InvalidValueOp or UnknownValueOp for the
+/// same type.
+class TieOffCache {
+public:
+  TieOffCache(ImplicitLocOpBuilder &builder) : builder(builder) {}
+
+  /// Get or create an UnknownValueOp for the given property type.
+  Value getUnknown(PropertyType type);
+
+private:
+  ImplicitLocOpBuilder &builder;
+  SmallDenseMap<Type, Value, 8> cache;
+};
+
+// Instance choice option case macro name utilities.
+class InstanceChoiceMacroTable {
+public:
+  InstanceChoiceMacroTable(Operation *op);
+
+  // Get the macro for an option case. Return null if it doesn't exist.
+  FlatSymbolRefAttr getMacro(StringAttr optionName, StringAttr caseName) const;
+
+  // Get all option/case pairs in the IR occurrence order.
+  auto getKeys() const { return cache.keys(); }
+
+private:
+  // Option/Case -> Macro Symbol
+  llvm::MapVector<std::pair<StringAttr, StringAttr>, FlatSymbolRefAttr> cache;
+};
+
+//===----------------------------------------------------------------------===//
+// Template utilities
+//===----------------------------------------------------------------------===//
 
 /// Return true if a value is module-scoped driven by a value of a specific
 /// type.
@@ -282,12 +334,22 @@ std::pair<bool, std::optional<mlir::LocationAttr>> maybeStringToLocation(
     StringRef spelling, bool skipParsing, StringAttr &locatorFilenameCache,
     FileLineColLoc &fileLineColLocCache, MLIRContext *context);
 
-//===----------------------------------------------------------------------===//
-// File utilities
-//===----------------------------------------------------------------------===//
-
-/// Truncate `a` to the common prefix of `a` and `b`.
-void makeCommonPrefix(SmallString<64> &a, StringRef b);
+// Parse a format string and build operations for FIRRTL "special"
+// substitutions.
+//
+// This function handles:
+// - percent format strings (%b, %d, %x, %c, %%)
+// - special format strings ({{SimulationTime}}, {{HierarchicalModuleName}})
+//
+// The formatStringResult output parameter is set to the validated format
+// string. The operands output parameter is set to the list of actual operands
+// (including special ops created for {{...}} substitutions).
+mlir::ParseResult
+parseFormatString(mlir::OpBuilder &builder, mlir::Location loc,
+                  llvm::StringRef formatString,
+                  llvm::ArrayRef<mlir::Value> specOperands,
+                  mlir::StringAttr &formatStringResult,
+                  llvm::SmallVectorImpl<mlir::Value> &operands);
 
 //===----------------------------------------------------------------------===//
 // Object related utilities
