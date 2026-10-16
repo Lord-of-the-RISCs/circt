@@ -185,13 +185,17 @@ add_custom_target(circt-doc)
 # Umbrella target that builds all C API bindings.
 add_custom_target(circt-capi)
 
-# Add MLIR and LLVM headers to the include path
+# LLVM installation prefixes may contain headers from an older CIRCT install.
+# Prefer this checkout's source and generated headers so the library is built
+# with the same declarations that it installs.
+include_directories(BEFORE
+  ${CIRCT_MAIN_INCLUDE_DIR}
+  ${CIRCT_INCLUDE_DIR}
+)
+
+# Add MLIR and LLVM headers to the include path.
 include_directories(${LLVM_INCLUDE_DIRS})
 include_directories(${MLIR_INCLUDE_DIRS})
-
-# Add CIRCT files to the include path
-include_directories(${CIRCT_MAIN_INCLUDE_DIR})
-include_directories(${CIRCT_INCLUDE_DIR})
 
 # Set the release tag.
 option(CIRCT_RELEASE_TAG_ENABLED "Emit the release tag to output." OFF)

@@ -1,5 +1,6 @@
 add_circt_conversion_library(CIRCTHWToBTOR2
   HWToBTOR2.cpp
+  PrepareMemoriesForBTOR2.cpp
 
   DEPENDS
   CIRCTConversionPassIncGen

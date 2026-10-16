@@ -39,3 +39,9 @@ hw.module @nullary_variadic() {
   "comb.concat"() : () -> (i0)
 }
 
+// -----
+
+hw.module @unprepared_memory() {
+  // expected-error @below {{requires --prepare-memories-for-btor2=mode=array before BTOR2 conversion}}
+  %mem = seq.firmem 0, 1, old, port_order : <4 x 8>
+}

@@ -589,6 +589,24 @@ def LowerHWToSV : Pass<"lower-hw-to-sv", "hw::HWModuleOp"> {
 // HWToBTOR2
 //===----------------------------------------------------------------------===//
 
+def PrepareMemoriesForBTOR2 : Pass<"prepare-memories-for-btor2", "mlir::ModuleOp"> {
+  let summary = "Prepare memories for BTOR2 conversion";
+  let description = [{
+    This pass gives formal flows an explicit memory modeling policy immediately
+    before BTOR2 emission. The `ports` mode externalizes memory commands and
+    responses on the top-level module, `register-bank` expands memory state into
+    scalar registers and address-selection logic, and `array` retains validated
+    `seq.firmem` operations for native BTOR2 array-sort emission.
+  }];
+  let options = [
+    Option<"mode", "mode", "std::string", "\"array\"",
+           "Memory model: ports, register-bank, or array">
+  ];
+  let constructor = "circt::createPrepareMemoriesForBTOR2Pass()";
+  let dependentDialects = ["hw::HWDialect", "comb::CombDialect",
+                           "seq::SeqDialect"];
+}
+
 def ConvertHWToBTOR2 : Pass<"convert-hw-to-btor2", "mlir::ModuleOp"> {
   let summary = "Convert HW to BTOR2";
   let description = [{

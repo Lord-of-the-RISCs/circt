@@ -72,6 +72,9 @@ private:
   // This is used in order to guarantee that sorts are unique and to allow for
   // instructions to reference the given sorts (key: width, value: LID)
   DenseMap<size_t, size_t> sortToLIDMap;
+  // Array sorts are keyed by index and element sort identity, not by a
+  // flattened aggregate width.
+  DenseMap<std::pair<size_t, size_t>, size_t> arraySortToLIDMap;
   // Keeps track of {constant, width} -> LID mappings
   // This is used in order to avoid duplicating constant declarations
   // in the output btor2. It is also useful when tracking
@@ -92,6 +95,9 @@ private:
   // This is necessary, as we need to wait for the `next` operation to
   // have been converted to btor2 before we can emit the transition.
   SmallVector<Operation *> regOps;
+  SmallVector<seq::FirMemOp> memoryOps;
+  DenseMap<Operation *, size_t> memoryArraySortLIDs;
+  DenseMap<Operation *, size_t> memoryElementSortLIDs;
 
   // Used to perform a DFS search through the module to declare all operands
   // before they are used
@@ -208,6 +214,23 @@ private:
     os << sortlid << " "
        << "sort"
        << " " << type << " " << width << "\n";
+  }
+
+  // Generate or reuse a BTOR2 array sort.
+  size_t requireArraySort(size_t indexWidth, size_t elementWidth) {
+    genSort("bitvec", indexWidth);
+    genSort("bitvec", elementWidth);
+    size_t indexSortLID = sortToLIDMap.at(indexWidth);
+    size_t elementSortLID = sortToLIDMap.at(elementWidth);
+    auto key = std::make_pair(indexSortLID, elementSortLID);
+    if (auto it = arraySortToLIDMap.find(key);
+        it != arraySortToLIDMap.end())
+      return it->second;
+    size_t sortLID = lid++;
+    arraySortToLIDMap[key] = sortLID;
+    os << sortLID << " sort array " << indexSortLID << " " << elementSortLID
+       << "\n";
+    return sortLID;
   }
 
   // Generates an input declaration given a sort lid and a name.
@@ -536,6 +559,18 @@ private:
        << " " << sid << " " << name << "\n";
   }
 
+  // Generate state whose sort is not representable by one scalar width.
+  void genStateWithSort(Operation *srcop, size_t sortLID, StringRef name) {
+    size_t opLID = getOpLID(srcop);
+    os << opLID << " state " << sortLID << " " << name << "\n";
+  }
+
+  // Generate a transition using explicit state, sort, and next-expression LIDs.
+  void genNextWithSort(Operation *state, size_t sortLID, size_t nextLID) {
+    os << lid++ << " next " << sortLID << " " << getOpLID(state) << " "
+       << nextLID << "\n";
+  }
+
   // Generates a next instruction, given a width, a state LID, and a next
   // value LID
   void genNext(Value next, Operation *reg, int64_t width) {
@@ -659,6 +694,50 @@ private:
 
     // Finally generate the next statement
     genNext(next, op, width);
+  }
+
+  // Compose writes in block order and emit one array-state transition.
+  void finalizeMemoryVisit(seq::FirMemOp memory) {
+    auto arraySortLID = memoryArraySortLIDs.at(memory.getOperation());
+    auto elementSortLID = memoryElementSortLIDs.at(memory.getOperation());
+    size_t currentArrayLID = getOpLID(memory.getOperation());
+
+    for (Operation &operation : *memory->getBlock()) {
+      auto write = dyn_cast<seq::FirMemWriteOp>(operation);
+      if (!write || write.getMemory() != memory.getMemory())
+        continue;
+      size_t addressLID = getOpLID(write.getAddress());
+      size_t dataLID = getOpLID(write.getData());
+      if (addressLID == noLID || dataLID == noLID) {
+        write.emitOpError("has an operand that was not emitted to BTOR2");
+        signalPassFailure();
+        return;
+      }
+      if (auto enable = write.getEnable()) {
+        size_t enableLID = getOpLID(enable);
+        if (enableLID == noLID) {
+          write.emitOpError("has an enable that was not emitted to BTOR2");
+          signalPassFailure();
+          return;
+        }
+        // A disabled write writes back the current element. This is equivalent
+        // to leaving the array unchanged and avoids an array-valued ite.
+        size_t oldElementLID = lid++;
+        os << oldElementLID << " read " << elementSortLID << " "
+           << currentArrayLID << " " << addressLID << "\n";
+        size_t enabledDataLID = lid++;
+        os << enabledDataLID << " ite " << elementSortLID << " " << enableLID
+           << " " << dataLID << " " << oldElementLID << "\n";
+        dataLID = enabledDataLID;
+      }
+      size_t updatedArrayLID = lid++;
+      os << updatedArrayLID << " write " << arraySortLID << " "
+         << currentArrayLID << " " << addressLID << " " << dataLID << "\n";
+      currentArrayLID = updatedArrayLID;
+    }
+    // Read-only memories stutter explicitly instead of becoming unconstrained
+    // after the initial state.
+    genNextWithSort(memory.getOperation(), arraySortLID, currentArrayLID);
   }
 
 public:
@@ -953,8 +1032,54 @@ public:
     // like all operations relating to memories and CompRegs
     TypeSwitch<Operation *, void>(op)
         .Case<seq::FirRegOp, seq::CompRegOp>([&](auto expr) { visit(expr); })
+        .Case<seq::FirMemOp>([&](auto expr) { visit(expr); })
+        .Case<seq::FirMemReadOp>([&](auto expr) { visit(expr); })
+        .Case<seq::FirMemWriteOp>([&](auto expr) { visit(expr); })
         .Default([&](auto expr) { visitUnsupportedOp(op); });
   }
+
+  // Prepared firmem declarations become BTOR2 array-valued state.
+  void visit(seq::FirMemOp memory) {
+    if (!memory->hasAttr("circt.btor2.prepared_array")) {
+      memory.emitOpError(
+          "requires --prepare-memories-for-btor2=mode=array before BTOR2 "
+          "conversion");
+      signalPassFailure();
+      return;
+    }
+    auto type = memory.getMemory().getType();
+    size_t indexWidth = std::max(1U, llvm::Log2_64_Ceil(type.getDepth()));
+    size_t elementWidth = std::max(1U, type.getWidth());
+    size_t arraySortLID = requireArraySort(indexWidth, elementWidth);
+    memoryArraySortLIDs[memory.getOperation()] = arraySortLID;
+    memoryElementSortLIDs[memory.getOperation()] =
+        sortToLIDMap.at(elementWidth);
+    StringRef name = memory.getName().value_or("memory");
+    genStateWithSort(memory.getOperation(), arraySortLID, name);
+    memoryOps.push_back(memory);
+  }
+
+  // Zero-latency old-data reads observe the current array state.
+  void visit(seq::FirMemReadOp read) {
+    auto memory = read.getMemory().getDefiningOp<seq::FirMemOp>();
+    if (!memory) {
+      read.emitOpError("does not reference a seq.firmem declaration");
+      signalPassFailure();
+      return;
+    }
+    size_t elementSortLID = memoryElementSortLIDs.at(memory.getOperation());
+    size_t addressLID = getOpLID(read.getAddress());
+    if (addressLID == noLID) {
+      read.emitOpError("has an address that was not emitted to BTOR2");
+      signalPassFailure();
+      return;
+    }
+    os << getOpLID(read.getOperation()) << " read " << elementSortLID << " "
+       << getOpLID(memory.getOperation()) << " " << addressLID << "\n";
+  }
+
+  // Writes are emitted during memory finalization to preserve block order.
+  void visit(seq::FirMemWriteOp write) {}
 
   // Firrtl registers generate a state instruction
   // The final update is also used to generate a set of next btor
@@ -1072,6 +1197,10 @@ void ConvertHWToBTOR2Pass::runOnOperation() {
             visit(reg);
             handledOps.insert(op);
           })
+          .Case<seq::FirMemOp>([&](auto memory) {
+            visit(memory);
+            handledOps.insert(op);
+          })
           .Default([&](auto expr) {});
     });
 
@@ -1125,13 +1254,19 @@ void ConvertHWToBTOR2Pass::runOnOperation() {
     for (size_t i = 0; i < regOps.size(); ++i) {
       finalizeRegVisit(regOps[i]);
     }
+    for (auto memory : memoryOps)
+      finalizeMemoryVisit(memory);
   });
   // Clear data structures to allow for pass reuse
   sortToLIDMap.clear();
+  arraySortToLIDMap.clear();
   constToLIDMap.clear();
   opLIDMap.clear();
   inputLIDs.clear();
   regOps.clear();
+  memoryOps.clear();
+  memoryArraySortLIDs.clear();
+  memoryElementSortLIDs.clear();
   handledOps.clear();
   worklist.clear();
 }
