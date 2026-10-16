@@ -38,6 +38,30 @@ def AffineToLoopSchedule : Pass<"convert-affine-to-loopschedule", "mlir::func::F
 }
 
 //===----------------------------------------------------------------------===//
+// AXI4ToHW
+//===----------------------------------------------------------------------===//
+
+def AXI4ToHW : Pass<"lower-axi4-to-hw", "mlir::ModuleOp"> {
+  let summary = "Lower the AXI4 network dialect to HW";
+  let description = [{
+    Converts an AXI4 network specification into a concrete RTL description,
+    lowering every `!axi4.port` to the HW expression of an AXI4 interface used
+    by `axi4.channel_structs_to_port`: a `hw.struct` payload per channel plus
+    scalar valid and ready signals. Module interfaces carrying `!axi4.port`
+    ports are rewritten in terms of those signals, as are the instances of
+    those modules.
+
+    Crossbars become instances of generic external modules, optionally wrapping
+    a concrete implementation from the PULP Platform AXI library.
+
+    Abstract endpoints are currently unsupported for lowering.
+  }];
+
+  let dependentDialects = ["circt::hw::HWDialect", "circt::seq::SeqDialect",
+                           "circt::sv::SVDialect"];
+}
+
+//===----------------------------------------------------------------------===//
 // ExportVerilog and ExportSplitVerilog
 //===----------------------------------------------------------------------===//
 
@@ -65,18 +89,6 @@ def LegalizeAnonEnums : Pass<"legalize-anon-enums", "mlir::ModuleOp"> {
   }];
   let dependentDialects = [
     "circt::sv::SVDialect", "circt::comb::CombDialect", "circt::hw::HWDialect"
-  ];
-}
-
-def HWLowerInstanceChoices : Pass<"hw-lower-instance-choices",
-                                  "mlir::ModuleOp"> {
-  let summary = "Prepare the collateral for instance choice emission";
-  let description = [{
-    This pass runs as part of verilog emission.
-    It introduces the macros & file lists to which instance choices lower to.
-  }];
-  let dependentDialects = [
-    "circt::sv::SVDialect", "circt::hw::HWDialect"
   ];
 }
 
@@ -386,6 +398,46 @@ def ConvertFSMToSV : Pass<"convert-fsm-to-sv", "mlir::ModuleOp"> {
 }
 
 //===----------------------------------------------------------------------===//
+// FSMToSMT
+//===----------------------------------------------------------------------===//
+
+def ConvertFSMToSMT : Pass<"convert-fsm-to-smt", "mlir::ModuleOp"> {
+  let summary = "Converts FSMs to SMT models that can be used to check" 
+    "safety properties";
+  let constructor = "circt::createConvertFSMToSMTPass()";
+  let dependentDialects = ["circt::comb::CombDialect", "mlir::smt::SMTDialect",
+                           "circt::verif::VerifDialect"];
+  let options = [Option<"withTime", "with-time", "bool", "false",
+                        "Whether to include a time parameter in the predicates"
+                        "created to represent states">,
+                  Option<"timeWidth", "time-width", "int", "8",
+                        "Bitwidth of time parameter">,
+  ];
+}
+
+//===----------------------------------------------------------------------===//
+// CoreToFSM
+//===----------------------------------------------------------------------===//
+
+
+def ConvertCoreToFSM : Pass<"convert-core-to-fsm", "mlir::ModuleOp"> {
+  let summary = "Convert Core to FSM";
+  let description = [{
+    This pass extracts FSM structure from an RTL netlist. State registers
+    can be specified explicitly via the `state-regs` option, or they will
+    be inferred as registers whose names contain "state".
+  }];
+  let dependentDialects = ["circt::hw::HWDialect", "circt::comb::CombDialect",
+                           "circt::seq::SeqDialect", "circt::fsm::FSMDialect"];
+  let options = [
+    ListOption<"stateRegs", "state-regs", "std::string",
+               "Comma-separated list of names of registers to use as state"
+               "registers. If not specified, registers with names containing"
+               "'state' are used.">
+  ];
+}
+
+//===----------------------------------------------------------------------===//
 // FIRRTLToHW
 //===----------------------------------------------------------------------===//
 
@@ -410,6 +462,9 @@ def LowerFIRRTLToHW : Pass<"lower-firrtl-to-hw", "mlir::ModuleOp"> {
     Option<"enableAnnotationWarning", "warn-on-unprocessed-annotations",
            "bool", "false",
     "Emit warnings on unprocessed annotations during lower-to-hw pass">,
+    Option<"lowerToCore", "lower-to-core", "bool", "false",
+           "Prefer core dialects over direct SV lowering for FIRRTL "
+           "verification and printf operations">,
     Option<"verificationFlavor", "verification-flavor",
            "circt::firrtl::VerificationFlavor",
            "circt::firrtl::VerificationFlavor::None",
@@ -422,8 +477,7 @@ def LowerFIRRTLToHW : Pass<"lower-firrtl-to-hw", "mlir::ModuleOp"> {
             clEnumValN(circt::firrtl::VerificationFlavor::Immediate,
               "immediate", "Use immediate verif statements"),
             clEnumValN(circt::firrtl::VerificationFlavor::SVA, "sva", "Use SVA")
-          )}]
-           >
+          )}]>
   ];
 }
 
@@ -507,6 +561,7 @@ def ConvertMooreToCore : Pass<"convert-moore-to-core", "mlir::ModuleOp"> {
     "mlir::scf::SCFDialect",
     "mlir::math::MathDialect",
     "mlir::LLVM::LLVMDialect",
+    "mlir::ub::UBDialect",
     "sim::SimDialect",
     "verif::VerifDialect",
   ];
@@ -616,6 +671,11 @@ def ConvertHWToBTOR2 : Pass<"convert-hw-to-btor2", "mlir::ModuleOp"> {
   let constructor = "circt::createConvertHWToBTOR2Pass()";
   let dependentDialects = ["hw::HWDialect", "sv::SVDialect", "comb::CombDialect",
                            "seq::SeqDialect"];
+  let options =
+    [Option<"assumeInitReset", "assume-init-reset", "bool", "false",
+            "Assume registers have been reset (i.e., initialize them to their"
+            "reset value)">];
+
 }
 
 //===----------------------------------------------------------------------===//
@@ -625,8 +685,8 @@ def ConvertHWToBTOR2 : Pass<"convert-hw-to-btor2", "mlir::ModuleOp"> {
 def LowerLTLToCore : Pass<"lower-ltl-to-core", "hw::HWModuleOp"> {
   let summary = "Convert LTL and Verif to Core";
   let description = [{
-    This pass converts ltl and verif operations to core ones. This can be done directly
-    without going through FSM if we're only working with overlapping properties (no delays).
+    This pass converts LTL and Verif operations that can be expressed with Core
+    operations. Other LTL operations are left for downstream backends.
   }];
   let constructor = "circt::createLowerLTLToCorePass()";
   let dependentDialects = [
@@ -740,7 +800,8 @@ def ConvertVerifToSMT : Pass<"convert-verif-to-smt", "mlir::ModuleOp"> {
     "mlir::smt::SMTDialect",
     "mlir::arith::ArithDialect",
     "mlir::scf::SCFDialect",
-    "mlir::func::FuncDialect"
+    "mlir::func::FuncDialect",
+    "verif::VerifDialect"
   ];
   let options = [
     Option<"risingClocksOnly", "rising-clocks-only", "bool",
@@ -774,12 +835,17 @@ def LowerSMTToZ3LLVM : Pass<"lower-smt-to-z3-llvm", "mlir::ModuleOp"> {
   let summary = "Lower the SMT dialect to LLVM IR calling the Z3 API";
   let dependentDialects = [
     "mlir::smt::SMTDialect", "mlir::LLVM::LLVMDialect", "mlir::scf::SCFDialect",
-    "mlir::cf::ControlFlowDialect", "mlir::func::FuncDialect"
+    "mlir::cf::ControlFlowDialect", "mlir::func::FuncDialect",
+    "verif::VerifDialect"
   ];
   let options = [
     Option<"debug", "debug", "bool", "false",
            "Insert additional printf calls printing the solver's state to "
            "stdout (e.g. at check-sat operations) for debugging purposes">,
+    Option<"printOnlyFirstCounterexample", "print-only-first-counterexample",
+           "bool", "true",
+           "Suppress counterexample printing after the first successfully "
+           "printed model in each solver invocation">,
   ];
 }
 
@@ -803,7 +869,10 @@ def LowerSeqToSV: Pass<"lower-seq-to-sv",  "mlir::ModuleOp"> {
     Option<"emitSeparateAlwaysBlocks", "emit-separate-always-blocks", "bool", "false",
            "Emit assigments to registers in separate always blocks">,
     Option<"lowerToAlwaysFF", "lower-to-always-ff", "bool", "true",
-           "Place assignments to registers into `always_ff` blocks if possible">
+           "Place assignments to registers into `always_ff` blocks if possible">,
+    Option<"emitPresetAsInlineInit", "emit-preset-as-inline-init", "bool", "true",
+           "Emit register preset values as inline `sv.reg` initializers instead "
+           "of a guarded `initial` block">
   ];
   let statistics = [
     Statistic<"numSubaccessRestored", "num-subaccess-restored",
@@ -815,6 +884,37 @@ def LowerFirMem : Pass<"lower-seq-firmem", "mlir::ModuleOp"> {
   let summary = "Lower seq.firmem ops to instances of hw.module.generated ops";
   let constructor = "circt::createLowerFirMemPass()";
   let dependentDialects = ["circt::hw::HWDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// ConvertProbeToSV
+//===----------------------------------------------------------------------===//
+
+def LowerProbeToSV : Pass<"lower-probe-to-sv", "mlir::ModuleOp"> {
+  let summary = "Lower read-only Probe handles to SV cross-module references";
+  let description = [{
+    This pass lowers supported `probe.read` operations to an `sv.xmr.ref`
+    through an `hw.hierpath`, followed by `sv.read_inout`. It materializes
+    anonymous observed values as symbol-bearing `hw.wire` operations and
+    removes Probe output ports and their corresponding instance results after
+    resolving all reads.
+
+    Input IR must follow the Probe dialect's defined propagation path: local
+    reads or reads from a directly instantiated child module, with exported
+    Probe refs driven directly by `probe.send`. Other propagation and Probe
+    refs on external or generated modules do not have defined Probe semantics
+    or an ABI.
+
+    As backend-specific restrictions, modules exporting Probe refs must be
+    private, and Probe payloads must satisfy `hw::isHWValueType`. Types such as
+    `!seq.clock`, including aggregates containing them, must be converted to HW
+    value types before running this pass.
+  }];
+  let dependentDialects = [
+    "circt::hw::HWDialect",
+    "circt::probe::ProbeDialect",
+    "circt::sv::SVDialect"
+  ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -837,7 +937,7 @@ def LowerSimToSV: Pass<"lower-sim-to-sv",  "mlir::ModuleOp"> {
 // ConvertCombToSynth
 //===----------------------------------------------------------------------===//
 
-def ConvertCombToSynth : Pass<"convert-comb-to-synth", "hw::HWModuleOp"> {
+def ConvertCombToSynth : Pass<"convert-comb-to-synth"> {
   let summary = "Lower Comb ops to Synth ops.";
   let dependentDialects = ["circt::comb::CombDialect",
                            "circt::synth::SynthDialect"];
@@ -845,12 +945,9 @@ def ConvertCombToSynth : Pass<"convert-comb-to-synth", "hw::HWModuleOp"> {
   let options =
       [ListOption<"additionalLegalOps", "additional-legal-ops", "std::string",
                   "Specify additional legal ops to partially legalize Comb">,
-       Option<"targetIR", "target-ir", "circt::CombToSynthTargetIR",
-              /*default=*/"circt::CombToSynthTargetIR::AIG", "Target IR kind",
-              [{::llvm::cl::values(
-             clEnumValN(circt::CombToSynthTargetIR::AIG, "aig", "Lower to AIG"),
-             clEnumValN(circt::CombToSynthTargetIR::MIG, "mig", "Lower to MIG")
-           )}]>,
+       Option<"forceAIG", "force-aig", "bool", "true",
+              "Force lowering to AIG-only synth ops instead of preserving "
+              "higher-level synth ops such as synth.xor_inv">,
        Option<"maxEmulationUnknownBits", "max-emulation-unknown-bits",
               "uint32_t", "10",
               "Maximum number of unknown bits to emulate in a table lookup">];
@@ -859,7 +956,7 @@ def ConvertCombToSynth : Pass<"convert-comb-to-synth", "hw::HWModuleOp"> {
 //===----------------------------------------------------------------------===//
 // ConvertSynthToComb
 //===----------------------------------------------------------------------===//
-def ConvertSynthToComb: Pass<"convert-synth-to-comb", "hw::HWModuleOp"> {
+def ConvertSynthToComb: Pass<"convert-synth-to-comb"> {
   let summary = "Lower Synth ops to Comb ops";
   let description = [{
     This pass converts Synth operations to Comb operations. This is mostly
@@ -874,7 +971,7 @@ def ConvertSynthToComb: Pass<"convert-synth-to-comb", "hw::HWModuleOp"> {
 // ConvertCombToDatapath
 //===----------------------------------------------------------------------===//
 
-def ConvertCombToDatapath: Pass<"convert-comb-to-datapath",  "hw::HWModuleOp"> {
+def ConvertCombToDatapath: Pass<"convert-comb-to-datapath"> {
   let summary = "Lower Comb ops to Datapath ops";
   let description = [{
     This pass converts arithmetic Comb operations into Datapath operations that
@@ -909,6 +1006,8 @@ def ConvertDatapathToComb : Pass<"convert-datapath-to-comb"> {
     "circt::hw::HWDialect"
   ];
   let options = [
+    Option<"lowerCompress", "lower-compress", "bool", "true",
+           "Lower compress operators to a tree of compressor cells.">,
     Option<"lowerCompressToAdd", "lower-compress-to-add", "bool", "false",
            "Lower compress operators to variadic add.">,
     Option<"forceBooth", "lower-partial-product-to-booth", "bool", "false",

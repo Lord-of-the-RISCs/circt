@@ -42,6 +42,8 @@ static unsigned getSignalingBitWidth(ChannelSignaling signaling) {
     return 2;
   case ChannelSignaling::FIFO:
     return 2;
+  case ChannelSignaling::ValidOnly:
+    return 1;
   }
   llvm_unreachable("Unhandled ChannelSignaling");
 }
@@ -325,7 +327,8 @@ Type WindowType::getLoweredType() const {
 
           if (!isBulkTransferData) {
             // Streaming mode: add _size and last fields.
-            // _size is clog2(numItems) in width.
+            // _size holds (number of valid items - 1); the count is never zero,
+            // so a full frame is numItems - 1 and clog2(numItems) bits suffice.
             fields.push_back(
                 {StringAttr::get(
                      getContext(),

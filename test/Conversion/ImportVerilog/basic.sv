@@ -101,99 +101,99 @@ endmodule
 
 // CHECK-LABEL: moore.module @Basic
 module Basic;
-  // CHECK: %v0 = moore.variable : <l1>
-  // CHECK: %v1 = moore.variable : <i32>
-  // CHECK: [[TMP1:%.+]] = moore.read %v1 :
-  // CHECK: %v2 = moore.variable [[TMP1]] : <i32>
+  // CHECK-DAG: %v0 = moore.variable : <l1>
+  // CHECK-DAG: %v1 = moore.variable : <i32>
+  // CHECK-DAG: %v2 = moore.variable {{.*}} : <i32>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %v1 :
   var v0;
   int v1;
   int v2 = v1;
 
-  // CHECK: %w0 = moore.net wire : <l1>
+  // CHECK-DAG: %w0 = moore.net wire : <l1>
   wire w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w1 = moore.net wire [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w1 = moore.net wire {{.*}} : <l1>
   wire w1 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w2 = moore.net uwire [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w2 = moore.net uwire {{.*}} : <l1>
   uwire w2 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w3 = moore.net tri [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w3 = moore.net tri {{.*}} : <l1>
   tri w3 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w4 = moore.net triand [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w4 = moore.net triand {{.*}} : <l1>
   triand w4 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w5 = moore.net trior [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w5 = moore.net trior {{.*}} : <l1>
   trior w5 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w6 = moore.net wand [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w6 = moore.net wand {{.*}} : <l1>
   wand w6 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w7 = moore.net wor [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w7 = moore.net wor {{.*}} : <l1>
   wor w7 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w8 = moore.net trireg [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w8 = moore.net trireg {{.*}} : <l1>
   trireg w8 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w9 = moore.net tri0 [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w9 = moore.net tri0 {{.*}} : <l1>
   tri0 w9 = w0;
-  // CHECK: [[TMP1:%.+]] = moore.read %w0
-  // CHECK: %w10 = moore.net tri1 [[TMP1]] : <l1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %w0
+  // CHECK-DAG: %w10 = moore.net tri1 {{.*}} : <l1>
   tri1 w10 = w0;
-  // CHECK: %w11 = moore.net supply0 : <l1>
+  // CHECK-DAG: %w11 = moore.net supply0 : <l1>
   supply0 w11;
-  // CHECK: %w12 = moore.net supply1 : <l1>
+  // CHECK-DAG: %w12 = moore.net supply1 : <l1>
   supply1 w12;
 
-  // CHECK: %b1 = moore.variable : <i1>
-  // CHECK: [[TMP1:%.+]] = moore.read %b1
-  // CHECK: %b2 = moore.variable [[TMP1]] : <i1>
+  // CHECK-DAG: %b1 = moore.variable : <i1>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %b1
+  // CHECK-DAG: %b2 = moore.variable {{.*}} : <i1>
   bit [0:0] b1;
   bit b2 = b1;
 
-  // CHECK: [[TMP1:%.+]] = moore.read %v2
-  // CHECK: moore.assign %v1, [[TMP1]] : i32
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %v2
+  // CHECK-DAG: moore.assign %v1, [[TMP1]] : i32
   assign v1 = v2;
 
-  // CHECK: %pkgType0 = moore.variable : <l42>
+  // CHECK-DAG: %pkgType0 = moore.variable : <l42>
   PackageType pkgType0;
-  // CHECK: %pkgType1 = moore.variable : <l42>
+  // CHECK-DAG: %pkgType1 = moore.variable : <l42>
   Package::PackageType pkgType1;
 
-  // CHECK: [[VARIANT_A:%.+]] = moore.constant 0 :
-  // CHECK: %ev1 = moore.variable [[VARIANT_A]]
-  // CHECK: [[VARIANT_B:%.+]] = moore.constant 1 :
-  // CHECK: %ev2 = moore.variable [[VARIANT_B]]
+  // CHECK-DAG: [[VARIANT_A:%.+]] = moore.constant 0 :
+  // CHECK-DAG: %ev1 = moore.variable {{.*}}
+  // CHECK-DAG: [[VARIANT_B:%.+]] = moore.constant 1 :
+  // CHECK-DAG: %ev2 = moore.variable {{.*}}
   MyEnum ev1 = VariantA;
   MyEnum ev2 = VariantB;
 
-  // CHECK: [[STR_WELCOME:%.+]] = moore.constant_string "Welcome to Moore" : i128
-  // CHECK: [[CONV_WELCOME:%.+]] = moore.int_to_string [[STR_WELCOME]] : i128
-  // CHECK: [[VAR_S:%.+]] = moore.variable [[CONV_WELCOME]] : <string>
+  // CHECK-DAG: [[STR_WELCOME:%.+]] = moore.constant_string "Welcome to Moore" : i128
+  // CHECK-DAG: [[CONV_WELCOME:%.+]] = moore.int_to_string [[STR_WELCOME]] : i128
+  // CHECK-DAG: [[VAR_S:%.+]] = moore.variable [[CONV_WELCOME]] : <string>
   string s = "Welcome to Moore";
 
-  // CHECK: [[VAR_S1:%.+]] = moore.variable : <string>
-  // CHECK: [[STR_HELLO:%.+]] = moore.constant_string "Hello World" : i88
-  // CHECK: [[CONV_HELLO:%.+]] = moore.int_to_string [[STR_HELLO]] : i88
-  // CHECK: moore.assign [[VAR_S1]], [[CONV_HELLO]] : string
+  // CHECK-DAG: [[VAR_S1:%.+]] = moore.variable : <string>
+  // CHECK-DAG: [[STR_HELLO:%.+]] = moore.constant_string "Hello World" : i88
+  // CHECK-DAG: [[CONV_HELLO:%.+]] = moore.int_to_string [[STR_HELLO]] : i88
+  // CHECK-DAG: moore.assign [[VAR_S1]], [[CONV_HELLO]] : string
   string s1;
   assign s1 = "Hello World";
 
   typedef struct packed { bit x; bit y; } MyStruct;
-  // CHECK: [[VAR_S2:%.+]] = moore.variable : <struct<{x: i1, y: i1}>>
+  // CHECK-DAG: [[VAR_S2:%.+]] = moore.variable : <struct<{x: i1, y: i1}>>
   MyStruct s2;
-  // CHECK: [[TMP1:%.+]] = moore.read [[VAR_S2]]
-  // CHECK: [[TMP2:%.+]] = moore.packed_to_sbv [[TMP1]] : struct<{x: i1, y: i1}>
-  // CHECK: [[TMP3:%.+]] = moore.not [[TMP2]] : i2
-  // CHECK: [[TMP4:%.+]] = moore.sbv_to_packed [[TMP3]] : struct<{x: i1, y: i1}>
-  // CHECK: moore.assign [[VAR_S2]], [[TMP4]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read [[VAR_S2]]
+  // CHECK-DAG: [[TMP2:%.+]] = moore.packed_to_sbv [[TMP1]] : struct<{x: i1, y: i1}>
+  // CHECK-DAG: [[TMP3:%.+]] = moore.not [[TMP2]] : i2
+  // CHECK-DAG: [[TMP4:%.+]] = moore.sbv_to_packed [[TMP3]] : struct<{x: i1, y: i1}>
+  // CHECK-DAG: moore.assign [[VAR_S2]], [[TMP4]]
   assign s2 = ~s2;
-  // CHECK: [[TMP1:%.+]] = moore.read [[VAR_S2]]
-  // CHECK: [[TMP2:%.+]] = moore.packed_to_sbv [[TMP1]] : struct<{x: i1, y: i1}>
-  // CHECK: [[TMP3:%.+]] = moore.not [[TMP2]] : i2
-  // CHECK: [[TMP4:%.+]] = moore.sbv_to_packed [[TMP3]] : struct<{x: i1, y: i1}>
-  // CHECK: [[VAR_S3:%.+]] = moore.variable [[TMP4]] : <struct<{x: i1, y: i1}>>
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read [[VAR_S2]]
+  // CHECK-DAG: [[TMP2:%.+]] = moore.packed_to_sbv [[TMP1]] : struct<{x: i1, y: i1}>
+  // CHECK-DAG: [[TMP3:%.+]] = moore.not [[TMP2]] : i2
+  // CHECK-DAG: [[TMP4:%.+]] = moore.sbv_to_packed [[TMP3]] : struct<{x: i1, y: i1}>
+  // CHECK-DAG: [[VAR_S3:%.+]] = moore.variable {{.*}} : <struct<{x: i1, y: i1}>>
   MyStruct s3 = ~s2;
 endmodule
 
@@ -262,7 +262,7 @@ endmodule
 // CHECK-SAME: %arg0: !moore.i1
 // CHECK-SAME: %arg1: !moore.i1
 function void ConditionalStatements(bit x, bit y);
-  // CHECK: [[COND:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[COND:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[COND]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
@@ -271,7 +271,7 @@ function void ConditionalStatements(bit x, bit y);
   if (x) dummyA();
 
   // CHECK: [[COND1:%.+]] = moore.and %arg0, %arg1
-  // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+  // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
   // CHECK: cf.cond_br [[COND2]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
@@ -279,7 +279,7 @@ function void ConditionalStatements(bit x, bit y);
   // CHECK: ^[[BB2]]:
   if (x &&& y) dummyA();
 
-  // CHECK: [[COND:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[COND:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[COND]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
@@ -293,13 +293,13 @@ function void ConditionalStatements(bit x, bit y);
   else
     dummyB();
 
-  // CHECK: [[COND:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[COND:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[COND]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
   // CHECK: cf.br ^[[BB6:.+]]
   // CHECK: ^[[BB2]]:
-  // CHECK: [[COND:%.+]] = moore.to_builtin_bool %arg1 : i1
+  // CHECK: [[COND:%.+]] = moore.to_builtin_int %arg1 : i1
   // CHECK: cf.cond_br [[COND]], ^[[BB3:.+]], ^[[BB4:.+]]
   // CHECK: ^[[BB3]]:
   // CHECK: call @dummyB()
@@ -317,7 +317,7 @@ function void ConditionalStatements(bit x, bit y);
   else
     dummyC();
 
-  // CHECK: [[COND:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[COND:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[COND]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: return
@@ -334,7 +334,7 @@ function void CaseStatements(int x, int a, int b, int c);
   // CHECK: [[FLAG:%.+]] = moore.add %arg0, %arg0
   case (x + x)
     // CHECK: [[COND1:%.+]] = moore.case_eq [[FLAG]], %arg1
-    // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+    // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
     // CHECK: cf.cond_br [[COND2]], ^[[BB1:.+]], ^[[BB2:.+]]
     // CHECK: ^[[BB1]]:
     // CHECK: call @dummyA()
@@ -348,12 +348,12 @@ function void CaseStatements(int x, int a, int b, int c);
   endcase
 
   // CHECK: [[COND1:%.+]] = moore.case_eq %arg0, %arg1
-  // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+  // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
   // CHECK: cf.cond_br [[COND2]], ^[[BB_MATCH:.+]], ^[[BB1:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: [[TMP:%.+]] = moore.add %arg2, %arg3
   // CHECK: [[COND1:%.+]] = moore.case_eq %arg0, [[TMP]]
-  // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+  // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
   // CHECK: cf.cond_br [[COND2]], ^[[BB_MATCH:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB_MATCH]]:
   // CHECK: call @dummyA()
@@ -368,7 +368,7 @@ function void CaseStatements(int x, int a, int b, int c);
   endcase
 
   // CHECK: [[COND1:%.+]] = moore.casez_eq %arg0, %arg1
-  // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+  // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
   // CHECK: cf.cond_br [[COND2]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
@@ -381,7 +381,7 @@ function void CaseStatements(int x, int a, int b, int c);
   endcase
 
   // CHECK: [[COND1:%.+]] = moore.casexz_eq %arg0, %arg1
-  // CHECK: [[COND2:%.+]] = moore.to_builtin_bool [[COND1]] : i1
+  // CHECK: [[COND2:%.+]] = moore.to_builtin_int [[COND1]] : i1
   // CHECK: cf.cond_br [[COND2]], ^[[BB1:.+]], ^[[BB2:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK: call @dummyA()
@@ -391,6 +391,27 @@ function void CaseStatements(int x, int a, int b, int c);
   // CHECK: ^[[BB3]]:
   casex (x)
     a: dummyA();
+  endcase
+endfunction
+
+// CHECK-LABEL: func.func private @CaseStatementsOnReal(
+// CHECK-SAME: %arg0: !moore.f64
+function void CaseStatementsOnReal(real x);
+  case (x)
+    // CHECK: [[ITEM1:%.+]] = moore.constant_real 1.000000e+00 : f64
+    // CHECK: [[COND1:%.+]] = moore.feq %arg0, [[ITEM1]] : f64 -> i1
+    // CHECK-NOT: moore.case_eq
+    // CHECK: [[FLAG1:%.+]] = moore.to_builtin_int [[COND1]] : i1
+    // CHECK: cf.cond_br [[FLAG1]]
+    1.0: dummyA();
+    // CHECK: [[ONE:%.+]] = moore.constant_real 1.000000e+00 : f64
+    // CHECK: [[ITEM2:%.+]] = moore.fneg [[ONE]] : f64
+    // CHECK: [[COND2:%.+]] = moore.feq %arg0, [[ITEM2]] : f64 -> i1
+    // CHECK-NOT: moore.case_eq
+    // CHECK: [[FLAG2:%.+]] = moore.to_builtin_int [[COND2]] : i1
+    // CHECK: cf.cond_br [[FLAG2]]
+    -1.0: dummyB();
+    default: dummyC();
   endcase
 endfunction
 
@@ -406,7 +427,7 @@ function void ForLoopStatements(int a, int b, bit c);
   // CHECK: ^[[BB_CHECK]]:
   // CHECK: [[TMP1:%.+]] = moore.read %x
   // CHECK: [[TMP2:%.+]] = moore.slt [[TMP1]], %arg1
-  // CHECK: [[TMP3:%.+]] = moore.to_builtin_bool [[TMP2]] : i1
+  // CHECK: [[TMP3:%.+]] = moore.to_builtin_int [[TMP2]] : i1
   // CHECK: cf.cond_br [[TMP3]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_BODY]]:
   // CHECK: call @dummyA()
@@ -422,7 +443,7 @@ function void ForLoopStatements(int a, int b, bit c);
   // CHECK: ^[[BB_CHECK]]:
   // CHECK: [[TMP1:%.+]] = moore.read %y
   // CHECK: [[TMP2:%.+]] = moore.slt [[TMP1]], %arg1
-  // CHECK: [[TMP3:%.+]] = moore.to_builtin_bool [[TMP2]] : i1
+  // CHECK: [[TMP3:%.+]] = moore.to_builtin_int [[TMP2]] : i1
   // CHECK: cf.cond_br [[TMP3]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_BODY]]:
   // CHECK: call @dummyA()
@@ -435,10 +456,10 @@ function void ForLoopStatements(int a, int b, bit c);
 
   // CHECK: cf.br ^[[BB_CHECK:.+]]
   // CHECK: ^[[BB_CHECK]]:
-  // CHECK: [[TMP:%.+]] = moore.to_builtin_bool %arg2 : i1
+  // CHECK: [[TMP:%.+]] = moore.to_builtin_int %arg2 : i1
   // CHECK: cf.cond_br [[TMP]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_BODY]]:
-  // CHECK: [[TMP:%.+]] = moore.to_builtin_bool %arg2 : i1
+  // CHECK: [[TMP:%.+]] = moore.to_builtin_int %arg2 : i1
   // CHECK: cf.cond_br [[TMP]], ^[[BB_TRUE:.+]], ^[[BB_FALSE:.+]]
   // CHECK: ^[[BB_TRUE]]:
   // CHECK: cf.br ^[[BB_STEP:.+]]
@@ -494,7 +515,7 @@ function void ForeachStatements(int x, bit y);
 // CHECK: %[[C4:.*]] = moore.constant 4 : i32
 // CHECK: %[[I_VAL:.*]] = moore.read %[[I]] : <i32>
 // CHECK: %[[CMP1:.*]] = moore.sle %[[I_VAL]], %[[C4]] : i32 -> i1
-// CHECK: %[[CONV1:.*]] = moore.to_builtin_bool %[[CMP1]] : i1
+// CHECK: %[[CONV1:.*]] = moore.to_builtin_int %[[CMP1]] : i1
 // CHECK: cf.cond_br %[[CONV1]], ^[[BB2:.*]], ^[[BB10:.*]]
 // CHECK: ^[[BB2]]:
 // CHECK: %[[CM1:.*]] = moore.constant -1 : i32
@@ -504,11 +525,11 @@ function void ForeachStatements(int x, bit y);
 // CHECK: %[[C6:.*]] = moore.constant 6 : i32
 // CHECK: %[[J_VAL:.*]] = moore.read %[[J]] : <i32>
 // CHECK: %[[CMP2:.*]] = moore.sle %[[J_VAL]], %[[C6]] : i32 -> i1
-// CHECK: %[[CONV2:.*]] = moore.to_builtin_bool %[[CMP2]] : i1
+// CHECK: %[[CONV2:.*]] = moore.to_builtin_int %[[CMP2]] : i1
 // CHECK: cf.cond_br %[[CONV2]], ^[[BB4:.*]], ^[[BB8:.*]]
   foreach (array[, i, ,j]) begin
 // CHECK: ^[[BB4]]:
-// CHECK: %[[CONV3:.*]] = moore.to_builtin_bool %[[ARG1]] : i1
+// CHECK: %[[CONV3:.*]] = moore.to_builtin_int %[[ARG1]] : i1
 // CHECK: cf.cond_br %[[CONV3]], ^[[BB5:.*]], ^[[BB6:.*]]
     if (y) begin
 // CHECK: ^[[BB5]]:
@@ -542,6 +563,100 @@ function void ForeachStatements(int x, bit y);
   end
 endfunction
 
+// CHECK: func.func private @UnboundedArrayForeachStatements(%[[ARG0:.*]]: !moore.i32, %[[ARG1:.*]]: !moore.i1) {
+function void UnboundedArrayForeachStatements(int x, bit y);
+  // CHECK: %[[ARRAY:.*]] = moore.variable : <uarray<3 x open_uarray<queue<l8, 0>>>>
+  logic [7:0] array[4:2][][$];
+
+  // CHECK: %[[C2:.*]] = moore.constant 2 : i32
+  // CHECK: %[[I:.*]] = moore.variable %[[C2]] : <i32>
+  // CHECK: cf.br ^[[BB1:.*]]
+  // CHECK: ^[[BB1]]:
+  // CHECK: %[[C4:.*]] = moore.constant 4 : i32
+  // CHECK: %[[I_VAL:.*]] = moore.read %[[I]] : <i32>
+  // CHECK: %[[CMP1:.*]] = moore.sle %[[I_VAL]], %[[C4]] : i32 -> i1
+  // CHECK: %[[CONV1:.*]] = moore.to_builtin_int %[[CMP1]] : i1
+  // CHECK: cf.cond_br %[[CONV1]], ^[[BB2:.*]], ^[[BB14:.*]]
+  // CHECK: ^[[BB2]]:
+  // CHECK: %[[C0_J:.*]] = moore.constant 0 : i32
+  // CHECK: %[[J:.*]] = moore.variable %[[C0_J]] : <i32>
+  // CHECK: cf.br ^[[BB3:.*]]
+  // CHECK: ^[[BB3]]:
+  // CHECK: %[[ARRAY_VAL1:.*]] = moore.read %[[ARRAY]] : <uarray<3 x open_uarray<queue<l8, 0>>>>
+  // CHECK: %[[I_VAL2:.*]] = moore.read %[[I]] : <i32>
+  // CHECK: %[[C2_0:.*]] = moore.constant 2 : i32
+  // CHECK: %[[I_VAL_FINAL:.*]] = moore.sub %[[I_VAL2]], %[[C2_0]] : i32
+  // CHECK: %[[DYN1:.*]] = moore.dyn_extract %[[ARRAY_VAL1]] from %[[I_VAL_FINAL]] : uarray<3 x open_uarray<queue<l8, 0>>>, i32 -> open_uarray<queue<l8, 0>>
+  // CHECK: %[[SIZE1:.*]] = moore.open_uarray_size %[[DYN1]] : <queue<l8, 0>>
+  // CHECK: %[[C1_J:.*]] = moore.constant 1 : i32
+  // CHECK: %[[SUB1:.*]] = moore.sub %[[SIZE1]], %[[C1_J]] : i32
+  // CHECK: %[[J_VAL:.*]] = moore.read %[[J]] : <i32>
+  // CHECK: %[[CMP2:.*]] = moore.sle %[[J_VAL]], %[[SUB1]] : i32 -> i1
+  // CHECK: %[[CONV2:.*]] = moore.to_builtin_int %[[CMP2]] : i1
+  // CHECK: cf.cond_br %[[CONV2]], ^[[BB4:.*]], ^[[BB12:.*]]
+  // CHECK: ^[[BB4]]:
+  // CHECK: %[[C0_K:.*]] = moore.constant 0 : i32
+  // CHECK: %[[K:.*]] = moore.variable %[[C0_K]] : <i32>
+  // CHECK: cf.br ^[[BB5:.*]]
+  // CHECK: ^[[BB5]]:
+  // CHECK: %[[ARRAY_VAL2:.*]] = moore.read %[[ARRAY]] : <uarray<3 x open_uarray<queue<l8, 0>>>>
+  // CHECK: %[[I_VAL3:.*]] = moore.read %[[I]] : <i32>
+  // CHECK: %[[C2_1:.*]] = moore.constant 2 : i32
+  // CHECK: %[[I_VAL3_FINAL:.*]] = moore.sub %[[I_VAL3]], %[[C2_1]] : i32
+  // CHECK: %[[DYN2:.*]] = moore.dyn_extract %[[ARRAY_VAL2]] from %[[I_VAL3_FINAL]] : uarray<3 x open_uarray<queue<l8, 0>>>, i32 -> open_uarray<queue<l8, 0>>
+  // CHECK: %[[J_VAL2:.*]] = moore.read %[[J]] : <i32>
+  // CHECK: %[[DYN3:.*]] = moore.dyn_extract %[[DYN2]] from %[[J_VAL2]] : open_uarray<queue<l8, 0>>, i32 -> queue<l8, 0>
+  // CHECK: %[[SIZE2:.*]] = moore.builtin.size %[[DYN3]] : <l8, 0>
+  // CHECK: %[[C1_K:.*]] = moore.constant 1 : i32
+  // CHECK: %[[SUB2:.*]] = moore.sub %[[SIZE2]], %[[C1_K]] : i32
+  // CHECK: %[[K_VAL:.*]] = moore.read %[[K]] : <i32>
+  // CHECK: %[[CMP3:.*]] = moore.sle %[[K_VAL]], %[[SUB2]] : i32 -> i1
+  // CHECK: %[[CONV3:.*]] = moore.to_builtin_int %[[CMP3]] : i1
+  // CHECK: cf.cond_br %[[CONV3]], ^[[BB6:.*]], ^[[BB10:.*]]
+  foreach (array[i, j, k]) begin
+    // CHECK: ^[[BB6]]:
+    // CHECK: %[[CONV4:.*]] = moore.to_builtin_int %[[ARG1]] : i1
+    // CHECK: cf.cond_br %[[CONV4]], ^[[BB7:.*]], ^[[BB8:.*]]
+    if (y) begin
+      // CHECK: ^[[BB7]]:
+      // CHECK: call @dummyA() : () -> ()
+      // CHECK: cf.br ^[[BB10]]
+      dummyA();
+      break;
+    end else begin
+      // CHECK: ^[[BB8]]:
+      // CHECK: call @dummyB() : () -> ()
+      // CHECK: cf.br ^[[BB9:.*]]
+      dummyB();
+      continue;
+    end
+  end
+  // CHECK: ^[[BB9]]:
+  // CHECK: %[[K_VAL2:.*]] = moore.read %[[K]] : <i32>
+  // CHECK: %[[C1_K2:.*]] = moore.constant 1 : i32
+  // CHECK: %[[ADD1:.*]] = moore.add %[[K_VAL2]], %[[C1_K2]] : i32
+  // CHECK: moore.blocking_assign %[[K]], %[[ADD1]] : i32
+  // CHECK: cf.br ^[[BB5]]
+  // CHECK: ^[[BB10]]:
+  // CHECK: cf.br ^[[BB11:.*]]
+  // CHECK: ^[[BB11]]:
+  // CHECK: %[[J_VAL3:.*]] = moore.read %[[J]] : <i32>
+  // CHECK: %[[C1_J2:.*]] = moore.constant 1 : i32
+  // CHECK: %[[ADD2:.*]] = moore.add %[[J_VAL3]], %[[C1_J2]] : i32
+  // CHECK: moore.blocking_assign %[[J]], %[[ADD2]] : i32
+  // CHECK: cf.br ^[[BB3]]
+  // CHECK: ^[[BB12]]:
+  // CHECK: cf.br ^[[BB13:.*]]
+  // CHECK: ^[[BB13]]:
+  // CHECK: %[[I_VAL4:.*]] = moore.read %[[I]] : <i32>
+  // CHECK: %[[C1_I:.*]] = moore.constant 1 : i32
+  // CHECK: %[[ADD3:.*]] = moore.add %[[I_VAL4]], %[[C1_I]] : i32
+  // CHECK: moore.blocking_assign %[[I]], %[[ADD3]] : i32
+  // CHECK: cf.br ^[[BB1]]
+  // CHECK: ^[[BB14]]:
+  // CHECK: return
+endfunction
+
 
 // CHECK-LABEL: func.func private @WhileLoopStatements(
 // CHECK-SAME: %arg0: !moore.i1
@@ -549,7 +664,7 @@ endfunction
 function void WhileLoopStatements(bit x, bit y);
   // CHECK: cf.br ^[[BB_CHECK:.+]]
   // CHECK: ^[[BB_CHECK]]:
-  // CHECK: [[TMP:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[TMP:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[TMP]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_BODY]]:
   // CHECK: call @dummyA()
@@ -562,14 +677,14 @@ function void WhileLoopStatements(bit x, bit y);
   // CHECK: call @dummyA()
   // CHECK: cf.br ^[[BB_CHECK:.+]]
   // CHECK: ^[[BB_CHECK]]:
-  // CHECK: [[TMP:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[TMP:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[TMP]], ^[[BB_BODY]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_EXIT]]:
   do dummyA(); while (x);
 
   // CHECK: cf.br ^[[BB_CHECK:.+]]
   // CHECK: ^[[BB_CHECK]]:
-  // CHECK: [[TMP:%.+]] = moore.to_builtin_bool %arg0 : i1
+  // CHECK: [[TMP:%.+]] = moore.to_builtin_int %arg0 : i1
   // CHECK: cf.cond_br [[TMP]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
   // CHECK: ^[[BB_BODY]]:
   while (x) begin
@@ -596,7 +711,7 @@ function void RepeatLoopStatements(int x, bit y);
   repeat (x) begin
     // CHECK: ^[[BB_CHECK]]([[COUNT:%.+]]: !moore.i32):
     // CHECK: [[TMP1:%.+]] = moore.bool_cast [[COUNT]] : i32 -> i1
-    // CHECK: [[TMP2:%.+]] = moore.to_builtin_bool [[TMP1]] : i1
+    // CHECK: [[TMP2:%.+]] = moore.to_builtin_int [[TMP1]] : i1
     // CHECK: cf.cond_br [[TMP2]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
     // CHECK: ^[[BB_BODY]]:
     if (y) begin
@@ -616,6 +731,17 @@ function void RepeatLoopStatements(int x, bit y);
     // CHECK: cf.br ^[[BB_CHECK]]([[TMP2]] : !moore.i32)
   end
   // CHECK: ^[[BB_EXIT]]:
+endfunction
+
+// CHECK-LABEL: func.func private @RepeatLoopWithReal(
+// CHECK-SAME: %arg0: !moore.f64
+function void RepeatLoopWithReal(real x);
+  // CHECK: [[CONV:%.+]] = moore.real_to_int %arg0 : f64 -> i32
+  // CHECK: cf.br ^[[BB_CHECK:.+]]([[CONV]] : !moore.i32)
+  repeat (x) begin
+    // CHECK: ^[[BB_CHECK]]
+    dummyA();
+  end
 endfunction
 
 // CHECK-LABEL: moore.module @Statements
@@ -675,8 +801,6 @@ module Expressions;
   int a, b, c;
   // CHECK: %j = moore.variable : <i32>
   int j;
-  // CHECK: %up = moore.variable : <uarray<4 x l11>>
-  logic [10:0] up [3:0];
   // CHECK: %p1 = moore.variable : <l11>
   // CHECK: %p2 = moore.variable : <l11>
   // CHECK: %p3 = moore.variable : <l11>
@@ -708,8 +832,6 @@ module Expressions;
   logic [-31:0] vec_1b;
   // CHECK: %vec_2 = moore.variable : <l32>
   logic [0:31] vec_2;
-  // CHECK: %vec_3 = moore.variable : <l16>
-  logic [15:0] vec_3;
   // CHECK: %vec_4 = moore.variable : <l32>
   logic [31:0] vec_4;
   // CHECK: %vec_5 = moore.variable : <l48>
@@ -717,7 +839,6 @@ module Expressions;
   // CHECK: %arr = moore.variable : <uarray<3 x uarray<6 x i4>>>
   bit [4:1] arr [1:3][2:7];
 
-  logic arr_1 [63:0];
   // CHECK: %struct0 = moore.variable : <struct<{a: i32, b: i32}>>
   struct packed {
     int a, b;
@@ -755,15 +876,38 @@ module Expressions;
   bit [31:0] arr2 [2];
   // CHECK: %m = moore.variable : <l4>
   logic [3:0] m;
-  // CHECK: [[STR_HELLO:%.+]] = moore.constant_string "Hello" : i40
-  // CHECK: [[CONV_HELLO:%.+]] = moore.int_to_string [[STR_HELLO]] : i40
-  // CHECK: [[VAR_S:%.+]] = moore.variable [[CONV_HELLO]] : <string>
+  // CHECK-DAG: [[STR_HELLO:%.+]] = moore.constant_string "Hello" : i40
+  // CHECK-DAG: [[CONV_HELLO:%.+]] = moore.int_to_string [[STR_HELLO]] : i40
+  // CHECK-DAG: [[VAR_S:%.+]] = moore.variable [[CONV_HELLO]] : <string>
   string s = "Hello";
-  // CHECK: [[STR_WORLD:%.+]] = moore.constant_string "World" : i40
-  // CHECK: [[CONV_WORLD:%.+]] = moore.int_to_string [[STR_WORLD]] : i40
-  // CHECK: [[VAR_S1:%.+]] = moore.variable [[CONV_WORLD]] : <string>
+  // CHECK-DAG: [[STR_WORLD:%.+]] = moore.constant_string "World" : i40
+  // CHECK-DAG: [[CONV_WORLD:%.+]] = moore.int_to_string [[STR_WORLD]] : i40
+  // CHECK-DAG: [[VAR_S1:%.+]] = moore.variable [[CONV_WORLD]] : <string>
   string s1 = "World";
+  // CHECK-DAG: [[STR_CONCAT:%.+]] = moore.constant_string "Concat" : i48
+  // CHECK-DAG: [[CONV_CONCAT:%.+]] = moore.int_to_string [[STR_CONCAT]] : i48
+  // CHECK-DAG: [[VAR_SCON:%.+]] = moore.variable [[CONV_CONCAT]] : <string>
+  string concatstr = "Concat";
+  // CHECK-DAG: [[STR0:%.+]] = moore.constant_string "hello" : i40
+  // CHECK-DAG: [[INT_TO_STR0:%.+]] = moore.int_to_string [[STR0]] : i40
+  // CHECK-DAG: [[STR1:%.+]] = moore.constant_string "sad" : i24
+  // CHECK-DAG: [[INT_TO_STR1:%.+]] = moore.int_to_string [[STR1]] : i24
+  // CHECK-DAG: [[STR2:%.+]] = moore.constant_string "world" : i40
+  // CHECK-DAG: [[INT_TO_STR2:%.+]] = moore.int_to_string [[STR2]] : i40
+  // CHECK-DAG: [[ARR_CREATE:%.+]] = moore.array_create [[INT_TO_STR0]], [[INT_TO_STR1]], [[INT_TO_STR2]] : !moore.string, !moore.string, !moore.string -> uarray<3 x string>
+  // CHECK-DAG: %strArr = moore.variable [[ARR_CREATE]] : <uarray<3 x string>>
+  string strArr[3] = { "hello", "sad", "world" };
 
+  // CHECK-DAG: [[STR3:%.+]] = moore.constant_string "hello" : i40
+  // CHECK-DAG: [[INT_TO_STR3:%.+]] = moore.int_to_string [[STR3]] : i40
+  // CHECK-DAG: [[STR4:%.+]] = moore.constant_string "sad" : i24
+  // CHECK-DAG: [[INT_TO_STR4:%.+]] = moore.int_to_string [[STR4]] : i24
+  // CHECK-DAG: [[STR5:%.+]] = moore.constant_string "world" : i40
+  // CHECK-DAG: [[INT_TO_STR5:%.+]] = moore.int_to_string [[STR5]] : i40
+  // CHECK-DAG: [[DYN_ARR_CREATE:%.+]] = moore.array_create [[INT_TO_STR3]], [[INT_TO_STR4]], [[INT_TO_STR5]] : !moore.string, !moore.string, !moore.string -> uarray<3 x string>
+  // CHECK-DAG: [[DYN_ARR_CONV:%.+]] = moore.open_uarray_from_uarray [[DYN_ARR_CREATE]] : <3 x string> -> <string>
+  // CHECK-DAG: %strDynArr = moore.variable [[DYN_ARR_CONV]] : <open_uarray<string>>
+  string strDynArr[] = {"hello", "sad", "world"};
   initial begin
     // CHECK: moore.constant 0 : i32
     c = '0;
@@ -788,6 +932,19 @@ module Expressions;
     // CHECK: [[TMP3:%.+]] = moore.read %c
     // CHECK: moore.concat [[TMP1]], [[TMP2]], [[TMP3]] : (!moore.i32, !moore.i32, !moore.i32) -> i96
     a = {a, b, c};
+    // CHECK: [[TMP1:%.+]] = moore.read %s
+    // CHECK: [[TMP2:%.+]] = moore.read %s1
+    // CHECK: moore.string.concat ([[TMP1]], [[TMP2]])
+    concatstr = {s, s1};
+    // String indexing with i32 index (no conversion needed)
+    // CHECK: moore.string.get {{%.+}}[{{%.+}}]
+    m = s1[c];
+    // String indexing with logic index (conversion to i32 needed)
+    // CHECK: [[M_READ:%.+]] = moore.read %m
+    // CHECK: [[ZEXT:%.+]] = moore.zext [[M_READ]] : l4 -> l32
+    // CHECK: [[CONV:%.+]] = moore.logic_to_int [[ZEXT]]
+    // CHECK: moore.string.get {{%.+}}[[[CONV]]]
+    m = s[m];
     // CHECK: [[TMP1:%.+]] = moore.read %d
     // CHECK: [[TMP2:%.+]] = moore.read %e
     // CHECK: moore.concat [[TMP1]], [[TMP2]] : (!moore.l32, !moore.l32) -> l64
@@ -869,11 +1026,6 @@ module Expressions;
     // CHECK: [[TMP2:%.+]] = moore.constant 31 : i96
     // CHECK: moore.blocking_assign [[TMP1]], [[TMP2]] : i96
     {>>{ a, b, c }} = 100'b11111;
-    // CHECK: [[TMP1:%.+]] = moore.concat_ref %p1, %p2, %p3, %p4 : (!moore.ref<l11>, !moore.ref<l11>, !moore.ref<l11>, !moore.ref<l11>) -> <l44>
-    // CHECK: [[TMP2:%.+]] = moore.read %up : <uarray<4 x l11>>
-    // CHECK: [[TMP3:%.+]] = moore.conversion [[TMP2]] : !moore.uarray<4 x l11> -> !moore.l44
-    // CHECK: moore.blocking_assign [[TMP1]], [[TMP3]] : l44
-    { >> {p1, p2, p3, p4}} = up;
     // CHECK: [[TMP1:%.+]] = moore.extract_ref %a from 0 : <i32> -> <i8>
     // CHECK: [[TMP2:%.+]] = moore.extract_ref %a from 8 : <i32> -> <i8>
     // CHECK: [[TMP3:%.+]] = moore.extract_ref %a from 16 : <i32> -> <i8>
@@ -882,29 +1034,6 @@ module Expressions;
     // CHECK: [[TMP6:%.+]] = moore.constant 1 : i32
     // CHECK: moore.blocking_assign [[TMP5]], [[TMP6]] : i32
     {<< byte {a}} = 32'b1;
-    // CHECK: %[[TMP1:.*]] = moore.read %vec_3 : <l16>
-    // CHECK: %[[TMP2:.*]] = moore.read %arr_1 : <uarray<64 x l1>>
-    // CHECK: %[[TMP3:.*]] = moore.extract %[[TMP2]] from 0 : uarray<64 x l1> -> uarray<16 x l1>
-    // CHECK: %[[TMP4:.*]] = moore.conversion %[[TMP3]] : !moore.uarray<16 x l1> -> !moore.l16
-    // CHECK: %[[TMP5:.*]] = moore.concat %[[TMP1]], %[[TMP4]] : (!moore.l16, !moore.l16) -> l32
-    // CHECK: %[[TMP6:.*]] = moore.extract %[[TMP5]] from 0 : l32 -> l8
-    // CHECK: %[[TMP7:.*]] = moore.extract %[[TMP5]] from 8 : l32 -> l8
-    // CHECK: %[[TMP8:.*]] = moore.extract %[[TMP5]] from 16 : l32 -> l8
-    // CHECK: %[[TMP9:.*]] = moore.extract %[[TMP5]] from 24 : l32 -> l8
-    // CHECK: %[[TMP10:.*]] = moore.concat %[[TMP6]], %[[TMP7]], %[[TMP8]], %[[TMP9]] : (!moore.l8, !moore.l8, !moore.l8, !moore.l8) -> l32
-    // CHECK: moore.blocking_assign %vec_1, %[[TMP10]] : l32
-    vec_1 = {<<byte{vec_3, arr_1 with [15:0]}};
-    // CHECK: %[[TMP1:.*]] = moore.extract_ref %arr_1 from 0 : <uarray<64 x l1>> -> <uarray<16 x l1>>
-    // CHECK: %[[TMP2:.*]] = moore.conversion %[[TMP1]] : !moore.ref<uarray<16 x l1>> -> !moore.ref<l16>
-    // CHECK: %[[TMP3:.*]] = moore.concat_ref %vec_3, %[[TMP2]] : (!moore.ref<l16>, !moore.ref<l16>) -> <l32>
-    // CHECK: %[[TMP4:.*]] = moore.extract_ref %[[TMP3]] from 0 : <l32> -> <l8>
-    // CHECK: %[[TMP5:.*]] = moore.extract_ref %[[TMP3]] from 8 : <l32> -> <l8>
-    // CHECK: %[[TMP6:.*]] = moore.extract_ref %[[TMP3]] from 16 : <l32> -> <l8>
-    // CHECK: %[[TMP7:.*]] = moore.extract_ref %[[TMP3]] from 24 : <l32> -> <l8>
-    // CHECK: %[[TMP8:.*]] = moore.concat_ref %[[TMP4]], %[[TMP5]], %[[TMP6]], %[[TMP7]] : (!moore.ref<l8>, !moore.ref<l8>, !moore.ref<l8>, !moore.ref<l8>) -> <l32>
-    // CHECK: %[[TMP9:.*]] = moore.read %vec_1 : <l32>
-    // CHECK: moore.blocking_assign %[[TMP8]], %[[TMP9]] : l32
-    {<<byte{vec_3, arr_1 with [15:0]}} = vec_1;
     // CHECK: [[TMP1:%.+]] = moore.constant 0 : i1
     // CHECK: [[TMP2:%.+]] = moore.concat [[TMP1]] : (!moore.i1) -> i1
     // CHECK: moore.replicate [[TMP2]] : i1 -> i32
@@ -1349,6 +1478,65 @@ module Expressions;
     // CHECK: moore.or [[TMP3]], [[TMP11]] : i1
     c = a inside { a, b, [a:b] };
 
+    // CHECK: [[READ_M:%.+]] = moore.read %m : <l4>
+    // CHECK: [[ZEXT_M:%.+]] = moore.zext [[READ_M]] : l4 -> l32
+    // CHECK: [[CONST_0_I32:%.+]] = moore.constant 0 : i32
+    // CHECK: [[CONST_0_L32:%.+]] = moore.constant 0 : l32
+    // CHECK: [[EQ_0:%.+]] = moore.wildcard_eq [[ZEXT_M]], [[CONST_0_L32]] : l32 -> l1
+    // CHECK: [[EQ_0_I1:%.+]] = moore.logic_to_int [[EQ_0]] : l1
+    // CHECK: [[EQ_0_BUILTIN:%.+]] = moore.to_builtin_int [[EQ_0_I1]] : i1
+    // CHECK: cf.cond_br [[EQ_0_BUILTIN]], ^bb2, ^bb1
+    // CHECK: ^bb1:  // pred: ^bb0
+    // CHECK: [[CONST_1_I32:%.+]] = moore.constant 1 : i32
+    // CHECK: [[CONST_1_L32:%.+]] = moore.constant 1 : l32
+    // CHECK: [[EQ_1:%.+]] = moore.wildcard_eq [[ZEXT_M]], [[CONST_1_L32]] : l32 -> l1
+    // CHECK: [[EQ_1_I1:%.+]] = moore.logic_to_int [[EQ_1]] : l1
+    // CHECK: [[EQ_1_BUILTIN:%.+]] = moore.to_builtin_int [[EQ_1_I1]] : i1
+    // CHECK: cf.cond_br [[EQ_1_BUILTIN]], ^bb2, ^bb3
+    // CHECK: ^bb2:  // 2 preds: ^bb0, ^bb1
+    // CHECK: [[ASSIGN_1:%.+]] = moore.constant 1 : i32
+    // CHECK: moore.blocking_assign %b, [[ASSIGN_1]] : i32
+    // CHECK: cf.br ^bb8
+    // CHECK: ^bb3:  // pred: ^bb1
+    // CHECK: [[RANGE_LO_I4:%.+]] = moore.constant 0 : i4
+    // CHECK: [[RANGE_LO_I32:%.+]] = moore.constant 0 : i32
+    // CHECK: [[RANGE_LO_L32:%.+]] = moore.constant 0 : l32
+    // CHECK: [[RANGE_HI_I4:%.+]] = moore.constant -1 : i4
+    // CHECK: [[RANGE_HI_I32:%.+]] = moore.constant 15 : i32
+    // CHECK: [[RANGE_HI_L32:%.+]] = moore.constant 15 : l32
+    // CHECK: [[GE_LO:%.+]] = moore.uge [[ZEXT_M]], [[RANGE_LO_L32]] : l32 -> l1
+    // CHECK: [[LE_HI:%.+]] = moore.ule [[ZEXT_M]], [[RANGE_HI_L32]] : l32 -> l1
+    // CHECK: [[IN_RANGE:%.+]] = moore.and [[GE_LO]], [[LE_HI]] : l1
+    // CHECK: [[IN_RANGE_I1:%.+]] = moore.logic_to_int [[IN_RANGE]] : l1
+    // CHECK: [[IN_RANGE_BUILTIN:%.+]] = moore.to_builtin_int [[IN_RANGE_I1]] : i1
+    // CHECK: cf.cond_br [[IN_RANGE_BUILTIN]], ^bb4, ^bb5
+    // CHECK: ^bb4:  // pred: ^bb3
+    // CHECK: [[ASSIGN_2:%.+]] = moore.constant 2 : i32
+    // CHECK: moore.blocking_assign %b, [[ASSIGN_2]] : i32
+    // CHECK: cf.br ^bb8
+    // CHECK: ^bb5:  // pred: ^bb3
+    // CHECK: [[CONST_1ZXZ_L4:%.+]] = moore.constant b1ZXZ : l4
+    // CHECK: [[CONST_1ZXZ_L32:%.+]] = moore.constant b1ZXZ : l32
+    // CHECK: [[EQ_1ZXZ:%.+]] = moore.wildcard_eq [[ZEXT_M]], [[CONST_1ZXZ_L32]] : l32 -> l1
+    // CHECK: [[EQ_1ZXZ_I1:%.+]] = moore.logic_to_int [[EQ_1ZXZ]] : l1
+    // CHECK: [[EQ_1ZXZ_BUILTIN:%.+]] = moore.to_builtin_int [[EQ_1ZXZ_I1]] : i1
+    // CHECK: cf.cond_br [[EQ_1ZXZ_BUILTIN]], ^bb6, ^bb7
+    // CHECK: ^bb6:  // pred: ^bb5
+    // CHECK: [[ASSIGN_3:%.+]] = moore.constant 3 : i32
+    // CHECK: moore.blocking_assign %b, [[ASSIGN_3]] : i32
+    // CHECK: cf.br ^bb8
+    // CHECK: ^bb7:  // pred: ^bb5
+    // CHECK: [[ASSIGN_4:%.+]] = moore.constant 4 : i32
+    // CHECK: moore.blocking_assign %b, [[ASSIGN_4]] : i32
+    // CHECK: cf.br ^bb8
+    // CHECK: ^bb8:  // 4 preds: ^bb2, ^bb4, ^bb6, ^bb7
+    case(m) inside
+        0, 1 : b = 1;
+        [4'h0:4'hF] : b = 2;
+        4'b1?xz : b = 3;
+        default : b = 4;
+    endcase
+
     //===------------------------------------------------------------------===//
     // Conditional operator
 
@@ -1563,12 +1751,35 @@ module Expressions;
     arr = '{3{'{2{4'd1, 4'd2, 4'd3}}}};
 
     // CHECK: [[TMP0:%.+]] = moore.constant 0 :
-    // CHECK: [[TMP1:%.+]] = moore.constant 0 :
-    // CHECK: [[TMP2:%.+]] = moore.constant 1 :
+    // CHECK: [[TMP1:%.+]] = moore.constant 1 :
+    // CHECK: [[TMP2:%.+]] = moore.constant 0 :
     // CHECK: [[TMP3:%.+]] = moore.constant 0 :
-    // CHECK: moore.concat [[TMP3]], [[TMP2]], [[TMP1]], [[TMP0]] : (!moore.l1, !moore.l1, !moore.l1, !moore.l1) -> l4
+    // CHECK: moore.concat [[TMP0]], [[TMP1]], [[TMP2]], [[TMP3]] : (!moore.l1, !moore.l1, !moore.l1, !moore.l1) -> l4
     m = '{default: '0, 2: '1};
- 
+
+    //===------------------------------------------------------------------===//
+    // Struct extraction as RHS of assignments
+
+    // CHECK: [[LHS:%.+]] = moore.extract_ref %a from 0
+    // CHECK: [[TMP0:%.+]] = moore.read %struct1 : <struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>>
+    // CHECK: [[TMP1:%.+]] = moore.packed_to_sbv [[TMP0]] : struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>
+    // CHECK: [[RHS:%.+]] = moore.extract [[TMP1]] from 4 : i128 -> i1
+    // CHECK:  moore.blocking_assign [[LHS]], [[RHS]]
+    a[0] = struct1[4];
+    // CHECK: [[LHS:%.+]] = moore.extract_ref %b from 0
+    // CHECK: [[TMP0:%.+]] = moore.read %struct1 : <struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>>
+    // CHECK: [[TMP1:%.+]] = moore.packed_to_sbv [[TMP0]] : struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>
+    // CHECK: [[TMP2:%.+]] = moore.read %j
+    // CHECK: [[RHS:%.+]] = moore.dyn_extract [[TMP1]] from [[TMP2]]
+    // CHECK:  moore.blocking_assign [[LHS]], [[RHS]] : i1
+    b[0] = struct1[j];
+    // CHECK: [[LHS:%.+]] = moore.extract_ref %a from 2
+    // CHECK: [[TMP0:%.+]] = moore.read %struct1 : <struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>>
+    // CHECK: [[TMP1:%.+]] = moore.packed_to_sbv [[TMP0]] : struct<{c: struct<{a: i32, b: i32}>, d: struct<{a: i32, b: i32}>}>
+    // CHECK: [[RHS:%.+]] = moore.extract [[TMP1]] from 30 : i128 -> i3
+    // CHECK: moore.blocking_assign [[LHS]], [[RHS]] : i3
+    a[4:2] = struct1[32:30];
+
     //===------------------------------------------------------------------===//
     // Builtin Functions
 
@@ -1588,37 +1799,37 @@ endmodule
 module Conversion;
   // Implicit conversion.
   // CHECK: %a = moore.variable
-  // CHECK: [[TMP1:%.+]] = moore.read %a
-  // CHECK: [[TMP2:%.+]] = moore.sext [[TMP1]] : i16 -> i32
-  // CHECK: %b = moore.variable [[TMP2]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %a
+  // CHECK-DAG: [[TMP2:%.+]] = moore.sext [[TMP1]] : i16 -> i32
+  // CHECK-DAG: %b = moore.variable {{.*}}
   shortint a;
   int b = a;
 
   // Explicit conversion.
-  // CHECK: [[TMP1:%.+]] = moore.read %a
-  // CHECK: [[TMP2:%.+]] = moore.trunc [[TMP1]] : i16 -> i8
-  // CHECK: [[TMP3:%.+]] = moore.sext [[TMP2]] : i8 -> i32
-  // CHECK: %c = moore.variable [[TMP3]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %a
+  // CHECK-DAG: [[TMP2:%.+]] = moore.trunc [[TMP1]] : i16 -> i8
+  // CHECK-DAG: [[TMP3:%.+]] = moore.sext [[TMP2]] : i8 -> i32
+  // CHECK-DAG: %c = moore.variable {{.*}}
   int c = byte'(a);
 
   // Sign conversion.
-  // CHECK: [[TMP1:%.+]] = moore.read %b
-  // CHECK: %d1 = moore.variable [[TMP1]]
-  // CHECK: [[TMP2:%.+]] = moore.read %b
-  // CHECK: %d2 = moore.variable [[TMP2]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %b
+  // CHECK-DAG: %d1 = moore.variable {{.*}}
+  // CHECK-DAG: [[TMP2:%.+]] = moore.read %b
+  // CHECK-DAG: %d2 = moore.variable {{.*}}
   bit signed [31:0] d1 = signed'(b);
   bit [31:0] d2 = unsigned'(b);
 
   // Width conversion.
-  // CHECK: [[TMP1:%.+]] = moore.read %b
-  // CHECK: [[TMP2:%.+]] = moore.trunc [[TMP1]] : i32 -> i19
-  // CHECK: %e = moore.variable [[TMP2]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.read %b
+  // CHECK-DAG: [[TMP2:%.+]] = moore.trunc [[TMP1]] : i32 -> i19
+  // CHECK-DAG: %e = moore.variable {{.*}}
   bit signed [18:0] e = 19'(b);
 
   // Implicit conversion for literals.
-  // CHECK: [[TMP1:%.+]] = moore.constant 0 : i64
-  // CHECK: [[TMP2:%.+]] = moore.sbv_to_packed [[TMP1]] : struct<{a: i32, b: i32}>
-  // CHECK: %f = moore.variable [[TMP2]]
+  // CHECK-DAG: [[TMP1:%.+]] = moore.constant 0 : i64
+  // CHECK-DAG: [[TMP2:%.+]] = moore.sbv_to_packed [[TMP1]] : struct<{a: i32, b: i32}>
+  // CHECK-DAG: %f = moore.variable {{.*}}
   struct packed { int a; int b; } f = '0;
 endmodule
 
@@ -1673,10 +1884,10 @@ endmodule
 module TimeConversion1;
   timeunit 10fs / 1fs;
   // CHECK-DAG: [[TMP:%.+]] = moore.constant_time 12340 fs
-  // CHECK: moore.variable [[TMP]] : <time>
+  // CHECK-DAG: moore.variable {{.*}} : <time>
   time t = 1234;
   // CHECK-DAG: [[TMP:%.+]] = moore.constant 1234 : i32
-  // CHECK: moore.variable [[TMP]] : <i32>
+  // CHECK-DAG: moore.variable {{.*}} : <i32>
   int i = 12.34ps;
 endmodule
 
@@ -1684,10 +1895,10 @@ endmodule
 module TimeConversion2;
   timeunit 100fs / 1fs;
   // CHECK-DAG: [[TMP:%.+]] = moore.constant_time 123400 fs
-  // CHECK: moore.variable [[TMP]] : <time>
+  // CHECK-DAG: moore.variable {{.*}} : <time>
   time t = 1234;
   // CHECK-DAG: [[TMP:%.+]] = moore.constant 123 : i32
-  // CHECK: moore.variable [[TMP]] : <i32>
+  // CHECK-DAG: moore.variable {{.*}} : <i32>
   int i = 12.34ps;
 endmodule
 
@@ -1721,18 +1932,14 @@ module PortsTop;
   wire w2, v2;
   // CHECK: [[X2:%.+]] = moore.read %x2
   // CHECK: [[Y2:%.+]] = moore.read %y2
-  // CHECK: [[B0:%.+]], [[B1:%.+]], [[B2:%.+]] = moore.instance "p2" @PortsExplicit(
+  // CHECK: [[B1:%.+]] = moore.instance "p2" @PortsExplicit(
   // CHECK-SAME:   a0: [[X2]]: !moore.l1
   // CHECK-SAME:   a1: [[Y2]]: !moore.l2
   // CHECK-SAME: ) -> (
-  // CHECK-SAME:   b0: !moore.i32
   // CHECK-SAME:   b1: !moore.l1
-  // CHECK-SAME:   b2: !moore.l1
   // CHECK-SAME: )
-  // CHECK-NEXT: moore.assign %z2, [[B0]]
   // CHECK-NEXT: moore.assign %w2, [[B1]]
-  // CHECK-NEXT: moore.assign %v2, [[B2]]
-  PortsExplicit p2(x2, y2, z2, w2, v2);
+  PortsExplicit p2(x2, y2, w2);
 
   wire x3, y3;
   wire [2:0] z3;
@@ -1741,11 +1948,13 @@ module PortsTop;
   // CHECK: [[Y3:%.+]] = moore.read %y3
   // CHECK: [[V2:%.+]] = moore.extract_ref %z3 from 0
   // CHECK: [[V1:%.+]] = moore.extract_ref %z3 from 1
-  // CHECK: [[V0:%.+]] = moore.extract_ref %z3 from 2
-  // CHECK: [[V0_READ:%.+]] = moore.read [[V0]]
+  // CHECK: [[Z3_READ:%.+]] = moore.read %z3
+  // CHECK: [[C2_I32:%.+]] = moore.constant 2 : i32
+  // CHECK: [[V0_READ:%.+]] = moore.dyn_extract [[Z3_READ]] from [[C2_I32]]
   // CHECK: [[C1:%.+]] = moore.extract_ref %w3 from 0
-  // CHECK: [[C0:%.+]] = moore.extract_ref %w3 from 1
-  // CHECK: [[C0_READ:%.+]] = moore.read [[C0]]
+  // CHECK: [[W3_READ:%.+]] = moore.read %w3
+  // CHECK: [[C1_I32:%.+]] = moore.constant 1 : i32
+  // CHECK: [[C0_READ:%.+]] = moore.dyn_extract [[W3_READ]] from [[C1_I32]]
   // CHECK: [[V1_VALUE:%.+]], [[C1_VALUE:%.+]] = moore.instance "p3" @MultiPorts(
   // CHECK-SAME:   a0: [[X3]]: !moore.l1
   // CHECK-SAME:   a1: [[Y3]]: !moore.l1
@@ -1764,7 +1973,7 @@ module PortsTop;
   // CHECK: %a = moore.net wire : <l1>
   // CHECK: [[A_VALUE:%.+]] = moore.read %a
   // CHECK: [[X4:%.+]] = moore.read %x4
-  // CHECK: %c = moore.variable : <l1>
+  // CHECK: %c = moore.net wire : <l1>
   // CHECK: [[C_VALUE:%.+]] = moore.read %c
   // CHECK: [[D_VALUE:%.+]], [[E_VALUE:%.+]] = moore.instance "p4" @PortsUnconnected(
   // CHECK-SAME: a: [[A_VALUE]]: !moore.l1
@@ -1823,12 +2032,8 @@ module PortsExplicit(
   input .a0(x),
   // CHECK-SAME: in %a1 : !moore.l2
   input .a1({y, z}),
-  // CHECK-SAME: out b0 : !moore.i32
-  output .b0(42),
   // CHECK-SAME: out b1 : !moore.l1
-  output .b1(x),
-  // CHECK-SAME: out b2 : !moore.l1
-  output .b2(y ^ z)
+  output .b1(x)
 );
   logic x, y, z;
 
@@ -1838,12 +2043,8 @@ module PortsExplicit(
   // CHECK: moore.assign [[TMP]], %a1
 
   // Output mappings
-  // CHECK: [[B0:%.+]] = moore.constant 42
   // CHECK: [[X_READ:%.+]] = moore.read %x
-  // CHECK: [[Y_READ:%.+]] = moore.read %y
-  // CHECK: [[Z_READ:%.+]] = moore.read %z
-  // CHECK: [[B2:%.+]] = moore.xor [[Y_READ]], [[Z_READ]]
-  // CHECK: moore.output [[B0]], [[X_READ]], [[B2]]
+  // CHECK: moore.output [[X_READ]]
 endmodule
 
 // CHECK-LABEL: moore.module private @MultiPorts
@@ -1903,7 +2104,7 @@ module PortsUnconnected(
   // Internal nets and variables created by Slang for each port.
   // CHECK: [[A_INT:%.+]] = moore.net name "a" wire : <l1>
   // CHECK: [[B_INT:%.+]] = moore.net name "b" wire : <l1>
-  // CHECK: [[C_INT:%.+]] = moore.variable name "c" : <l1>
+  // CHECK: [[C_INT:%.+]] = moore.net name "c" wire : <l1>
   // CHECK: [[D_INT:%.+]] = moore.net wire : <l1>
   // CHECK: [[E_INT:%.+]] = moore.net wire : <l1>
   
@@ -1918,33 +2119,32 @@ endmodule
 // CHECK-LABEL: moore.module @GenerateConstructs()
 module GenerateConstructs;
   genvar i;
-  // CHECK: [[TMP:%.+]] = moore.constant 2
-  // CHECK: dbg.variable "p", [[TMP]]
+  // CHECK-DAG: [[TMP:%.+]] = moore.constant 2
+  // CHECK-DAG: dbg.variable "p", [[TMP]]
   parameter p = 2;
-  
+
   generate
-    // CHECK: [[TMP:%.+]] = moore.constant 0
-    // CHECK: dbg.variable "i", [[TMP]]
-    // CHECK: [[TMP:%.+]] = moore.constant 0
-    // CHECK: %genblk1_0.g1 = moore.variable [[TMP]]
-    // CHECK: [[TMP:%.+]] = moore.constant 1
-    // CHECK: dbg.variable "i", [[TMP]]
-    // CHECK: [[TMP:%.+]] = moore.constant 1
-    // CHECK: %genblk1_1.g1 = moore.variable [[TMP]]
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 0
+    // CHECK-DAG: dbg.variable "i", [[TMP]]
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 0
+    // CHECK-DAG: %genblk1_0.g1 = moore.variable {{.*}}
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 1
+    // CHECK-DAG: dbg.variable "i", [[TMP]]
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 1
+    // CHECK-DAG: %genblk1_1.g1 = moore.variable {{.*}}
     for (i = 0; i < 2; i = i + 1) begin
       integer g1 = i;
     end
 
-    // CHECK: [[TMP:%.+]] = moore.constant 2 : i32
-    // CHECK: %genblk2.g2 = moore.variable [[TMP]] : <i32>
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 2 : i32
+    // CHECK-DAG: %genblk2.g2 = moore.variable {{.*}} : <i32>
     if (p == 2) begin
       int g2 = 2;
     end else begin
       int g2 = 3;
     end
-    
-    // CHECK: [[TMP:%.+]] = moore.constant 2 : i32
-    // CHECK: %genblk3.g3 = moore.variable [[TMP]] : <i32>
+    // CHECK-DAG: [[TMP:%.+]] = moore.constant 2 : i32
+    // CHECK-DAG: %genblk3.g3 = moore.variable {{.*}} : <i32>
     case (p)
       2: begin
         int g3 = 2;
@@ -2057,6 +2257,17 @@ function void simpleFunc5();
   // CHECK: return
 endfunction
 
+// CHECK-LABEL: func.func private @sformatReturn(
+// CHECK-SAME:   %arg0: !moore.i32
+// CHECK-SAME: ) -> !moore.string
+function string sformatReturn(int n);
+  // CHECK: [[FMT:%.+]] = moore.fmt.int
+  // CHECK: [[CONCAT:%.+]] = moore.fmt.concat
+  // CHECK: [[STR:%.+]] = moore.fstring_to_string [[CONCAT]]
+  // CHECK: return [[STR]]
+  return $sformatf("item_%0d", n);
+endfunction
+
 // CHECK-LABEL: func.func private @funcArgs1(
 // CHECK-SAME:    %arg0: !moore.i32
 // CHECK-SAME:    %arg1: !moore.ref<i32>
@@ -2115,7 +2326,7 @@ function void ConvertConditionalExprsToResultType(bit [15:0] x, struct packed { 
   r = z ? y : x;
 endfunction
 
-// CHECK-LABEL: func.func private @ImplicitEventControl(
+// CHECK-LABEL: moore.coroutine private @ImplicitEventControl(
 // CHECK-SAME: [[X:%[^:]+]]: !moore.ref<i32>
 // CHECK-SAME: [[Y:%[^:]+]]: !moore.ref<i32>
 task automatic ImplicitEventControl(ref int x, ref int y);
@@ -2145,7 +2356,7 @@ task automatic ImplicitEventControl(ref int x, ref int y);
   @* dummyD(x + y);
 endtask
 
-// CHECK-LABEL: func.func private @DelayControl(
+// CHECK-LABEL: moore.coroutine private @DelayControl(
 // CHECK-SAME: [[X:%[^:]+]]: !moore.time
 task automatic DelayControl(time x);
   // CHECK: [[TMP:%.+]] = moore.constant_time 1234000 fs
@@ -2158,7 +2369,7 @@ task automatic DelayControl(time x);
   #x dummyA();
 endtask
 
-// CHECK-LABEL: func.func private @SignalEventControl(
+// CHECK-LABEL: moore.coroutine private @SignalEventControl(
 // CHECK-SAME: [[X:%[^:]+]]: !moore.ref<i32>
 // CHECK-SAME: [[Y:%[^:]+]]: !moore.ref<i32>
 // CHECK-SAME: [[T:%[^:]+]]: !moore.ref<i1>
@@ -2257,7 +2468,7 @@ task automatic SignalEventControl(ref int x, ref int y, ref bit t, ref bit u, re
   @(posedge t iff u, negedge u iff v) dummyA();
 endtask
 
-// CHECK-LABEL: func.func private @ImplicitEventControlExamples(
+// CHECK-LABEL: moore.coroutine private @ImplicitEventControlExamples(
 task automatic ImplicitEventControlExamples();
   // Taken from IEEE 1800-2017 section 9.4.2.2 "Implicit event_expression list".
   bit a, b, c, d, f, y, tmp1, tmp2;
@@ -2346,38 +2557,96 @@ task automatic ImplicitEventControlExamples();
   end
 endtask
 
+// CHECK-LABEL: moore.module @WaitStatementTest() {
+// CHECK-DAG:     [[C0:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[C1:%.+]] = moore.constant 0 : l32
+// CHECK-DAG:     [[C2:%.+]] = moore.constant 0 : l1
+// CHECK-DAG:     [[V0:%.+]] = moore.variable {{.*}} : <l1>
+// CHECK-DAG:     [[C3:%.+]] = moore.constant 1 : i32
+// CHECK-DAG:     [[C4:%.+]] = moore.constant 1 : l32
+// CHECK-DAG:     [[C5:%.+]] = moore.constant 1 : l1
+// CHECK-DAG:     [[V1:%.+]] = moore.net wire {{.*}} : <l1>
+// CHECK-DAG:     [[C6:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[C7:%.+]] = moore.constant 0 : l32
+// CHECK-DAG:     [[C8:%.+]] = moore.constant 0 : l1
+// CHECK-DAG:     [[V2:%.+]] = moore.variable {{.*}} : <l1>
+// CHECK:         moore.procedure initial {
+// CHECK:           moore.wait_level {
+// CHECK:             [[R0:%.+]] = moore.read [[V2]] : <l1>
+// CHECK:             moore.detect_level [[R0]] : l1
+// CHECK:           }
+// CHECK:           [[R1:%.+]] = moore.read [[V1]] : <l1>
+// CHECK:           moore.blocking_assign [[V0]], [[R1]] : l1
+// CHECK:           moore.return
+// CHECK:         }
+// CHECK:         moore.procedure initial {
+// CHECK:           moore.wait_level {
+// CHECK:             [[R2:%.+]] = moore.read [[V0]] : <l1>
+// CHECK:             moore.detect_level [[R2]] : l1
+// CHECK:           }
+// CHECK:           [[C9:%.+]] = moore.constant 0 : i32
+// CHECK:           [[C10:%.+]] = moore.constant 0 : l32
+// CHECK:           [[C11:%.+]] = moore.constant 0 : l1
+// CHECK:           moore.blocking_assign [[V2]], [[C11]] : l1
+// CHECK:           moore.return
+// CHECK:         }
+// CHECK:         moore.output
+// CHECK:       }
+
+module WaitStatementTest();
+	reg a = 0;
+	wire b = 1;
+	reg enable = 0;
+
+	initial begin
+		wait (enable) a = b;
+	end
+	
+	initial begin
+		wait (a);
+		enable = 0;
+	end
+endmodule
+
 // CHECK-LABEL: moore.module @ImmediateAssert(in %clk : !moore.l1) 
 module ImmediateAssert(input clk);
   // CHECK: [[CLK:%.+]] = moore.net name "clk" wire : <l1>
   // CHECK: [[A:%.+]] = moore.variable : <i1>
   bit a;
 
-  // CHECK: moore.procedure always
+  // CHECK: moore.procedure always_comb
     // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
     // CHECK: [[OneBX:%.+]] = moore.constant bX : l1
     // CHECK: [[NE:%.+]] = moore.ne [[READ_CLK]], [[OneBX]] : l1 -> l1
     // CHECK: moore.assert immediate [[NE]] : l1
-  assert (clk != 1'bx);
+  always_comb begin
+    assert (clk != 1'bx);
+  end
 
-  // CHECK: moore.procedure always
+  // CHECK: moore.procedure always_comb
     // CHECK: [[C100:%.+]] = moore.constant 100 : i32
     // CHECK: [[BC:%.+]] = moore.bool_cast [[C100]] : i32 -> i1
     // CHECK: moore.assume observed [[BC]] : i1
-  assume #0 (100);
+  always_comb begin
+    assume #0 (100);
+  end
 
-  // CHECK: moore.procedure always
+  // CHECK: moore.procedure always_comb
     // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
     // CHECK: moore.cover final [[READ_A]] : i1
-  cover final (a);
+  always_comb begin
+    cover final (a);
+  end
 endmodule
 
 // CHECK-LABEL: moore.module @ImmediateAssertiWithActionBlock() 
 module ImmediateAssertiWithActionBlock;
   logic x;
-  int a;
-// CHECK: moore.procedure always {
+  int a, b, c;
+// CHECK: moore.procedure always_comb {
   // CHECK: [[READ_X:%.+]] = moore.read %x : <l1>
-  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_bool [[READ_X]] : l1
+  // CHECK: [[X_INT:%.+]] = moore.logic_to_int [[READ_X]] : l1
+  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_int [[X_INT]] : i1
   // CHECK: cf.cond_br [[CONV_X]], ^bb1, ^bb2
 // CHECK: ^bb1:  // pred: ^bb0
   // CHECK: [[C1:%.+]] = moore.constant 1 : i32
@@ -2386,39 +2655,72 @@ module ImmediateAssertiWithActionBlock;
 // CHECK: ^bb2:  // 2 preds: ^bb0, ^bb1
   // CHECK:   moore.return
 // CHECK: }
-  assert (x) a = 1;
+  always_comb begin
+    assert (x) a = 1;
+  end
 
-// CHECK: moore.procedure always {
+// CHECK: moore.procedure always_comb {
   // CHECK: [[READ_X:%.+]] = moore.read %x : <l1>
-  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_bool [[READ_X]] : l1
+  // CHECK: [[X_INT:%.+]] = moore.logic_to_int [[READ_X]] : l1
+  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_int [[X_INT]] : i1
   // CHECK: cf.cond_br [[CONV_X]], ^bb1, ^bb2
 // CHECK: ^bb1:  // pred: ^bb0
   // CHECK: cf.br ^bb3
 // CHECK: ^bb2:  // pred: ^bb0
   // CHECK: [[C0:%.+]] = moore.constant 0 : i32
-  // CHECK: moore.blocking_assign %a, [[C0]] : i32
+  // CHECK: moore.blocking_assign %b, [[C0]] : i32
   // CHECK: cf.br ^bb3
 // CHECK: ^bb3:  // 2 preds: ^bb1, ^bb2
   // CHECK: moore.return
 // CHECK: }
-  assert (x) else a = 0;
+  always_comb begin
+    assert (x) else b = 0;
+  end
 
-// CHECK: moore.procedure always {
+// CHECK: moore.procedure always_comb {
   // CHECK: [[READ_X:%.+]] = moore.read %x : <l1>
-  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_bool [[READ_X]] : l1
+  // CHECK: [[X_INT:%.+]] = moore.logic_to_int [[READ_X]] : l1
+  // CHECK: [[CONV_X:%.+]] = moore.to_builtin_int [[X_INT]] : i1
   // CHECK: cf.cond_br [[CONV_X]], ^bb1, ^bb2
 // CHECK: ^bb1:  // pred: ^bb0
   // CHECK: [[C1:%.+]] = moore.constant 1 : i32
-  // CHECK: moore.blocking_assign %a, [[C1]] : i32
+  // CHECK: moore.blocking_assign %c, [[C1]] : i32
   // CHECK: cf.br ^bb3
 // CHECK: ^bb2:  // pred: ^bb0
   // CHECK: [[C0:%.+]] = moore.constant 0 : i32
-  // CHECK: moore.blocking_assign %a, [[C0]] : i32
+  // CHECK: moore.blocking_assign %c, [[C0]] : i32
   // CHECK: cf.br ^bb3
 // CHECK: ^bb3:  // 2 preds: ^bb1, ^bb2
   // CHECK: moore.return
 // CHECK: }
-  assert (x) a = 1; else a = 0;
+  always_comb begin
+    assert (x) c = 1; else c = 0;
+  end
+
+  // Assert in function block
+  // CHECK:func.func private @check([[ARG:%.*]]: !moore.l32) {
+  // CHECK:  [[C0:%.+]] = moore.constant 0 : l32
+  // CHECK:  [[COND:%.+]] = moore.ugt [[ARG]], [[C0]] : l32 -> l1
+  // CHECK:  moore.assert immediate [[COND]] : l1
+  function automatic void check(logic[31:0] w);
+    assert (w > 0);
+  endfunction
+endmodule
+
+// CHECK-LABEL: moore.module @AssertNoActionBlock
+module AssertNoActionBlock(input clk_i, input rst_ni, input eret_o);
+  typedef struct packed {
+    logic valid;
+  } ex_t;
+  ex_t ex_i;
+
+  // CHECK: %[[ENABLE:[0-9]+]] = moore.to_builtin_int %{{[0-9]+}} : i1
+  // CHECK: %[[PROP:[0-9]+]] = moore.to_builtin_int %{{[0-9]+}} : i1
+  // CHECK: %[[CLK_READ:[0-9]+]] = moore.read %clk_i_0 : <l1>
+  // CHECK: %[[CLK_I1:[0-9]+]] = moore.to_builtin_int %{{[0-9]+}} : i1
+  // CHECK: %[[CLOCK_OP:[0-9]+]] = ltl.clock %[[PROP]], posedge %[[CLK_I1]] : i1
+  // CHECK: verif.assert %[[CLOCK_OP]] if %[[ENABLE]] : !ltl.sequence
+  assert property (@(posedge clk_i) disable iff (!rst_ni !== '0) !(eret_o && ex_i.valid));
 endmodule
 
 // CHECK-LABEL: moore.module @ConcurrentAssert(in %clk : !moore.l1)
@@ -2428,382 +2730,552 @@ module ConcurrentAssert(input clk);
   bit a;
   // CHECK: [[B:%.+]] = moore.variable : <l1>
   logic b;
+  // CHECK: [[MULTI:%.+]] = moore.variable : <i2>
+  bit [1:0] multi;
 
   // Simple
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: verif.assert [[CONV_A]] : i1
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a);
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_A]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a);
 
   // Sequence Concat
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 1 : i1
-    // CHECK: verif.assert [[REPEAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a [+]);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[NONCONCATREPEAT_OP:%.+]] = ltl.non_consecutive_repeat [[CONV_A]], 2, 0 : i1
-    // CHECK: verif.assert [[NONCONCATREPEAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a [= 2]);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[GOTO_OP:%.+]] = ltl.goto_repeat [[CONV_A]], 2, 2 : i1
-    // CHECK: verif.assert [[GOTO_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a [-> 2:4]);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 0, 0 : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[DELAY_B:%.+]] = ltl.delay [[CONV_B]], 0, 0 : i1
-    // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_A]], [[DELAY_B]] : !ltl.sequence, !ltl.sequence
-    // CHECK: verif.assert [[CONCAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a ##0 b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 0, 0 : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[DELAY_B:%.+]] = ltl.delay [[CONV_B]], 1 : i1
-    // CHECK: [[READ_A2:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A2:%.+]] = moore.to_builtin_bool [[READ_A2]] : i1
-    // CHECK: [[DELAY_A2:%.+]] = ltl.delay [[CONV_A2]], 3, 2 : i1
-    // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_A]], [[DELAY_B]], [[DELAY_A2]] : !ltl.sequence, !ltl.sequence, !ltl.sequence
-    // CHECK: verif.assert [[CONCAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a ##[+] b ##[3:5] a);
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 1 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[REPEAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a [+]);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[NONCONCATREPEAT_OP:%.+]] = ltl.non_consecutive_repeat [[CONV_A]], 2, 0 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[NONCONCATREPEAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a [= 2]);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[GOTO_OP:%.+]] = ltl.goto_repeat [[CONV_A]], 2, 2 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[GOTO_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a [-> 2:4]);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 0, 0 : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[DELAY_B:%.+]] = ltl.delay [[CONV_B]], 0, 0 : i1
+  // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_A]], [[DELAY_B]] : !ltl.sequence, !ltl.sequence
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONCAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a ##0 b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 0, 0 : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[DELAY_B:%.+]] = ltl.delay [[CONV_B]], 1 : i1
+  // CHECK: [[READ_A2:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A2:%.+]] = moore.to_builtin_int [[READ_A2]] : i1
+  // CHECK: [[DELAY_A2:%.+]] = ltl.delay [[CONV_A2]], 3, 2 : i1
+  // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_A]], [[DELAY_B]], [[DELAY_A2]] : !ltl.sequence, !ltl.sequence, !ltl.sequence
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONCAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a ##[+] b ##[3:5] a);
+
 
   // Unary
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_A]] : i1
-    // CHECK: verif.assert [[NOT_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (not a);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[EVEN_OP:%.+]] = ltl.eventually [[CONV_A]] : i1
-    // CHECK: verif.assert [[EVEN_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (s_eventually a);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 0 : i1
-    // CHECK: verif.assert [[REPEAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (always a);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 2, 1 : i1
-    // CHECK: verif.assert [[REPEAT_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (always [2:3] a);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
-    // CHECK: verif.assert [[DELAY_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (nexttime a);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 5, 0 : i1
-    // CHECK: verif.assert [[DELAY_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (nexttime [5] a);
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_A]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[NOT_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) not a);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[EVEN_OP:%.+]] = ltl.eventually [[CONV_A]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[EVEN_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) s_eventually a);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 0 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[REPEAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) always a);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[REPEAT_OP:%.+]] = ltl.repeat [[CONV_A]], 2, 1 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[REPEAT_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) always [2:3] a);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[DELAY_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) nexttime a);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 5, 0 : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[DELAY_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) nexttime [5] a);
+
 
   // Binary
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: verif.assert [[AND_OP]] : i1
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a and b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[OR_OP:%.+]] = ltl.or [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: verif.assert [[OR_OP]] : i1
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a or b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: verif.assert [[INTER_OP]] : i1
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a intersect b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[REPEAT_A:%.+]] = ltl.repeat [[CONV_A]], 0 : i1
-    // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[REPEAT_A]], [[CONV_B]] : !ltl.sequence, i1
-    // CHECK: verif.assert [[INTER_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a throughout b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[CONST_T:%.+]] = hw.constant true
-    // CHECK: [[REPEAT_T:%.+]] = ltl.repeat [[CONST_T]], 0 : i1
-    // CHECK: [[DELAY_RT:%.+]] = ltl.delay [[REPEAT_T]], 1, 0 : !ltl.sequence
-    // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
-    // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_RT]], [[DELAY_A]], [[CONST_T]] : !ltl.sequence, !ltl.sequence, i1
-    // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[CONCAT_OP]], [[CONV_B]] : !ltl.sequence, i1
-    // CHECK: verif.assert [[INTER_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a within b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[OR_OP:%.+]] = ltl.or [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[OR_OP]] : i1
-    // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: [[IFF:%.+]] = ltl.or [[NOT_OP]], [[AND_OP]] : !ltl.property, i1
-    // CHECK: verif.assert [[IFF]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a iff b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[UNTIL_OP:%.+]] = ltl.until [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: verif.assert [[UNTIL_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a until b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[UNTIL_OP:%.+]] = ltl.until [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[UNTIL_OP]] : !ltl.property
-    // CHECK: [[OR_OP:%.+]] = ltl.or [[NOT_OP]], [[AND_OP]] : !ltl.property, i1
-    // CHECK: verif.assert [[OR_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a until_with b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_A]] : i1
-    // CHECK: [[OR_OP:%.+]] = ltl.or [[NOT_OP]], [[CONV_B]] : !ltl.property, i1
-    // CHECK: verif.assert [[OR_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a implies b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONV_A]], [[CONV_B]] : i1, i1
-    // CHECK: verif.assert [[IMPLICATION_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a |-> b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[CONST_T:%.+]] = hw.constant true
-    // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
-    // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_OP]], [[CONST_T]] : !ltl.sequence, i1
-    // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONCAT_OP]], [[CONV_B]] : !ltl.sequence, i1
-    // CHECK: verif.assert [[IMPLICATION_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a |=> b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_B]] : i1
-    // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONV_A]], [[NOT_OP]] : i1, !ltl.property
-    // CHECK: [[NOT_IMPLI_OP:%.+]] = ltl.not [[IMPLICATION_OP]] : !ltl.property
-    // CHECK: verif.assert [[NOT_IMPLI_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a #-# b);
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
-    // CHECK: [[CONV_B:%.+]] = moore.to_builtin_bool [[READ_B]] : l1
-    // CHECK: [[CONST_T:%.+]] = hw.constant true
-    // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_B]] : i1
-    // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
-    // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_OP]], [[CONST_T]] : !ltl.sequence, i1
-    // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONCAT_OP]], [[NOT_OP]] : !ltl.sequence, !ltl.property
-    // CHECK: [[NOT_IMPLI_OP:%.+]] = ltl.not [[IMPLICATION_OP]] : !ltl.property
-    // CHECK: verif.assert [[NOT_IMPLI_OP]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
-  assert property (a #=# b);
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[AND_OP]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a and b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[OR_OP:%.+]] = ltl.or [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[OR_OP]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a or b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[INTER_OP]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a intersect b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[REPEAT_A:%.+]] = ltl.repeat [[CONV_A]], 0 : i1
+  // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[REPEAT_A]], [[CONV_B]] : !ltl.sequence, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[INTER_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a throughout b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[CONST_T:%.+]] = hw.constant true
+  // CHECK: [[REPEAT_T:%.+]] = ltl.repeat [[CONST_T]], 0 : i1
+  // CHECK: [[DELAY_RT:%.+]] = ltl.delay [[REPEAT_T]], 1, 0 : !ltl.sequence
+  // CHECK: [[DELAY_A:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
+  // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_RT]], [[DELAY_A]], [[CONST_T]] : !ltl.sequence, !ltl.sequence, i1
+  // CHECK: [[INTER_OP:%.+]] = ltl.intersect [[CONCAT_OP]], [[CONV_B]] : !ltl.sequence, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[INTER_OP]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) a within b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[OR_OP:%.+]] = ltl.or [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[OR_OP]] : i1
+  // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[IFF:%.+]] = ltl.or [[NOT_OP]], [[AND_OP]] : !ltl.property, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[IFF]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a iff b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[UNTIL_OP:%.+]] = ltl.until [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[UNTIL_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a until b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[UNTIL_OP:%.+]] = ltl.until [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[AND_OP:%.+]] = ltl.and [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[UNTIL_OP]] : !ltl.property
+  // CHECK: [[OR_OP:%.+]] = ltl.or [[NOT_OP]], [[AND_OP]] : !ltl.property, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[OR_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a until_with b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_A]] : i1
+  // CHECK: [[OR_OP:%.+]] = ltl.or [[NOT_OP]], [[CONV_B]] : !ltl.property, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[OR_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a implies b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONV_A]], [[CONV_B]] : i1, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[IMPLICATION_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a |-> b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[CONST_T:%.+]] = hw.constant true
+  // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
+  // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_OP]], [[CONST_T]] : !ltl.sequence, i1
+  // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONCAT_OP]], [[CONV_B]] : !ltl.sequence, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[IMPLICATION_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a |=> b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_B]] : i1
+  // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONV_A]], [[NOT_OP]] : i1, !ltl.property
+  // CHECK: [[NOT_IMPLI_OP:%.+]] = ltl.not [[IMPLICATION_OP]] : !ltl.property
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[NOT_IMPLI_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a #-# b);
+
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read [[B]] : <l1>
+  // CHECK: [[READ_B_INT:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_B:%.+]] = moore.to_builtin_int [[READ_B_INT]] : i1
+  // CHECK: [[CONST_T:%.+]] = hw.constant true
+  // CHECK: [[NOT_OP:%.+]] = ltl.not [[CONV_B]] : i1
+  // CHECK: [[DELAY_OP:%.+]] = ltl.delay [[CONV_A]], 1, 0 : i1
+  // CHECK: [[CONCAT_OP:%.+]] = ltl.concat [[DELAY_OP]], [[CONST_T]] : !ltl.sequence, i1
+  // CHECK: [[IMPLICATION_OP:%.+]] = ltl.implication [[CONCAT_OP]], [[NOT_OP]] : !ltl.sequence, !ltl.property
+  // CHECK: [[NOT_IMPLI_OP:%.+]] = ltl.not [[IMPLICATION_OP]] : !ltl.property
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[NOT_IMPLI_OP]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
+  assert property (@(posedge clk) a #=# b);
 
   // Clocking
-  // CHECK: moore.procedure always
-    // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
-    // CHECK: [[CONV_A:%.+]] = moore.to_builtin_bool [[READ_A]] : i1
-    // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
-    // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_bool [[READ_CLK]] : l1
-    // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_A]], posedge [[CONV_CLK]] : i1
-    // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
+  // CHECK-NOT: moore.procedure always
+  // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_A]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
   assert property (@(posedge clk) a);
 
   // Sequence declaration
-  // CHECK: moore.procedure always {
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[DA:%.+]] = ltl.delay [[A]], 0, 0 : i1
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[DB:%.+]] = ltl.delay [[B]], 1, 0 : i1
-    // CHECK: [[RES:%.+]] = ltl.concat %6, %9 : !ltl.sequence, !ltl.sequence
-    // CHECK: verif.assert [[RES]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[DA:%.+]] = ltl.delay [[A]], 0, 0 : i1
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[DB:%.+]] = ltl.delay [[B]], 1, 0 : i1
+  // CHECK: [[RES:%.+]] = ltl.concat [[DA]], [[DB]] : !ltl.sequence, !ltl.sequence
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[RES]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
   sequence s1;
     a ##1 b;
   endsequence
-  assert property (s1);
+  assert property (@(posedge clk) s1);
 
-  // CHECK: moore.procedure always {
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[TRUE:%.+]] = hw.constant true
-    // CHECK: [[OP1:%.+]] = ltl.repeat [[TRUE]], 0 : i1
-    // CHECK: [[OP2:%.+]] = ltl.delay [[OP1]], 1, 0 : !ltl.sequence
-    // CHECK: [[OP3:%.+]] = ltl.delay [[B]], 1, 0 : i1
-    // CHECK: [[OP4:%.+]] = ltl.concat [[OP2]], [[OP3]], [[TRUE]] : !ltl.sequence, !ltl.sequence, i1
-    // CHECK: [[RES:%.+]] = ltl.intersect [[OP4]], [[A]] : !ltl.sequence, i1
-    // CHECK: verif.assert [[RES]] : !ltl.sequence
-    // CHECK: moore.return
-  // CHECK: }
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[TRUE:%.+]] = hw.constant true
+  // CHECK: [[OP1:%.+]] = ltl.repeat [[TRUE]], 0 : i1
+  // CHECK: [[OP2:%.+]] = ltl.delay [[OP1]], 1, 0 : !ltl.sequence
+  // CHECK: [[OP3:%.+]] = ltl.delay [[B]], 1, 0 : i1
+  // CHECK: [[OP4:%.+]] = ltl.concat [[OP2]], [[OP3]], [[TRUE]] : !ltl.sequence, !ltl.sequence, i1
+  // CHECK: [[RES:%.+]] = ltl.intersect [[OP4]], [[A]] : !ltl.sequence, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[RES]], posedge [[CONV_CLK]] : !ltl.sequence
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
   sequence s2(x, y);
     x within y;
   endsequence
-  assert property (s2(b, a));
+  assert property (@(posedge clk) s2(b, a));
 
-  // CHECK: moore.procedure always {
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[DA:%.+]] = ltl.delay [[A]], 0, 0 : i1
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[DB:%.+]] = ltl.delay [[B]], 1, 0 : i1
-    // CHECK: [[OP1:%.+]] = ltl.concat [[DA]], [[DB]] : !ltl.sequence, !ltl.sequence
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B2:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[RES:%.+]] = ltl.implication [[OP1]], [[B2]] : !ltl.sequence, i1
-    // CHECK: verif.assert [[RES]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[DA:%.+]] = ltl.delay [[A]], 0, 0 : i1
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[DB:%.+]] = ltl.delay [[B]], 1, 0 : i1
+  // CHECK: [[OP1:%.+]] = ltl.concat [[DA]], [[DB]] : !ltl.sequence, !ltl.sequence
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B2:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[RES:%.+]] = ltl.implication [[OP1]], [[B2]] : !ltl.sequence, i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[RES]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
   property p1;
     s1 |-> b;
   endproperty
-  assert property (p1);
+  assert property (@(posedge clk) p1);
 
-  // CHECK: moore.procedure always {
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A1:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A2:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B1:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[TRUE:%.+]] = hw.constant true
-    // CHECK: [[OP1:%.+]] = ltl.repeat [[TRUE]], 0 : i1
-    // CHECK: [[OP2:%.+]] = ltl.delay [[OP1]], 1, 0 : !ltl.sequence
-    // CHECK: [[OP3:%.+]] = ltl.delay [[A2]], 1, 0 : i1
-    // CHECK: [[OP4:%.+]] = ltl.concat [[OP2]], [[OP3]], [[TRUE]] : !ltl.sequence, !ltl.sequence, i1
-    // CHECK: [[OP5:%.+]] = ltl.intersect [[OP4]], [[B1]] : !ltl.sequence, i1
-    // CHECK: [[TRUE1:%.+]] = hw.constant true
-    // CHECK: [[OP6:%.+]] = ltl.repeat [[TRUE1]], 0 : i1
-    // CHECK: [[OP7:%.+]] = ltl.delay [[OP6]], 1, 0 : !ltl.sequence
-    // CHECK: [[OP8:%.+]] = ltl.delay [[A1]], 1, 0 : i1
-    // CHECK: [[OP9:%.+]] = ltl.concat [[OP7]], [[OP8]], [[TRUE1]] : !ltl.sequence, !ltl.sequence, i1
-    // CHECK: [[OP10:%.+]] = ltl.intersect [[OP9]], [[OP5]] : !ltl.sequence, !ltl.sequence
-    // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
-    // CHECK: [[A3:%.+]] = moore.to_builtin_bool [[TMP]] : i1
-    // CHECK: [[DA3:%.+]] = ltl.delay [[A3]], 0, 0 : i1
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B2:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[DB2:%.+]] = ltl.delay [[B2]], 1, 0 : i1
-    // CHECK: [[OP11:%.+]] = ltl.concat [[DA3]], [[DB2]] : !ltl.sequence, !ltl.sequence
-    // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
-    // CHECK: [[B3:%.+]] = moore.to_builtin_bool [[TMP]] : l1
-    // CHECK: [[OP12:%.+]] = ltl.implication [[OP11]], [[B3]] : !ltl.sequence, i1
-    // CHECK: [[TRUE2:%.+]] = hw.constant true
-    // CHECK: [[OP13:%.+]] = ltl.delay [[OP10]], 1, 0 : !ltl.sequence
-    // CHECK: [[OP14:%.+]] = ltl.concat [[OP13]], [[TRUE2]] : !ltl.sequence, i1
-    // CHECK: [[RES:%.+]] = ltl.implication [[OP14]], [[OP12]] : !ltl.sequence, !ltl.property
-    // CHECK: verif.assert [[RES]] : !ltl.property
-    // CHECK: moore.return
-  // CHECK: }
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A1:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A2:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B1:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[TRUE:%.+]] = hw.constant true
+  // CHECK: [[OP1:%.+]] = ltl.repeat [[TRUE]], 0 : i1
+  // CHECK: [[OP2:%.+]] = ltl.delay [[OP1]], 1, 0 : !ltl.sequence
+  // CHECK: [[OP3:%.+]] = ltl.delay [[A2]], 1, 0 : i1
+  // CHECK: [[OP4:%.+]] = ltl.concat [[OP2]], [[OP3]], [[TRUE]] : !ltl.sequence, !ltl.sequence, i1
+  // CHECK: [[OP5:%.+]] = ltl.intersect [[OP4]], [[B1]] : !ltl.sequence, i1
+  // CHECK: [[TRUE1:%.+]] = hw.constant true
+  // CHECK: [[OP6:%.+]] = ltl.repeat [[TRUE1]], 0 : i1
+  // CHECK: [[OP7:%.+]] = ltl.delay [[OP6]], 1, 0 : !ltl.sequence
+  // CHECK: [[OP8:%.+]] = ltl.delay [[A1]], 1, 0 : i1
+  // CHECK: [[OP9:%.+]] = ltl.concat [[OP7]], [[OP8]], [[TRUE1]] : !ltl.sequence, !ltl.sequence, i1
+  // CHECK: [[OP10:%.+]] = ltl.intersect [[OP9]], [[OP5]] : !ltl.sequence, !ltl.sequence
+  // CHECK: [[TMP:%.+]] = moore.read %a : <i1>
+  // CHECK: [[A3:%.+]] = moore.to_builtin_int [[TMP]] : i1
+  // CHECK: [[DA3:%.+]] = ltl.delay [[A3]], 0, 0 : i1
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B2:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[DB2:%.+]] = ltl.delay [[B2]], 1, 0 : i1
+  // CHECK: [[OP11:%.+]] = ltl.concat [[DA3]], [[DB2]] : !ltl.sequence, !ltl.sequence
+  // CHECK: [[TMP:%.+]] = moore.read %b : <l1>
+  // CHECK: [[TMP_INT:%.+]] = moore.logic_to_int [[TMP]] : l1
+  // CHECK: [[B3:%.+]] = moore.to_builtin_int [[TMP_INT]] : i1
+  // CHECK: [[OP12:%.+]] = ltl.implication [[OP11]], [[B3]] : !ltl.sequence, i1
+  // CHECK: [[TRUE2:%.+]] = hw.constant true
+  // CHECK: [[OP13:%.+]] = ltl.delay [[OP10]], 1, 0 : !ltl.sequence
+  // CHECK: [[OP14:%.+]] = ltl.concat [[OP13]], [[TRUE2]] : !ltl.sequence, i1
+  // CHECK: [[RES:%.+]] = ltl.implication [[OP14]], [[OP12]] : !ltl.sequence, !ltl.property
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[RES]], posedge [[CONV_CLK]] : !ltl.property
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.property
   property p2(x, y);
     s2(x, y) |=> p1;
   endproperty
-  assert property (p2(a, s2(a, b)));
+  assert property (@(posedge clk) p2(a, s2(a, b)));
 
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[READ_B:%.+]] = moore.read %b : <l1>
+  // CHECK: [[ENABLE:%.+]] = moore.not [[READ_B]]
+  // CHECK: [[CONV_1_ENABLE:%.+]] = moore.logic_to_int [[ENABLE]] : l1
+  // CHECK: [[CONV_2_ENABLE:%.+]] = moore.to_builtin_int [[CONV_1_ENABLE]] : i1
+  // CHECK: [[READ_A:%.+]] = moore.read %a : <i1>
+  // CHECK: [[CONV_A:%.+]] = moore.to_builtin_int [[READ_A]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_A]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] if [[CONV_2_ENABLE]] : !ltl.sequence
+  assert property (@(posedge clk) disable iff (b) a);
+
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[READ_A:%.+]] = moore.read %a : <i1>
+  // CHECK: [[ENABLE:%.+]] = moore.not [[READ_A]]
+  // CHECK: [[ENABLE_CONV:%.+]] = moore.to_builtin_int [[ENABLE]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read %b : <l1>
+  // CHECK: [[CONV_1_B:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_2_B:%.+]] = moore.to_builtin_int [[CONV_1_B]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_2_B]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] if [[ENABLE_CONV]] : !ltl.sequence
+  assert property (@(posedge clk) disable iff (a) b);
+
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[READ_A:%.+]] = moore.read %a : <i1>
+  // CHECK: [[ENABLE:%.+]] = moore.not [[READ_A]]
+  // CHECK: [[ENABLE_CONV:%.+]] = moore.to_builtin_int [[ENABLE]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read %b : <l1>
+  // CHECK: [[CONV_1_B:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_2_B:%.+]] = moore.to_builtin_int [[CONV_1_B]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_2_B]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assume [[CLK_OP]] if [[ENABLE_CONV]] : !ltl.sequence
+  assume property (@(posedge clk) disable iff (a) b);
+
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[READ_A:%.+]] = moore.read %a : <i1>
+  // CHECK: [[ENABLE:%.+]] = moore.not [[READ_A]]
+  // CHECK: [[ENABLE_CONV:%.+]] = moore.to_builtin_int [[ENABLE]] : i1
+  // CHECK: [[READ_B:%.+]] = moore.read %b : <l1>
+  // CHECK: [[CONV_1_B:%.+]] = moore.logic_to_int [[READ_B]] : l1
+  // CHECK: [[CONV_2_B:%.+]] = moore.to_builtin_int [[CONV_1_B]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_2_B]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] if [[ENABLE_CONV]] : !ltl.sequence
+  assert property (@(posedge clk) disable iff (a) b);
+
+  // CHECK-NOT: moore.procedure always {
+  // CHECK: [[READ_MULTI:%.+]] = moore.read [[MULTI]] : <i2>
+  // CHECK: [[BOOL_CAST:%.+]] = moore.bool_cast [[READ_MULTI]] : i2 -> i1
+  // CHECK: [[CONV_MULTI:%.+]] = moore.to_builtin_int [[BOOL_CAST]] : i1
+  // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : <l1>
+  // CHECK: [[READ_CLK_INT:%.+]] = moore.logic_to_int [[READ_CLK]] : l1
+  // CHECK: [[CONV_CLK:%.+]] = moore.to_builtin_int [[READ_CLK_INT]] : i1
+  // CHECK: [[CLK_OP:%.+]] = ltl.clock [[CONV_MULTI]], posedge [[CONV_CLK]] : i1
+  // CHECK: verif.assert [[CLK_OP]] : !ltl.sequence
+  assert property (@(posedge clk) multi);
 endmodule
 
 // CHECK: [[TMP:%.+]] = moore.constant 42 : i32
@@ -2893,8 +3365,8 @@ module RangeElementSelection(
     input reg [3:0] a [0:2],
     output reg [3:0] b,
     input reg [1:0] c);
-    // CHECK: [[A:%.+]] = moore.variable name "a" : <uarray<3 x l4>
-    // CHECK: [[C:%.+]] = moore.variable name "c" : <l2>
+    // CHECK: [[A:%.+]] = moore.net name "a" wire : <uarray<3 x l4>
+    // CHECK: [[C:%.+]] = moore.net name "c" wire : <l2>
 
     always_comb begin
       // CHECK: [[READ_A:%.+]] = moore.read [[A]] : <uarray<3 x l4>>
@@ -3289,12 +3761,67 @@ function automatic void ConcatSformatf(string testStr, string otherString, ref s
    $sformat(logicVector, "%s %s", testStr, otherString);
 endfunction
 
+// CHECK-LABEL: func.func private @Swrite(
+// CHECK-SAME: [[STR1:%[^,]+]]: !moore.string
+// CHECK-SAME: [[STR2:%[^,]+]]: !moore.string
+// CHECK-SAME: [[STR3:%[^,]+]]: !moore.ref<string>
+function automatic void Swrite(string testStr, string otherString, ref string outputString);
+   // CHECK: [[LV:%.+]] = moore.variable : <l64>
+   logic [63:0] logicVector;
+
+   // $swrite with a single arg
+   // CHECK-NOT: moore.fstring_to_string
+   $swrite(outputString);
+
+   // $swrite to a string output
+   // CHECK: [[FMTSTR1:%.+]] = moore.fmt.string [[STR1]]
+   // CHECK-NEXT: [[SPC:%.+]] = moore.fmt.literal " "
+   // CHECK-NEXT: [[FMTSTR2:%.+]] = moore.fmt.string [[STR2]]
+   // CHECK-NEXT: [[CONCAT:%.+]] = moore.fmt.concat ([[FMTSTR1]], [[SPC]], [[FMTSTR2]])
+   // CHECK-NEXT: [[STROUT:%.+]] = moore.fstring_to_string [[CONCAT]]
+   // CHECK-NEXT: moore.blocking_assign [[STR3]], [[STROUT]] : string
+   $swrite(outputString, "%s %s", testStr, otherString);
+
+   // $swrite to a logic vector (with conversion)
+   // CHECK: [[FMTSTR3:%.+]] = moore.fmt.string [[STR1]]
+   // CHECK-NEXT: [[SPC2:%.+]] = moore.fmt.literal " "
+   // CHECK-NEXT: [[FMTSTR4:%.+]] = moore.fmt.string [[STR2]]
+   // CHECK-NEXT: [[CONCAT2:%.+]] = moore.fmt.concat ([[FMTSTR3]], [[SPC2]], [[FMTSTR4]])
+   // CHECK-NEXT: [[STROUT2:%.+]] = moore.fstring_to_string [[CONCAT2]]
+   // CHECK-NEXT: [[CONV0:%.+]] = moore.string_to_int [[STROUT2]] : i64
+   // CHECK-NEXT: [[CONV:%.+]] = moore.int_to_logic [[CONV0]] : i64
+   // CHECK-NEXT: moore.blocking_assign [[LV]], [[CONV]] : l64
+   $swrite(logicVector, "%s %s", testStr, otherString);
+endfunction
+
+// CHECK-LABEL: func.func private @SwriteVariants(
+// CHECK-SAME: [[X:%[^,]+]]: !moore.i32
+// CHECK-SAME: [[OUT:%[^,]+]]: !moore.ref<string>
+function automatic void SwriteVariants(int x, ref string outputString);
+  // CHECK: [[FMT1:%.+]] = moore.fmt.int binary [[X]], align right, pad zero : i32
+  // CHECK-NEXT: [[STR1:%.+]] = moore.fstring_to_string [[FMT1]]
+  // CHECK-NEXT: moore.blocking_assign [[OUT]], [[STR1]] : string
+  $swriteb(outputString, x);
+
+  // CHECK: [[FMT2:%.+]] = moore.fmt.int octal [[X]], align right, pad zero : i32
+  // CHECK-NEXT: [[STR2:%.+]] = moore.fstring_to_string [[FMT2]]
+  // CHECK-NEXT: moore.blocking_assign [[OUT]], [[STR2]] : string
+  $swriteo(outputString, x);
+
+  // CHECK: [[FMT3:%.+]] = moore.fmt.int hex_lower [[X]], align right, pad zero : i32
+  // CHECK-NEXT: [[STR3:%.+]] = moore.fstring_to_string [[FMT3]]
+  // CHECK-NEXT: moore.blocking_assign [[OUT]], [[STR3]] : string
+  $swriteh(outputString, x);
+endfunction
+
 // CHECK-LABEL: moore.module @ContinuousAssignment(
 module ContinuousAssignment;
   // CHECK-NEXT: [[A:%.+]] = moore.variable
   // CHECK-NEXT: [[B:%.+]] = moore.variable
+  // CHECK-NEXT: [[C:%.+]] = moore.variable
   bit [41:0] a;
   bit [41:0] b;
+  bit [41:0] c;
 
   // CHECK-NEXT: [[TMP:%.+]] = moore.read [[B]]
   // CHECK-NEXT: [[NOTB:%.+]] = moore.not [[TMP]]
@@ -3304,11 +3831,11 @@ module ContinuousAssignment;
   // CHECK-NEXT: [[TMP:%.+]] = moore.read [[B]]
   // CHECK-NEXT: [[NOTB:%.+]] = moore.not [[TMP]]
   // CHECK-NEXT: [[TIME:%.+]] = moore.constant_time 1000000 fs
-  // CHECK-NEXT: moore.delayed_assign [[A]], [[NOTB]], [[TIME]]
-  assign #1ns a = ~b;
+  // CHECK-NEXT: moore.delayed_assign [[C]], [[NOTB]], [[TIME]]
+  assign #1ns c = ~b;
 endmodule
 
-// CHECK-LABEL: func.func private @BlockingAssignment(
+// CHECK-LABEL: moore.coroutine private @BlockingAssignment(
 // CHECK-SAME: [[A:%.+]]: !moore.ref<i42>
 // CHECK-SAME: [[B:%.+]]: !moore.i42
 // CHECK-SAME: [[C:%.+]]: !moore.i1
@@ -3335,7 +3862,7 @@ task BlockingAssignment(
   a = @(posedge c) ~b;
 endtask
 
-// CHECK-LABEL: func.func private @NonBlockingAssignment(
+// CHECK-LABEL: moore.coroutine private @NonBlockingAssignment(
 // CHECK-SAME: [[A:%.+]]: !moore.ref<i42>
 // CHECK-SAME: [[B:%.+]]: !moore.i42
 task NonBlockingAssignment(
@@ -3414,8 +3941,8 @@ module testFunctionCapture();
         return a;
     endfunction
 
-    // CHECK: [[RETURNEDA:%.+]] = func.call @testCapture([[A]]) : (!moore.ref<l1>) -> !moore.l1
-    // CHECK: [[B:%.+]] = moore.variable [[RETURNEDA]] : <l1>
+    // CHECK-DAG: [[RETURNEDA:%.+]] = func.call @testCapture([[A]]) : (!moore.ref<l1>) -> !moore.l1
+    // CHECK-DAG: [[B:%.+]] = moore.variable {{.*}} : <l1>
     logic b = testCapture();
 
     // These checks need to be here since testCapture gets moved to after the variable decl,
@@ -3436,11 +3963,11 @@ module testLHSTaskCapture();
     endtask
 
     always @(posedge a) begin
-        // CHECK: func.call @testTaskCapture([[A]]) : (!moore.ref<l1>) -> ()
+        // CHECK: moore.call_coroutine @testTaskCapture([[A]]) : (!moore.ref<l1>) -> ()
         testTaskCapture;
     end
 
-    // CHECK: func.func private @testTaskCapture(%arg0: !moore.ref<l1>) {
+    // CHECK: moore.coroutine private @testTaskCapture(%arg0: !moore.ref<l1>) {
     // CHECK: [[CONST:%.+]] = moore.constant 0 : l1
     // CHECK: moore.blocking_assign %arg0, [[CONST]] : l1
 
@@ -3456,34 +3983,15 @@ function int testRecursive(input int n);
     return n * testRecursive(n - 1);
 endfunction
 
-// CHECK-LABEL: moore.module @testRecursiveCaptureFunction() {
-module testRecursiveCaptureFunction();
-  // CHECK: [[CAPTUREME:%.+]] = moore.variable : <i32>
-  int captureMe;
-  int r;
-  initial begin
-    // CHECK: func.call @fact({{.*}}, [[CAPTUREME]]) : (!moore.i32, !moore.ref<i32>) -> !moore.i32
-    r = fact(5);
-  end
-
-  // CHECK: func.func private @fact(%arg0: !moore.i32, %arg1: !moore.ref<i32>) -> !moore.i32 {
-  function int fact(input int n);
-    // CHECK: [[CAPTUREDVALUE:%.*]] = moore.read %arg1 : <i32>
-    // CHECK: return [[CAPTUREDVALUE]] : !moore.i32
-    if (n <= 1) return captureMe;
-    // CHECK: [[REC_CALL:%.*]] = call @fact({{.*}}, %arg1) : (!moore.i32, !moore.ref<i32>) -> !moore.i32
-    return n * fact(n - 1);
-  endfunction
-endmodule
 
 // CHECK-LABEL: moore.module @RealLiteral() {
 module RealLiteral();
-   // CHECK-NEXT:  [[REALCONSTANT:%.+]] = moore.constant_real 5.000000e-01 : f64
-   // CHECK-NEXT: [[A:%.+]] = moore.variable [[REALCONSTANT]] : <f64>
+   // CHECK-DAG: [[REALCONSTANT:%.+]] = moore.constant_real 5.000000e-01 : f64
+   // CHECK-DAG: [[A:%.+]] = moore.variable {{.*}} : <f64>
    real a = 0.5;
-   // CHECK-NEXT: [[REALCONSTANT:%.+]] = moore.constant_real 5.000000e-01 : f64
-   // CHECK-NEXT: [[SHORTREALCONSTANT:%.+]] = moore.convert_real [[REALCONSTANT]] : f64 -> f32
-   // CHECK-NEXT: [[B:%.+]] = moore.variable [[SHORTREALCONSTANT]] : <f32>
+   // CHECK-DAG: [[REALCONSTANT:%.+]] = moore.constant_real 5.000000e-01 : f64
+   // CHECK-DAG: [[SHORTREALCONSTANT:%.+]] = moore.convert_real [[REALCONSTANT]] : f64 -> f32
+   // CHECK-DAG: [[B:%.+]] = moore.variable {{.*}} : <f32>
    shortreal b = 0.5;
 
 endmodule
@@ -3522,8 +4030,8 @@ endmodule
 // CHECK-LABEL: func.func private @testStrLiteralReturn()
 // CHECK-SAME: -> !moore.string {
 function string testStrLiteralReturn;
-    // CHECK-NEXT: [[INT:%.+]] = moore.constant_string "\22A string literal\22" : i127
-    // CHECK-NEXT: [[STR:%.+]] = moore.int_to_string [[INT]] : i127
+    // CHECK-NEXT: [[INT:%.+]] = moore.constant_string "A string literal" : i128
+    // CHECK-NEXT: [[STR:%.+]] = moore.int_to_string [[INT]] : i128
     parameter string testStrLiteral = "A string literal";
     // CHECK-NEXT: return [[STR]] : !moore.string
     return testStrLiteral;
@@ -3532,9 +4040,9 @@ endfunction // testStrLiteralReturn
 // CHECK-LABEL: func.func private @testStrLiteralAsIntReturn()
 // CHECK-SAME: -> !moore.i1 {
 function bit testStrLiteralAsIntReturn;
-    // CHECK-NEXT: [[CONST:%.+]] = moore.constant_string "\22A string literal\22" : i127 
-    // CHECK-NEXT: [[STR:%.+]] = moore.int_to_string [[CONST]] : i127 
-    // CHECK-NEXT: [[INT:%.+]] = moore.string_to_int [[STR]] : i1 
+    // CHECK-NEXT: [[CONST:%.+]] = moore.constant_string "A string literal" : i128
+    // CHECK-NEXT: [[STR:%.+]] = moore.int_to_string [[CONST]] : i128
+    // CHECK-NEXT: [[INT:%.+]] = moore.string_to_int [[STR]] : i1
     // CHECK-NEXT: return [[INT]] : !moore.i1
     parameter string testStrLiteral = "A string literal";
     return bit'(testStrLiteral);
@@ -3737,7 +4245,7 @@ function void testRealOps;
 endfunction // testStrLiteralReturn
 
 // CHECK-LABEL:  moore.module @RejectInnerCapture(in %u : !moore.i1, out v : !moore.i1) {
-// CHECK:    [[UVAR:%.*]] = moore.variable name "u" : <i1>
+// CHECK:    [[UVAR:%.*]] = moore.net name "u" wire : <i1>
 // CHECK:    [[VVAR:%.*]] = moore.variable : <i1>
 // CHECK:    [[READU:%.*]] = moore.read [[UVAR]] : <i1>
 // CHECK:    [[CALLBAR:%.*]] = func.call @bar([[READU]]) : (!moore.i1) -> !moore.i1
@@ -3822,25 +4330,6 @@ module subroutineResultValueCastedToCorrecType;
 	int a = $time && (25'h300a ^ $stime);
 endmodule
 
-// CHECK-LABEL: moore.module @implicitCastsFunctionArguments
-module implicitCastsFunctionArguments;
-  real r, q;
-
-  function void fn(output logic [3:0] o, input logic [3:0] val);
-    o = val;
-  endfunction
-
-  // CHECK: procedure initial
-  initial begin
-    // CHECK: [[TMP1:%.+]] = moore.conversion %q : !moore.ref<f64> -> !moore.ref<l4>
-    // CHECK: [[TMP2:%.+]] = moore.read %r : <f64>
-    // CHECK: [[TMP3:%.+]] = moore.real_to_int [[TMP2]] : f64 -> i4
-    // CHECK: [[TMP4:%.+]] = moore.int_to_logic [[TMP3]] : i4
-    // CHECK: func.call @fn([[TMP1]], [[TMP4]]) : (!moore.ref<l4>, !moore.l4) -> ()
-    fn(q, r);
-  end
-endmodule
-
 // CHECK-LABEL: moore.module @ProgramsAreMostlyModules
 program ProgramsAreMostlyModules;
 endprogram
@@ -3861,4 +4350,1156 @@ module Events;
   // CHECK-NEXT: }
   // CHECK-NEXT: call @dummyA()
   initial @(e) dummyA();
+endmodule
+
+
+// CHECK-LABEL: moore.class.classdecl @Foo implements [@Bar]
+interface class Bar #(parameter int N); endclass
+
+parameter N = 1;
+class Foo implements Bar#(N); endclass
+
+
+// CHECK-LABEL:   moore.class.classdecl @nullableClass {
+// CHECK:  }
+
+class nullableClass;
+endclass
+
+// CHECK-LABEL: moore.module @NullableTest() {
+// CHECK-DAG:     [[C0:%.*]] = moore.null_chandle
+// CHECK-DAG:     [[T:%.*]] = moore.variable {{.*}} : <chandle>
+// CHECK-DAG:     [[C1:%.*]] = moore.null_class : <@nullableClass>
+// CHECK-DAG:     [[CVAR:%.*]] = moore.variable {{.*}} : <class<@nullableClass>>
+// CHECK-DAG:     [[C2:%.*]] = moore.constant 0 : i1
+// CHECK-DAG:     [[E:%.*]] = moore.variable {{.*}} : <i1>
+// CHECK:         moore.output
+// CHECK:       }
+
+module NullableTest;
+   chandle t = null;
+   nullableClass c = null;
+   event e = null;
+endmodule
+
+// CHECK-LABEL: moore.module @QueueSizeTest() {
+// CHECK:    [[Q:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:    [[QSIZE:%.+]] = moore.variable : <i32>
+// CHECK:    moore.procedure initial {
+// CHECK:      [[QR:%.+]] = moore.read [[Q]] : <queue<i32, 0>>
+// CHECK:      [[SIZE:%.+]] = moore.builtin.size [[QR]] : <i32, 0>
+// CHECK:      moore.blocking_assign [[QSIZE]], [[SIZE]] : i32
+// CHECK:      moore.return
+// CHECK:    }
+// CHECK:    moore.output
+// CHECK:  }
+
+module QueueSizeTest;
+    int q[$];
+    int qsize;
+    initial begin
+        qsize = q.size();
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @testHandleComparison() {
+// CHECK-DAG:       [[A_INIT:%.+]] = moore.null_chandle
+// CHECK-DAG:       [[A:%.+]] = moore.variable {{.*}} : <chandle>
+// CHECK-DAG:       [[B_INIT:%.+]] = moore.null_class : <@nullableClass>
+// CHECK-DAG:       [[B:%.+]] = moore.variable {{.*}} : <class<@nullableClass>>
+// CHECK-DAG:       [[C:%.+]] = moore.variable : <i1>
+// CHECK-DAG:       [[D:%.+]] = moore.variable : <i1>
+// CHECK:           [[A_R0:%.+]] = moore.read [[A]] : <chandle>
+// CHECK:           [[NULL2:%.+]] = moore.null
+// CHECK:           [[EQ0:%.+]] = moore.handle_eq [[A_R0]], [[NULL2]] : !moore.chandle : !moore.null -> i1
+// CHECK:           [[A_R1:%.+]] = moore.read [[A]] : <chandle>
+// CHECK:           [[NULL3:%.+]] = moore.null
+// CHECK:           [[NE0:%.+]] = moore.handle_ne [[A_R1]], [[NULL3]] : !moore.chandle : !moore.null -> i1
+// CHECK:           [[OR0:%.+]] = moore.or [[EQ0]], [[NE0]] : i1
+// CHECK:           [[A_R2:%.+]] = moore.read [[A]] : <chandle>
+// CHECK:           [[NULL4:%.+]] = moore.null
+// CHECK:           [[CEQ0:%.+]] = moore.handle_case_eq [[A_R2]], [[NULL4]] : !moore.chandle, !moore.null
+// CHECK:           [[OR1:%.+]] = moore.or [[OR0]], [[CEQ0]] : i1
+// CHECK:           [[A_R3:%.+]] = moore.read [[A]] : <chandle>
+// CHECK:           [[NULL5:%.+]] = moore.null
+// CHECK:           [[CNE0:%.+]] = moore.handle_case_ne [[A_R3]], [[NULL5]] : !moore.chandle, !moore.null
+// CHECK:           [[OR2:%.+]] = moore.or [[OR1]], [[CNE0]] : i1
+// CHECK:           moore.assign [[C]], [[OR2]] : i1
+// CHECK:           [[B_R0:%.+]] = moore.read [[B]] : <class<@nullableClass>>
+// CHECK:           [[NULL6:%.+]] = moore.null
+// CHECK:           [[EQ1:%.+]] = moore.handle_eq [[B_R0]], [[NULL6]] : !moore.class<@nullableClass> : !moore.null -> i1
+// CHECK:           [[B_R1:%.+]] = moore.read [[B]] : <class<@nullableClass>>
+// CHECK:           [[NULL7:%.+]] = moore.null
+// CHECK:           [[NE1:%.+]] = moore.handle_ne [[B_R1]], [[NULL7]] : !moore.class<@nullableClass> : !moore.null -> i1
+// CHECK:           [[OR3:%.+]] = moore.or [[EQ1]], [[NE1]] : i1
+// CHECK:           [[B_R2:%.+]] = moore.read [[B]] : <class<@nullableClass>>
+// CHECK:           [[NULL8:%.+]] = moore.null
+// CHECK:           [[CEQ1:%.+]] = moore.handle_case_eq [[B_R2]], [[NULL8]] : !moore.class<@nullableClass>, !moore.null
+// CHECK:           [[OR4:%.+]] = moore.or [[OR3]], [[CEQ1]] : i1
+// CHECK:           [[B_R3:%.+]] = moore.read [[B]] : <class<@nullableClass>>
+// CHECK:           [[NULL9:%.+]] = moore.null
+// CHECK:           [[CNE1:%.+]] = moore.handle_case_ne [[B_R3]], [[NULL9]] : !moore.class<@nullableClass>, !moore.null
+// CHECK:           [[OR5:%.+]] = moore.or [[OR4]], [[CNE1]] : i1
+// CHECK:           moore.assign [[D]], [[OR5]] : i1
+// CHECK:           moore.output
+// CHECK:         }
+
+module testHandleComparison #()();
+   chandle a = null;
+   nullableClass b = null;
+   bit c,d;
+
+   assign c = (a == null) | (a != null) | (a === null) | (a !== null);
+   assign d = (b == null) | (b != null) | (b === null) | (b !== null);
+
+endmodule
+
+// CHECK-LABEL: moore.module @QueueManipulationTest() {
+// CHECK:    [[Q:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:    [[QSIZE:%.+]] = moore.variable : <i32>
+// CHECK:    moore.procedure initial {
+// CHECK:      [[QSIZER:%.+]] = moore.read [[QSIZE]] : <i32>
+// CHECK:      moore.push_back [[QSIZER]] into [[Q]] : <queue<i32, 0>>
+// CHECK:      [[QSIZER:%.+]] = moore.read [[QSIZE]] : <i32>
+// CHECK:      moore.push_front [[QSIZER]] into [[Q]] : <queue<i32, 0>>
+// CHECK:      [[POPB:%.+]] = moore.pop_back from [[Q]] : <queue<i32, 0>>
+// CHECK:      [[POPF:%.+]] = moore.pop_front from [[Q]] : <queue<i32, 0>>
+// CHECK:      [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:      moore.queue.delete index [[ONE]] of [[Q]] : <queue<i32, 0>>
+// CHECK:      moore.queue.clear [[Q]] : <queue<i32, 0>>
+// CHECK:      [[ZERO:%.+]] = moore.constant 0 : i32
+// CHECK:      [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:      moore.queue.insert [[ONE]] into [[Q]] at [[ZERO]] : <queue<i32, 0>>
+// CHECK:      moore.return
+// CHECK:    }
+// CHECK:    moore.output
+// CHECK:  }
+
+module QueueManipulationTest;
+    int q[$];
+    int qsize;
+    initial begin
+       q.push_back(qsize);
+       q.push_front(qsize);
+       q.pop_back();
+       q.pop_front();
+       q.delete(1);
+       q.delete();
+       q.insert(0, 1);
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueExtractTest() {
+// CHECK:           [[Q:%.+]] = moore.variable : <queue<l32, 0>>
+// CHECK:           [[QE:%.+]] = moore.variable : <l32>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[QR:%.+]] = moore.read [[Q]] : <queue<l32, 0>>
+// CHECK:             [[C0A:%.+]] = moore.constant 0 : i32
+// CHECK:             [[E0:%.+]] = moore.dyn_queue_extract [[QR]] from [[C0A]] to [[C0A]] : <l32, 0>, i32 -> l32
+// CHECK:             moore.blocking_assign [[QE]], [[E0]] : l32
+// CHECK:             [[C0B:%.+]] = moore.constant 0 : i32
+// CHECK:             [[R0:%.+]] = moore.dyn_queue_ref_element [[Q]] from [[C0B]] : <queue<l32, 0>>, i32 -> <l32>
+// CHECK:             [[QER:%.+]] = moore.read [[QE]] : <l32>
+// CHECK:             moore.blocking_assign [[R0]], [[QER]] : l32
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+
+module QueueExtractTest;
+    logic [31:0] q[$];
+    logic [31:0]  qe;
+    initial begin
+        qe = q[0];
+        q[0] = qe;
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueExtractRangeTest() {
+// CHECK:           [[Q:%.+]] = moore.variable : <queue<l32, 0>>
+// CHECK:           [[Q2:%.+]] = moore.variable : <queue<l32, 0>>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[QR:%.+]] = moore.read [[Q]] : <queue<l32, 0>>
+// CHECK:             [[ZERO:%.+]] = moore.constant 0 : i32
+// CHECK:             [[THREE:%.+]] = moore.constant 3 : i32
+// CHECK:             [[NEWQ:%.+]] = moore.dyn_queue_extract [[QR]] from [[ZERO]] to [[THREE]] : <l32, 0>, i32 -> queue<l32, 0>
+// CHECK:             moore.blocking_assign [[Q2]], [[NEWQ]] : queue<l32, 0>
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+
+module QueueExtractRangeTest;
+    logic [31:0] q[$];
+    logic [31:0] q2[$];
+
+    initial begin
+      q2 = q[0:3];
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueUnboundedLiteralTest() {
+// CHECK:           [[Q1:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           [[Q2:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           [[RES:%.+]] = moore.variable : <i32>
+// CHECK:           moore.procedure initial {
+// CHECK:               [[QR1:%.+]] = moore.read [[Q1]] : <queue<i32, 0>>
+// CHECK:               [[Q1SIZE:%.+]] = moore.builtin.size [[QR1]] : <i32, 0>
+// CHECK:               [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:               [[Q1LASTIDX:%.+]] = moore.sub [[Q1SIZE]], [[ONE]] : i32
+// CHECK:               [[QR2:%.+]] = moore.read [[Q2]] : <queue<i32, 0>>
+// CHECK:               [[Q2SIZE:%.+]] = moore.builtin.size [[QR2]] : <i32, 0>
+// CHECK:               [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:               [[Q2LASTIDX:%.+]] = moore.sub [[Q2SIZE:%.+]], [[ONE]] : i32
+// CHECK:               [[Q2LASTEL:%.+]] = moore.dyn_queue_extract [[QR2]] from [[Q2LASTIDX]] to [[Q2LASTIDX]] : <i32, 0>, i32 -> i32
+// CHECK:               [[IDXSUM:%.+]] = moore.add [[Q1LASTIDX]], [[Q2LASTEL]] : i32
+// CHECK:               [[RESVAL:%.+]] = moore.dyn_queue_extract [[QR1]] from [[IDXSUM]] to [[IDXSUM]] : <i32, 0>, i32 -> i32
+// CHECK:               moore.blocking_assign [[RES]], [[RESVAL]] : i32
+// CHECK:               [[QR1:%.+]] = moore.read [[Q1]] : <queue<i32, 0>>
+// CHECK:               [[THREE:%.+]] = moore.constant 3 : i32
+// CHECK:               [[Q1SIZE:%.+]] = moore.builtin.size [[QR1]] : <i32, 0>
+// CHECK:               [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:               [[Q1LASTIDX:%.+]] = moore.sub [[Q1SIZE]], [[ONE]] : i32
+// CHECK:               [[Q1RNGSEL:%.+]] = moore.dyn_queue_extract [[QR1]] from [[THREE]] to [[Q1LASTIDX]] : <i32, 0>, i32 -> queue<i32, 0>
+// CHECK:               moore.blocking_assign [[Q2]], [[Q1RNGSEL]] : queue<i32, 0>
+// CHECK:               moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module QueueUnboundedLiteralTest;
+    int q1[$];
+    int q2[$];
+    int res;
+    initial begin
+      res = q1[$ + q2[$]];
+      q2 = q1[3:$];
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueResizeTest() {
+// CHECK:           [[Q1:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           [[Q2:%.+]] = moore.variable : <queue<i32, 10>>
+// CHECK:           moore.procedure initial {
+// CHECK:               [[QR1:%.+]] = moore.read [[Q1]] : <queue<i32, 0>>
+// CHECK:               [[CONV:%.+]] = moore.queue.resize [[QR1]] : <i32, 0> -> <i32, 10>
+// CHECK:               moore.blocking_assign [[Q2]], [[CONV]] : queue<i32, 10>
+// CHECK:               moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:       }
+module QueueResizeTest;
+    int q1[$];
+    int q2[$:10];
+    initial begin
+      q2 = q1;
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueToUnpackedArrayTest() {
+// CHECK:           [[Q1:%.+]] = moore.variable : <queue<i32, 5>>
+// CHECK:           [[ARR:%.+]] = moore.variable : <uarray<11 x i32>>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[QR:%.+]] = moore.read [[ARR]] : <uarray<11 x i32>>
+// CHECK:             [[QARR:%.+]] = moore.queue.from_unpacked_array [[QR]] : <11 x i32> -> <i32, 5>
+// CHECK:             moore.blocking_assign [[Q1]], [[QARR]] : queue<i32, 5>
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module QueueToUnpackedArrayTest;
+    int q1[$:5];
+    int arr[0:10];
+    initial begin
+      q1 = arr;
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueConcatTest() {
+// CHECK:           [[Q1:%.+]] = moore.variable : <queue<i32, 5>>
+// CHECK:           [[ARR:%.+]] = moore.variable : <uarray<11 x i32>>
+// CHECK:           [[QRES:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:             [[TMP1:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:             moore.push_back [[ONE]] into [[TMP1]] : <queue<i32, 0>>
+// CHECK:             [[TMP1R:%.+]] = moore.read [[TMP1]] : <queue<i32, 0>>
+// CHECK:             [[Q1R:%.+]] = moore.read [[Q1]] : <queue<i32, 5>>
+// CHECK:             [[ARRR:%.+]] = moore.read [[ARR]] : <uarray<11 x i32>>
+// CHECK:             [[TMP2:%.+]] = moore.queue.from_unpacked_array [[ARRR]] : <11 x i32> -> <i32, 0>
+// CHECK:             [[ONE:%.+]] = moore.constant 1 : i32
+// CHECK:             [[TMP3:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:             moore.push_back [[ONE]] into [[TMP3]] : <queue<i32, 0>>
+// CHECK:             [[TWO:%.+]] = moore.constant 2 : i32
+// CHECK:             moore.push_back [[TWO]] into [[TMP3]] : <queue<i32, 0>>
+// CHECK:             [[TMP3R:%.+]] = moore.read [[TMP3]] : <queue<i32, 0>>
+// CHECK:             [[RESV:%.+]] = moore.queue.concat ([[TMP1R]], [[Q1R]], [[TMP2]], [[TMP3R]]) : (!moore.queue<i32, 0>, !moore.queue<i32, 5>, !moore.queue<i32, 0>, !moore.queue<i32, 0>) <i32, 0>
+// CHECK:             moore.blocking_assign [[QRES]], [[RESV]] : queue<i32, 0>
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module QueueConcatTest;
+    int q1[$:5];
+    int arr [0:10];
+    int qres[$];
+    initial begin
+      // Should create one temporary queue with 1 as an element, then convert 
+      // `arr` to a queue, then create a temporary queue with 1,2,
+      // then finally append them all
+      qres = { 1, q1, arr, 1, 2};
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @QueueCmpTest() {
+// CHECK:           [[Q1:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           [[Q2:%.+]] = moore.variable : <queue<i32, 0>>
+// CHECK:           [[R1:%.+]] = moore.variable : <i1>
+// CHECK:           [[R2:%.+]] = moore.variable : <i1>
+// CHECK:           moore.procedure initial {
+// CHECK:               [[QR1:%.+]] = moore.read [[Q1]] : <queue<i32, 0>>
+// CHECK:               [[QR2:%.+]] = moore.read [[Q2]] : <queue<i32, 0>>
+// CHECK:               [[RES1:%.+]] = moore.queue.cmp eq [[QR1]], [[QR2]] : <i32, 0>
+// CHECK:               moore.blocking_assign [[R1]], [[RES1]] : i1
+// CHECK:               [[QR1:%.+]] = moore.read [[Q1]] : <queue<i32, 0>>
+// CHECK:               [[QR2:%.+]] = moore.read [[Q2]] : <queue<i32, 0>>
+// CHECK:               [[RES2:%.+]] = moore.queue.cmp ne [[QR1]], [[QR2]] : <i32, 0>
+// CHECK:               moore.blocking_assign [[R2]], [[RES2]] : i1
+// CHECK:               moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module QueueCmpTest;
+    int q1[$];
+    int q2[$];
+    bit r1;
+    bit r2;
+    initial begin
+      r1 = (q1 == q2);
+      r2 = (q1 != q2);
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @ForkJoinTest() {
+// CHECK-DAG:     [[C0:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V0:%.+]] = moore.variable {{.*}} : <i32>
+// CHECK-DAG:     [[C1:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V1:%.+]] = moore.variable {{.*}} : <i32>
+// CHECK-DAG:     [[C2:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V2:%.+]] = moore.variable {{.*}} : <i32>
+// CHECK-DAG:     [[C3:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V3:%.+]] = moore.variable {{.*}} : <i32>
+// CHECK-DAG:     [[C4:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V4:%.+]] = moore.variable {{.*}} : <i32>
+// CHECK:         moore.procedure initial {
+// CHECK            moore.fork join_all {
+// CHECK              [[C5:%.+]] = moore.constant 1 : i32
+// CHECK              moore.blocking_assign [[V0]], [[C5]] : i32
+// CHECK:             [[C6:%.+]] = moore.constant 0 : i32
+// CHECK              moore.blocking_assign [[V0]], [[C6]] : i32
+// CHECK              moore.complete
+// CHECK            }, {
+// CHECK              [[C7:%.+]] = moore.constant 1 : i32
+// CHECK              moore.blocking_assign [[V1]], [[C7]] : i32
+// CHECK              [[C8:%.+]] = moore.constant 2 : i32
+// CHECK              moore.blocking_assign [[V1]], [[C8]] : i32
+// CHECK              moore.complete
+// CHECK            }
+// CHECK            moore.fork join_any {
+// CHECK              [[C9:%.+]] = moore.read [[V0]] : <i32>
+// CHECK              moore.blocking_assign [[V2]], [[C9]] : i32
+// CHECK              moore.complete
+// CHECK            }, {
+// CHECK              [[C10:%.+]] = moore.read [[V1]] : <i32>
+// CHECK              moore.blocking_assign [[V3]], [[C10]] : i32
+// CHECK              moore.complete
+// CHECK            }
+// CHECK            moore.fork join_none {
+// CHECK              [[C11:%.+]] = moore.constant 3 : i32
+// CHECK              moore.blocking_assign [[V0]], [[C11]] : i32
+// CHECK              [[C12:%.+]] = moore.constant 4 : i32
+// CHECK              moore.blocking_assign [[V1]], [[C12]] : i32
+// CHECK              moore.complete
+// CHECK            }, {
+// CHECK              [[C13:%.+]] = moore.constant 5 : i32
+// CHECK              moore.blocking_assign [[V2]], [[C13]] : i32
+// CHECK              moore.complete
+// CHECK            }, {
+// CHECK              [[C14:%.+]] = moore.constant 6 : i32
+// CHECK              moore.blocking_assign [[V3]], [[C14]] : i32
+// CHECK              [[C15:%.+]] = moore.constant 7 : i32
+// CHECK              moore.blocking_assign [[V4]], [[C15]] : i32
+// CHECK              moore.complete
+// CHECK            }
+// CHECK            [[C16:%.+]] = moore.constant 8 : i32
+// CHECK            moore.blocking_assign [[V0]], [[C16]] : i32
+// CHECK            moore.return
+// CHECK          }
+// CHECK          moore.output
+// CHECK        }
+module ForkJoinTest ();
+	int a = 0;
+	int b = 0;
+	int c = 0;
+	int d = 0;
+	int e = 0;
+	initial begin
+		fork
+			begin
+				a = 1;
+				a = 0;
+			end
+			begin
+				b = 1;
+				b = 2;
+			end
+		join
+		fork
+			c = a;
+			d = b;
+		join_any
+		fork
+			begin
+				a = 3;
+				b = 4;
+			end
+			c = 5;
+			begin
+				d = 6;
+				e = 7;
+			end
+		join_none	
+		a = 8;
+	end
+endmodule
+
+// CHECK-LABEL: moore.module @WaitForkTest() {
+// CHECK-DAG:     [[C0:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V0:%.+]] = moore.variable [[C0]] : <i32>
+// CHECK-DAG:     [[C1:%.+]] = moore.constant 0 : i32
+// CHECK-DAG:     [[V1:%.+]] = moore.variable [[C1]] : <i32>
+// CHECK:         moore.procedure initial {
+// CHECK:           moore.fork join_none {
+// CHECK:             [[C2:%.+]] = moore.constant 1 : i32
+// CHECK:             moore.blocking_assign [[V0]], [[C2]] : i32
+// CHECK:             moore.complete
+// CHECK:           }, {
+// CHECK:             [[C3:%.+]] = moore.constant 0 : i32
+// CHECK:             moore.blocking_assign [[V1]], [[C3]] : i32
+// CHECK:             moore.complete
+// CHECK:           }
+// CHECK:           moore.wait_fork
+// CHECK:           moore.return
+// CHECK:         }
+// CHECK:         moore.output
+// CHECK:       }
+
+module WaitForkTest();
+  int a = 0;
+  int b = 0;
+
+  initial begin
+	  fork
+		  a = 1;
+		  b = 0;
+	  join_none
+	  wait fork;
+  end
+endmodule
+
+// CHECK-LABEL: moore.module @ForkJoinWithSingleStmt
+// CHECK:         [[VAR_A:%.+]] = moore.variable : <i32>
+// CHECK:         moore.procedure initial {
+// CHECK:           moore.fork join_all {
+// CHECK:         [[CONST_1:%.+]] = moore.constant 1 : i32
+// CHECK:             moore.blocking_assign [[VAR_A]], [[CONST_1]] : i32
+// CHECK:             moore.complete
+// CHECK:           }
+// CHECK:           moore.fork join_all
+// CHECK:           moore.return
+// CHECK:         }
+// CHECK:         moore.output
+// CHECK:       }
+module ForkJoinWithSingleStmt;
+  int a;
+  initial begin
+    fork 
+      a = 1;
+    join
+
+    fork
+    join
+  end
+endmodule
+
+
+// CHECK-LABEL: moore.module @AssocArrayExtractTest() {
+// CHECK:           [[AA:%.+]] = moore.variable : <assoc_array<i32, string>>
+// CHECK:           [[AAE:%.+]] = moore.variable : <i32>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[AAR:%.+]] = moore.read [[AA]] : <assoc_array<i32, string>>
+// CHECK:             [[CA1:%.+]] = moore.constant_string "a" : i8
+// CHECK:             [[ITS1:%.+]] = moore.int_to_string [[CA1]] : i8
+// CHECK:             [[E0:%.+]] = moore.assoc_array_extract [[AAR]][[[ITS1]]] : <i32, string>
+// CHECK:             moore.blocking_assign [[AAE]], [[E0]] : i32
+// CHECK:             [[CA2:%.+]] = moore.constant_string "a" : i8
+// CHECK:             [[ITS2:%.+]] = moore.int_to_string [[CA2]] : i8
+// CHECK:             [[R0:%.+]] = moore.assoc_array_extract_ref [[AA]][[[ITS2]]] : <assoc_array<i32, string>>
+// CHECK:             [[AAER:%.+]] = moore.read [[AAE]] : <i32>
+// CHECK:             moore.blocking_assign [[R0]], [[AAER]] : i32
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+
+module AssocArrayExtractTest;
+    int aa[string];
+    int aae;
+    initial begin
+      aae = aa["a"];
+      aa["a"] = aae;
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @AssocArrayManipulationTest() {
+// CHECK:           [[AA:%.+]] = moore.variable : <assoc_array<i32, i32>>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[C0:%.+]] = moore.constant 0 : i32
+// CHECK:             moore.assoc_array.delete index [[C0]] from [[AA]] : <assoc_array<i32, i32>>
+// CHECK:             moore.assoc_array.clear [[AA]] : <assoc_array<i32, i32>>
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module AssocArrayManipulationTest;
+    int aa[int];
+    initial begin
+        aa.delete(0);
+        aa.delete();
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @AssocArraySizeTest() {
+// CHECK:           [[AA:%.+]] = moore.variable : <assoc_array<i32, i32>>
+// CHECK:           [[B1:%.+]] = moore.variable : <i32>
+// CHECK:           [[B2:%.+]] = moore.variable : <i32>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[S1:%.+]] = moore.assoc_array.size [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B1]], [[S1]] : i32
+// CHECK:             [[S2:%.+]] = moore.assoc_array.size [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B2]], [[S2]] : i32
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module AssocArraySizeTest;
+    int aa[int];
+    int b1, b2;
+    initial begin
+        b1 = aa.size();
+        b2 = aa.num();
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @AssocArrayExistsTest() {
+// CHECK:           [[AA:%.+]] = moore.variable : <assoc_array<i32, i32>>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[C0:%.+]] = moore.constant 0 : i32
+// CHECK:             [[S1:%.+]] = moore.assoc_array.exists [[C0]] in [[AA]] : <assoc_array<i32, i32>>
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module AssocArrayExistsTest;
+    int aa[int];
+    initial begin
+        aa.exists(0);
+    end
+endmodule
+
+// CHECK-LABEL: moore.module @AssocArrayTraversalTest() {
+// CHECK:           [[AA:%.+]] = moore.variable : <assoc_array<i32, i32>>
+// CHECK:           [[B:%.+]] = moore.variable : <i32>
+// CHECK:           [[I:%.+]] = moore.variable : <i32>
+// CHECK:           moore.procedure initial {
+// CHECK:             [[S1:%.+]] = moore.assoc_array.first to [[I]] from [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B]], [[S1]] : i32
+// CHECK:             [[S2:%.+]] = moore.assoc_array.last to [[I]] from [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B]], [[S2]] : i32
+// CHECK:             [[S3:%.+]] = moore.assoc_array.next to [[I]] from [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B]], [[S3]] : i32
+// CHECK:             [[S4:%.+]] = moore.assoc_array.prev to [[I]] from [[AA]] : <assoc_array<i32, i32>>
+// CHECK              moore.blocking_assign [[B]], [[S4]] : i32
+// CHECK:             moore.return
+// CHECK:           }
+// CHECK:           moore.output
+// CHECK:         }
+module AssocArrayTraversalTest;
+    int aa[int];
+    int b;
+    int i;
+    initial begin
+        b = aa.first(i);
+        b = aa.last(i);
+        b = aa.next(i);
+        b = aa.prev(i);
+    end
+endmodule
+
+
+// Test that DPI-C imported functions are emitted as extern declarations
+
+// CHECK:  moore.func.dpi private @void_dpi(in %a : !moore.i32)
+// CHECK-NOT: return
+
+// CHECK:  moore.func.dpi private @nonvoid_dpi(in %a : !moore.i32, return return : !moore.i32)
+// CHECK-NOT: return
+
+// CHECK:  moore.func.dpi private @dpi_with_output(in %a : !moore.i32, out b : !moore.i32)
+// CHECK-NOT: return
+
+// CHECK:  moore.func.dpi private @dpi_inout(in %a : !moore.i32, inout %b : !moore.i32, return return : !moore.i32)
+// CHECK-NOT: return
+
+import "DPI-C" function void void_dpi(input int a);
+import "DPI-C" function int nonvoid_dpi(input int a);
+import "DPI-C" function void dpi_with_output(input int a, output int b);
+import "DPI-C" function int dpi_inout(input int a, inout int b);
+
+// CHECK-LABEL: moore.module @DpiCallTest
+module DpiCallTest(input int in_val, output int out_val);
+  int result;
+  int state;
+
+  // CHECK: moore.func.dpi.call @void_dpi
+  // CHECK: %[[NV:.*]] = moore.func.dpi.call @nonvoid_dpi(%{{.*}}) : (!moore.i32) -> !moore.i32
+  // CHECK: %[[OUT:.*]] = moore.func.dpi.call @dpi_with_output(%{{.*}}) : (!moore.i32) -> !moore.i32
+  // CHECK: moore.blocking_assign %{{.*}}, %[[OUT]] : i32
+  // CHECK: %[[INOUT:.*]]:2 = moore.func.dpi.call @dpi_inout(%{{.*}}, %{{.*}}) : (!moore.i32, !moore.i32) -> (!moore.i32, !moore.i32)
+  // CHECK: moore.blocking_assign %{{.*}}, %[[INOUT]]#0 : i32
+  // CHECK: moore.blocking_assign %{{.*}}, %[[INOUT]]#1 : i32
+
+  always_comb begin
+    void_dpi(in_val);
+    result = nonvoid_dpi(in_val);
+    dpi_with_output(in_val, result);
+    state = dpi_inout(in_val, result);
+  end
+
+  assign out_val = result;
+endmodule
+
+// --- chandle type: maps to !moore.chandle at Moore level ---
+
+import "DPI-C" function chandle chandle_init(input int size);
+import "DPI-C" function void chandle_tick(input chandle ctx, input int a);
+
+// CHECK: moore.func.dpi private @chandle_init(in %size : !moore.i32, return return : !moore.chandle)
+// CHECK: moore.func.dpi private @chandle_tick(in %ctx : !moore.chandle, in %a : !moore.i32)
+
+// CHECK-LABEL: moore.module @ChandleTest
+module ChandleTest(input logic clock, input int in_val);
+  chandle ctx;
+
+  initial begin
+    ctx = chandle_init(32);
+  end
+
+  always @(posedge clock) begin
+    chandle_tick(ctx, in_val);
+  end
+endmodule
+
+// Test that DPI-C open array types (byte[], int[]) are converted to
+// Moore open array types (!moore.open_uarray<T>).
+
+// CHECK: moore.func.dpi private @process_data(in %data : !moore.open_uarray<i8>)
+import "DPI-C" function void process_data(input byte data[]);
+
+// CHECK: moore.func.dpi private @read_write(in %wd : !moore.open_uarray<i8>, out rd : !moore.open_uarray<i8>)
+import "DPI-C" function void read_write(input byte wd[], output byte rd[]);
+
+// CHECK: moore.func.dpi private @int_array_fn(in %data : !moore.open_uarray<i32>)
+import "DPI-C" function void int_array_fn(input int data[]);
+
+// CHECK-LABEL: moore.module @OpenArrayCallTest
+module OpenArrayCallTest(input logic clock);
+  byte mydata[];
+  byte result[];
+  int idata[];
+
+  // CHECK: moore.func.dpi.call @process_data
+  // CHECK: %[[RW_RES:.*]] = moore.func.dpi.call @read_write(%{{.*}}) : (!moore.open_uarray<i8>) -> !moore.open_uarray<i8>
+  // CHECK: moore.blocking_assign %result, %[[RW_RES]]
+  // CHECK: moore.func.dpi.call @int_array_fn
+  always @(posedge clock) begin
+    process_data(mydata);
+    read_write(mydata, result);
+    int_array_fn(idata);
+  end
+endmodule
+
+
+//===----------------------------------------------------------------------===//
+// Unconnected Ports
+//===----------------------------------------------------------------------===//
+
+// CHECK-LABEL: moore.module private @InOutRefUnconnected(in %a : !moore.l1, out b : !moore.l1, in %c : !moore.ref<l1>, in %d : !moore.ref<l1>) {
+// CHECK:         moore.net name "a" wire : <l1>
+// CHECK:         [[B:%.+]] = moore.net wire : <l1>
+// CHECK:         [[C:%.+]] = moore.net name "c" wire : <l1>
+// CHECK:         [[D:%.+]] = moore.variable name "d" : <l1>
+// CHECK:         [[RB:%.+]] = moore.read [[B]] : <l1>
+// CHECK:         [[RC:%.+]] = moore.read %c : <l1>
+// CHECK:         moore.assign [[C]], [[RC]] : l1
+// CHECK:         [[RD:%.+]] = moore.read %d : <l1>
+// CHECK:         moore.assign [[D]], [[RD]] : l1
+// CHECK:         moore.output [[RB]] : !moore.l1
+// CHECK:       }
+module InOutRefUnconnected(
+  input a,
+  output b,
+  inout logic c,
+  ref logic d
+);
+endmodule
+
+// CHECK-LABEL: moore.module @UnconnectedPortsTop() {
+// CHECK:         [[A:%.+]] = moore.net wire : <l1>
+// CHECK:         [[RA:%.+]] = moore.read [[A]] : <l1>
+// CHECK:         [[C:%.+]] = moore.net wire : <l1>
+// CHECK:         [[D:%.+]] = moore.variable : <l1>
+// CHECK:         moore.instance "p4" @InOutRefUnconnected(a: [[RA]]: !moore.l1, c: [[C]]: !moore.ref<l1>, d: [[D]]: !moore.ref<l1>) -> (b: !moore.l1)
+// CHECK:         moore.output
+// CHECK:       }
+module UnconnectedPortsTop;
+  InOutRefUnconnected p4(
+    .a(), // Unconnected input
+    .b(), // Unconnected output
+    .c(), // Unconnected inout
+    .d()  // Unconnected ref
+  );
+endmodule
+
+//===----------------------------------------------------------------------===//
+// Interfaces
+//===----------------------------------------------------------------------===//
+
+// Test A: Interface instantiation in module body expands to variables.
+interface IfaceVars;
+  logic [7:0] data;
+  logic valid;
+endinterface
+
+// CHECK-LABEL: moore.module @ExpandsIface() {
+// CHECK:         %bus_data = moore.variable : <l8>
+// CHECK:         %bus_valid = moore.variable : <l1>
+// CHECK:         moore.output
+// CHECK:       }
+module ExpandsIface;
+  IfaceVars bus();
+endmodule
+
+// Test B: Interface port with modport flattens to output ports.
+interface IfaceModport;
+  logic [7:0] data;
+  logic valid;
+  modport master(output data, output valid);
+endinterface
+
+// CHECK-LABEL: moore.module private @HasModport(out bus_data : !moore.l8, out bus_valid : !moore.l1) {
+// CHECK:         %bus_data = moore.variable : <l8>
+// CHECK:         %bus_valid = moore.variable : <l1>
+// CHECK:         [[D:%.+]] = moore.read %bus_data : <l8>
+// CHECK:         [[V:%.+]] = moore.read %bus_valid : <l1>
+// CHECK:         moore.output [[D]], [[V]] : !moore.l8, !moore.l1
+// CHECK:       }
+module HasModport(IfaceModport.master bus);
+endmodule
+
+// CHECK-LABEL: moore.module @TopModport() {
+// CHECK:         %ifc_data = moore.variable : <l8>
+// CHECK:         %ifc_valid = moore.variable : <l1>
+// CHECK:         %sub.bus_data, %sub.bus_valid = moore.instance "sub" @HasModport() -> (bus_data: !moore.l8, bus_valid: !moore.l1)
+// CHECK:         moore.assign %ifc_data, %sub.bus_data : l8
+// CHECK:         moore.assign %ifc_valid, %sub.bus_valid : l1
+// CHECK:         moore.output
+// CHECK:       }
+module TopModport;
+  IfaceModport ifc();
+  HasModport sub(.bus(ifc));
+endmodule
+
+// Test C: Interface port without modport flattens to ref-typed input ports.
+interface IfaceNoModport;
+  logic req;
+  logic [7:0] addr;
+endinterface
+
+// CHECK-LABEL: moore.module private @HasNoModport(in %bus_req : !moore.ref<l1>, in %bus_addr : !moore.ref<l8>) {
+// CHECK:         moore.output
+// CHECK:       }
+module HasNoModport(IfaceNoModport bus);
+endmodule
+
+// CHECK-LABEL: moore.module @TopNoModport() {
+// CHECK:         %ifc_req = moore.variable : <l1>
+// CHECK:         %ifc_addr = moore.variable : <l8>
+// CHECK:         moore.instance "sub" @HasNoModport(bus_req: [[REQ:%.+]]: !moore.ref<l1>, bus_addr: [[ADDR:%.+]]: !moore.ref<l8>) -> ()
+// CHECK:         moore.output
+// CHECK:       }
+module TopNoModport;
+  IfaceNoModport ifc();
+  HasNoModport sub(.bus(ifc));
+endmodule
+
+// Test D: Interface with nets expands to moore.net ops.
+interface IfaceNets;
+  wire [3:0] sig;
+  wire en;
+endinterface
+
+// CHECK-LABEL: moore.module @ExpandsIfaceNets() {
+// CHECK:         %bus_sig = moore.net wire : <l4>
+// CHECK:         %bus_en = moore.net wire : <l1>
+// CHECK:         moore.output
+// CHECK:       }
+module ExpandsIfaceNets;
+  IfaceNets bus();
+endmodule
+
+// Test E: Module with multiple interface ports.
+interface IfaceA;
+  logic [7:0] x;
+  modport drv(output x);
+endinterface
+
+interface IfaceB;
+  logic y;
+  modport rcv(input y);
+endinterface
+
+// CHECK-LABEL: moore.module private @MultiIfacePorts(out a_x : !moore.l8, in %b_y : !moore.l1) {
+// CHECK:         %a_x = moore.variable : <l8>
+// CHECK:         [[RX:%.+]] = moore.read %a_x : <l8>
+// CHECK:         moore.output [[RX]] : !moore.l8
+// CHECK:       }
+module MultiIfacePorts(IfaceA.drv a, IfaceB.rcv b);
+endmodule
+
+// CHECK-LABEL: moore.module @TopMultiIface() {
+// CHECK:         %ia_x = moore.variable : <l8>
+// CHECK:         %ib_y = moore.variable : <l1>
+// CHECK:         %dut.a_x = moore.instance "dut" @MultiIfacePorts(b_y: [[BY:%.+]]: !moore.l1) -> (a_x: !moore.l8)
+// CHECK:         moore.assign %ia_x, %dut.a_x : l8
+// CHECK:         moore.output
+// CHECK:       }
+module TopMultiIface;
+  IfaceA ia();
+  IfaceB ib();
+  MultiIfacePorts dut(.a(ia), .b(ib));
+endmodule
+
+// Test F: Two instances of the same interface type in one module.
+// CHECK-LABEL: moore.module @TwoInstances() {
+// CHECK:         %bus1_data = moore.variable : <l8>
+// CHECK:         %bus1_valid = moore.variable : <l1>
+// CHECK:         %bus2_data = moore.variable : <l8>
+// CHECK:         %bus2_valid = moore.variable : <l1>
+// CHECK:         moore.output
+// CHECK:       }
+module TwoInstances;
+  IfaceVars bus1();
+  IfaceVars bus2();
+endmodule
+
+// Test G: Two ports of the same interface type on one module.
+// CHECK-LABEL: moore.module private @TwoPortsSameType(out a_data : !moore.l8, out a_valid : !moore.l1, out b_data : !moore.l8, out b_valid : !moore.l1) {
+// CHECK:         %a_data = moore.variable : <l8>
+// CHECK:         %a_valid = moore.variable : <l1>
+// CHECK:         %b_data = moore.variable : <l8>
+// CHECK:         %b_valid = moore.variable : <l1>
+// CHECK:         [[AD:%.+]] = moore.read %a_data : <l8>
+// CHECK:         [[AV:%.+]] = moore.read %a_valid : <l1>
+// CHECK:         [[BD:%.+]] = moore.read %b_data : <l8>
+// CHECK:         [[BV:%.+]] = moore.read %b_valid : <l1>
+// CHECK:         moore.output [[AD]], [[AV]], [[BD]], [[BV]] : !moore.l8, !moore.l1, !moore.l8, !moore.l1
+// CHECK:       }
+module TwoPortsSameType(IfaceModport.master a, IfaceModport.master b);
+endmodule
+
+
+// CHECK-LABEL: moore.module @TopTwoPorts() {
+// CHECK:         %i1_data = moore.variable : <l8>
+// CHECK:         %i1_valid = moore.variable : <l1>
+// CHECK:         %i2_data = moore.variable : <l8>
+// CHECK:         %i2_valid = moore.variable : <l1>
+// CHECK:         %dut.a_data, %dut.a_valid, %dut.b_data, %dut.b_valid = moore.instance "dut" @TwoPortsSameType() -> (a_data: !moore.l8, a_valid: !moore.l1, b_data: !moore.l8, b_valid: !moore.l1)
+// CHECK:         moore.assign %i1_data, %dut.a_data : l8
+// CHECK:         moore.assign %i1_valid, %dut.a_valid : l1
+// CHECK:         moore.assign %i2_data, %dut.b_data : l8
+// CHECK:         moore.assign %i2_valid, %dut.b_valid : l1
+// CHECK:         moore.output
+// CHECK:       }
+module TopTwoPorts;
+  IfaceModport i1();
+  IfaceModport i2();
+  TwoPortsSameType dut(.a(i1), .b(i2));
+endmodule
+
+// The test from sv-test
+interface test_bus;
+  logic test_pad;
+endinterface: test_bus
+
+// CHECK-LABEL: moore.module private @sub(in %iface_test_pad : !moore.ref<l1>) {
+// CHECK:         moore.output
+// CHECK:       }
+module sub(test_bus iface);
+endmodule
+
+// CHECK-LABEL: moore.module @top() {
+// CHECK:         %iface_test_pad = moore.variable : <l1>
+// CHECK:         moore.instance "sub" @sub(iface_test_pad: %iface_test_pad: !moore.ref<l1>) -> ()
+// CHECK:         moore.output
+// CHECK:       }
+module top;
+   test_bus iface();
+   sub sub (.iface);
+endmodule
+
+// CHECK-LABEL: moore.module @DynamicArrayInitializeTest() {
+// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: moore.procedure initial {
+// CHECK:   [[C4:%.+]] = moore.constant 4 : i32
+// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C4]] : i32 -> <i8>
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
+// CHECK:   moore.return
+// CHECK: }
+// CHECK: moore.output
+// CHECK: }
+
+module DynamicArrayInitializeTest;
+
+  bit [7:0] arr[];
+
+  initial begin
+    arr = new [ 4 ];
+  end
+endmodule
+
+// CHECK-LABEL: moore.module @DynamicArraySizeTest() {
+// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: [[X:%.+]] = moore.variable : <i32>
+// CHECK: moore.procedure initial {
+// CHECK:   [[C12:%.+]] = moore.constant 12 : i32
+// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C12]] : i32 -> <i8>
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
+// CHECK:   [[R1:%.+]] = moore.read [[ARR]] : <open_uarray<i8>>
+// CHECK:   [[SZ:%.+]] = moore.open_uarray_size [[R1]] : <i8>
+// CHECK:   moore.blocking_assign [[X]], [[SZ]] : i32
+// CHECK:   moore.return
+// CHECK: }
+// CHECK: moore.output
+// CHECK: }
+
+module DynamicArraySizeTest;
+  bit [7:0] arr[];
+  int x;
+
+  initial begin
+    arr = new [12];
+    x = arr.size;
+  end
+endmodule
+
+// CHECK-LABEL: moore.module @DynamicArrayDeleteTest() {
+// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: moore.procedure initial {
+// CHECK:   [[C4:%.+]] = moore.constant 4 : i32
+// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C4]] : i32 -> <i8>
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
+// CHECK:   [[R1:%.+]] = moore.read [[ARR]] : <open_uarray<i8>>
+// CHECK:   [[DEL:%.+]] = moore.open_uarray_delete [[R1]] : <i8>
+// CHECK:   moore.return
+// CHECK: }
+// CHECK: moore.output
+// CHECK: }
+
+module DynamicArrayDeleteTest;
+
+  bit [7:0] arr[];
+
+  initial begin
+    arr = new [4];
+    arr.delete();
+  end
+
+endmodule
+
+// CHECK-LABEL: moore.module @DisplayWithStringArg() {
+// CHECK:   [[I:%.+]] = moore.variable : <i32>
+// CHECK:   [[S:%.+]] = moore.variable : <string>
+// CHECK:   moore.procedure initial {
+// CHECK:     [[READ_I:%.+]] = moore.read [[I]] : <i32>
+// CHECK:     [[INT_FMT:%.+]] = moore.fmt.int decimal [[READ_I]], align right, pad space signed : i32
+// CHECK:     [[READ_S:%.+]] = moore.read [[S]] : <string>
+// CHECK:     [[STR_FMT:%.+]] = moore.fmt.string [[READ_S]]
+// CHECK:     [[NL:%.+]] = moore.fmt.literal "\0A"
+// CHECK:     [[CONCAT_FMT:%.+]] = moore.fmt.concat ([[INT_FMT]], [[STR_FMT]], [[NL]])
+// CHECK:     moore.builtin.display [[CONCAT_FMT]]
+// CHECK:     moore.return
+// CHECK:   }
+// CHECK:   moore.output
+// CHECK: }
+module DisplayWithStringArg;
+  int i;
+  string s;
+  initial $display(i, s);
+endmodule
+
+// CHECK-LABEL: func.func private @BuiltinCastTrue(
+// CHECK-SAME:    %arg0: !moore.ref<l32>
+// CHECK-SAME:  ) -> !moore.i32 {
+// CHECK: [[X:%.+]] = moore.variable : <struct<{a: i16, b: i16}>>
+// CHECK: [[Y:%.+]] = moore.variable : <array<4 x l8>>
+// CHECK: [[CR1:%.+]] = moore.constant_real 2.300000e+00 : f64
+// CHECK: [[REAL_TO_INT1:%.+]] = moore.real_to_int [[CR1]] : f64 -> i32
+// CHECK: [[SBV_TO_PACK1:%.+]] = moore.sbv_to_packed [[REAL_TO_INT1]] : struct<{a: i16, b: i16}>
+// CHECK: moore.blocking_assign [[X]], [[SBV_TO_PACK1]] : struct<{a: i16, b: i16}>
+// CHECK: [[SUCC1:%.+]] = moore.constant 1 : i1
+// CHECK: [[CR2:%.+]] = moore.constant_real 2.300000e+00 : f64
+// CHECK: [[REAL_TO_INT2:%.+]] = moore.real_to_int [[CR2]] : f64 -> i32
+// CHECK: [[INT_TO_LOGIC2:%.+]] = moore.int_to_logic [[REAL_TO_INT2]] : i32
+// CHECK: [[SBV_TO_PACK2:%.+]] = moore.sbv_to_packed [[INT_TO_LOGIC2]] : array<4 x l8>
+// CHECK: moore.blocking_assign [[Y]], [[SBV_TO_PACK2]] : array<4 x l8>
+// CHECK: [[SUCC2:%.+]] = moore.constant 1 : i1
+// CHECK: [[CR3:%.+]] = moore.constant_real 2.300000e+00 : f64
+// CHECK: [[REAL_TO_INT3:%.+]] = moore.real_to_int [[CR3]] : f64 -> i32
+// CHECK: [[INT_TO_LOGIC3:%.+]] = moore.int_to_logic [[REAL_TO_INT3]] : i32
+// CHECK: moore.blocking_assign %arg0, [[INT_TO_LOGIC3]] : l32
+// CHECK: [[SUCC3:%.+]] = moore.constant 1 : i1
+// CHECK: [[MAX:%.+]] = moore.constant -1 : i32
+// CHECK: return [[MAX]] : !moore.i32
+// CHECK: }
+
+function int BuiltinCastTrue(inout integer a);
+  struct packed { shortint a; shortint b; } x;
+  logic [3:0][7:0] y;
+  
+  $cast(x, 2.3);
+  $cast(y, 2.3);
+  return $cast(a, 2.3);
+endfunction
+
+// CHECK-LABEL: moore.coroutine private @BuiltinCastFalse() {
+// CHECK: [[S:%.+]] = moore.variable : <string>
+// CHECK: [[Q:%.+]] = moore.variable : <queue<l1, 0>>
+// CHECK: [[CR1:%.+]] = moore.constant_real 2.300000e+00 : f64
+// CHECK: [[FAIL1:%.+]] = moore.constant 0 : i1
+// CHECK: [[CR2:%.+]] = moore.constant_real 2.300000e+00 : f64
+// CHECK: [[FAIL2:%.+]] = moore.constant 0 : i1
+// CHECK: moore.return
+// CHECK: }
+
+task BuiltinCastFalse;
+  string s;
+  logic q [$];
+
+  $cast(s, 2.3);
+  $cast(q, 2.3);
+endtask
+
+// CHECK-LABEL: func.func private @LogicalEquivReal
+// CHECK-SAME: ([[RVAL:%.+]]: !moore.f64, [[VAL:%.+]]: !moore.l1)
+function logic LogicalEquivReal(real rval, logic val);
+  // CHECK: [[B:%.+]] = moore.bool_cast [[RVAL]] : f64 -> i1
+  // CHECK: [[L:%.+]] = moore.int_to_logic [[B]] : i1
+  // CHECK: [[NL:%.+]] = moore.not [[L]] : l1
+  // CHECK: [[NV:%.+]] = moore.not [[VAL]] : l1
+  // CHECK: [[BOTH:%.+]] = moore.and [[L]], [[VAL]] : l1
+  // CHECK: [[NBOTH:%.+]] = moore.and [[NL]], [[NV]] : l1
+  // CHECK: moore.or [[BOTH]], [[NBOTH]] : l1
+  return rval <-> val;
+endfunction
+
+// CHECK-LABEL: func.func private @LogicalImplReal
+// CHECK-SAME: ([[RVAL:%.+]]: !moore.f64, [[VAL:%.+]]: !moore.l1)
+function logic LogicalImplReal(real rval, logic val);
+  // CHECK: [[B:%.+]] = moore.bool_cast [[RVAL]] : f64 -> i1
+  // CHECK: [[L:%.+]] = moore.int_to_logic [[B]] : i1
+  // CHECK: [[NL:%.+]] = moore.not [[L]] : l1
+  // CHECK: moore.or [[NL]], [[VAL]] : l1
+  return rval -> val;
+endfunction
+
+// CHECK-LABEL: func.func private @LogicalAndReal
+// CHECK-SAME: ([[RVAL:%.+]]: !moore.f64, [[VAL:%.+]]: !moore.l1)
+function logic LogicalAndReal(real rval, logic val);
+  // CHECK: [[B:%.+]] = moore.bool_cast [[RVAL]] : f64 -> i1
+  // CHECK: [[L:%.+]] = moore.int_to_logic [[B]] : i1
+  // CHECK: moore.and [[L]], [[VAL]] : l1
+  return rval && val;
+endfunction
+
+// CHECK-LABEL: func.func private @LogicalOrReal
+// CHECK-SAME: ([[RVAL:%.+]]: !moore.f64, [[VAL:%.+]]: !moore.l1)
+function logic LogicalOrReal(real rval, logic val);
+  // CHECK: [[B:%.+]] = moore.bool_cast [[RVAL]] : f64 -> i1
+  // CHECK: [[L:%.+]] = moore.int_to_logic [[B]] : i1
+  // CHECK: moore.or [[L]], [[VAL]] : l1
+  return rval || val;
+endfunction
+
+// CHECK-LABEL: moore.module private @ArrayInstSub
+module ArrayInstSub(input a, output y);
+  assign y = a;
+endmodule
+
+// CHECK-LABEL: moore.module @ArrayInstTop
+module ArrayInstTop(input [3:0] a, output [3:0] y);
+  // CHECK: [[A0:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[Y0:%.+]] = moore.extract_ref %y from 0 : <l4> -> <l1>
+  // CHECK: [[R0:%.+]] = moore.instance "u_0" @ArrayInstSub(a: [[A0]]: !moore.l1) -> (y: !moore.l1)
+  // CHECK: moore.assign [[Y0]], [[R0]] : l1
+  // CHECK: [[A1:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[Y1:%.+]] = moore.extract_ref %y from 1 : <l4> -> <l1>
+  // CHECK: [[R1:%.+]] = moore.instance "u_1" @ArrayInstSub(a: [[A1]]: !moore.l1) -> (y: !moore.l1)
+  // CHECK: moore.assign [[Y1]], [[R1]] : l1
+  // CHECK: [[A2:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[Y2:%.+]] = moore.extract_ref %y from 2 : <l4> -> <l1>
+  // CHECK: [[R2:%.+]] = moore.instance "u_2" @ArrayInstSub(a: [[A2]]: !moore.l1) -> (y: !moore.l1)
+  // CHECK: moore.assign [[Y2]], [[R2]] : l1
+  // CHECK: [[A3:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[Y3:%.+]] = moore.extract_ref %y from 3 : <l4> -> <l1>
+  // CHECK: [[R3:%.+]] = moore.instance "u_3" @ArrayInstSub(a: [[A3]]: !moore.l1) -> (y: !moore.l1)
+  // CHECK: moore.assign [[Y3]], [[R3]] : l1
+  ArrayInstSub u [3:0] (.a(a), .y(y));
+endmodule
+
+// CHECK-LABEL: moore.module @ArrayInstMultiDim
+module ArrayInstMultiDim(input [5:0] a, output [5:0] y);
+  // CHECK: moore.instance "u_1_2" @ArrayInstSub
+  // CHECK: moore.instance "u_1_3" @ArrayInstSub
+  // CHECK: moore.instance "u_1_4" @ArrayInstSub
+  // CHECK: moore.instance "u_2_2" @ArrayInstSub
+  // CHECK: moore.instance "u_2_3" @ArrayInstSub
+  // CHECK: moore.instance "u_2_4" @ArrayInstSub
+  ArrayInstSub u [1:2][4:2] (.a(a), .y(y));
+endmodule
+
+// CHECK-LABEL: moore.module @ArrayGateTop
+module ArrayGateTop(input [3:0] a, input [3:0] b, output [3:0] y);
+  // CHECK: [[G0:%.+]] = moore.extract_ref %y from 0 : <l4> -> <l1>
+  // CHECK: [[GA0:%.+]] = moore.and
+  // CHECK: moore.assign [[G0]], [[GA0]] : l1
+  // CHECK: [[G3:%.+]] = moore.extract_ref %y from 3 : <l4> -> <l1>
+  // CHECK: [[GA3:%.+]] = moore.and
+  // CHECK: moore.assign [[G3]], [[GA3]] : l1
+  and g [3:0] (y, a, b);
+endmodule
+
+// CHECK-LABEL: moore.module @ModuleWithAttrs() attributes {sv.attributes = [#sv.attribute<"flag_attr">, #sv.attribute<"str_attr" = "\22hello \\\22world\\\22\22">, #sv.attribute<"int_attr" = "42">]} {
+// CHECK-NEXT:    moore.output
+// CHECK-NEXT:  }
+(* flag_attr, str_attr = "hello \"world\"", int_attr = 42 *)
+module ModuleWithAttrs();
 endmodule

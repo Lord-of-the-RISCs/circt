@@ -18,11 +18,16 @@
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include "circt/Dialect/Arc/ArcAttributes.h"
 #include "circt/Dialect/Arc/ArcDialect.h"
 #include "circt/Dialect/Arc/ArcTypes.h"
 #include "circt/Dialect/Seq/SeqTypes.h"
 
 #include "circt/Dialect/Arc/ArcInterfaces.h.inc"
+
+namespace circt::hw {
+class HWModuleOp;
+} // namespace circt::hw
 
 #define GET_OP_CLASSES
 #include "circt/Dialect/Arc/Arc.h.inc"

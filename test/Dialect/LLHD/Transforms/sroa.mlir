@@ -10,7 +10,7 @@ hw.module @struct(in %init : !hw.struct<a: i32, b: i32>, in %v1 : i32, in %v2 : 
   // CHECK-NEXT: [[V2:%.+]] = hw.struct_extract %init["b"] : !hw.struct<a: i32, b: i32>
   // CHECK-NEXT: [[V3:%.+]] = llhd.sig{{ }}
   // CHECK-SAME: [[V2]]
-  %sig = llhd.sig %init : !hw.struct<a: i32, b: i32>
+  %sig = llhd.sig %init : <!hw.struct<a: i32, b: i32>>
 
   // CHECK-NEXT: [[V4:%.+]] = llhd.prb [[V1]]
   // CHECK-NEXT: [[V5:%.+]] = llhd.prb [[V3]]
@@ -25,26 +25,16 @@ hw.module @struct(in %init : !hw.struct<a: i32, b: i32>, in %v1 : i32, in %v2 : 
   llhd.drv %a, %v1 after %time : i32
   llhd.drv %b, %v2 after %time : i32
 
-  // CHECK-NEXT: [[V7:%.+]] = hw.struct_extract %init["a"] : !hw.struct<a: i32, b: i32>
-  // CHECK-NEXT: [[V8:%.+]] = llhd.sig{{ }}
-  // CHECK-SAME: [[V7]]
-  // CHECK-NEXT: [[V9:%.+]] = hw.struct_extract %init["b"] : !hw.struct<a: i32, b: i32>
-  // CHECK-NEXT: [[V10:%.+]] = llhd.sig{{ }}
-  // CHECK-SAME: [[V9]]
-  %sig2 = llhd.sig %init : !hw.struct<a: i32, b: i32>
+  // CHECK-NEXT: [[V7:%.+]] = llhd.sig %init : <!hw.struct<a: i32, b: i32>>
+  %sig2 = llhd.sig %init : <!hw.struct<a: i32, b: i32>>
 
-  // CHECK-NEXT: [[V11:%.+]] = llhd.prb [[V8]]
-  // CHECK-NEXT: [[V12:%.+]] = llhd.prb [[V10]]
-  // CHECK-NEXT: [[V13:%.+]] = hw.struct_create ([[V11]], [[V12]]) : !hw.struct<a: i32, b: i32>
+  // CHECK-NEXT: [[V11:%.+]] = llhd.prb [[V7]] : !hw.struct<a: i32, b: i32>
   %prb2 = llhd.prb %sig2 : !hw.struct<a: i32, b: i32>
 
-  //      CHECK: [[V14:%.+]] = hw.struct_extract %init["a"]
-  // CHECK-NEXT: llhd.drv [[V8]], [[V14]] after
-  //      CHECK: [[V15:%.+]] = hw.struct_extract %init["b"]
-  // CHECK-NEXT: llhd.drv [[V10]], [[V15]] after
+  // CHECK-NEXT: llhd.drv [[V7]], %init after
   llhd.drv %sig2, %init after %time : !hw.struct<a: i32, b: i32>
 
-  // CHECK-NEXT: hw.output [[V6]], [[V13]] : !hw.struct<a: i32, b: i32>, !hw.struct<a: i32, b: i32>
+  // CHECK-NEXT: hw.output [[V6]], [[V11]] : !hw.struct<a: i32, b: i32>, !hw.struct<a: i32, b: i32>
   hw.output %prb, %prb2 : !hw.struct<a: i32, b: i32>, !hw.struct<a: i32, b: i32>
 }
 
@@ -60,11 +50,11 @@ hw.module @array(in %init : !hw.array<2xi32>, in %v1 : i32, in %v2 : i32, out ou
   //      CHECK: [[V2:%.+]] = hw.array_get %init[%true
   // CHECK-NEXT: [[V3:%.+]] = llhd.sig
   // CHECK-SAME: [[V2]]
-  %sig = llhd.sig %init : !hw.array<2xi32>
+  %sig = llhd.sig %init : <!hw.array<2xi32>>
 
   // CHECK-NEXT: [[V4:%.+]] = llhd.prb [[V1]]
   // CHECK-NEXT: [[V5:%.+]] = llhd.prb [[V3]]
-  // CHECK-NEXT: [[V6:%.+]] = hw.array_create [[V4]], [[V5]] : i32
+  // CHECK-NEXT: [[V6:%.+]] = hw.array_create [[V5]], [[V4]] : i32
   %prb = llhd.prb %sig : !hw.array<2xi32>
 
   %a = llhd.sig.array_get %sig[%false] : !llhd.ref<!hw.array<2xi32>>
@@ -75,26 +65,16 @@ hw.module @array(in %init : !hw.array<2xi32>, in %v1 : i32, in %v2 : i32, out ou
   llhd.drv %a, %v1 after %time : i32
   llhd.drv %b, %v2 after %time : i32
 
-  //      CHECK: [[V7:%.+]] = hw.array_get %init[%false
-  // CHECK-NEXT: [[V8:%.+]] = llhd.sig
-  // CHECK-SAME: [[V7]]
-  //      CHECK: [[V9:%.+]] = hw.array_get %init[%true
-  // CHECK-NEXT: [[V10:%.+]] = llhd.sig
-  // CHECK-SAME: [[V9]]
-  %sig2 = llhd.sig %init : !hw.array<2xi32>
+  // CHECK-NEXT: [[V7:%.+]] = llhd.sig %init : <!hw.array<2xi32>>
+  %sig2 = llhd.sig %init : <!hw.array<2xi32>>
 
-  // CHECK-NEXT: [[V11:%.+]] = llhd.prb [[V8]]
-  // CHECK-NEXT: [[V12:%.+]] = llhd.prb [[V10]]
-  // CHECK-NEXT: [[V13:%.+]] = hw.array_create [[V11]], [[V12]] : i32
+  // CHECK-NEXT: [[V11:%.+]] = llhd.prb [[V7]] : !hw.array<2xi32>
   %prb2 = llhd.prb %sig2 : !hw.array<2xi32>
 
-  //      CHECK: [[V14:%.+]] = hw.array_get %init[%false
-  // CHECK-NEXT: llhd.drv [[V8]], [[V14]] after
-  //      CHECK: [[V15:%.+]] = hw.array_get %init[%true
-  // CHECK-NEXT: llhd.drv [[V10]], [[V15]] after
+  // CHECK-NEXT: llhd.drv [[V7]], %init after
   llhd.drv %sig2, %init after %time : !hw.array<2xi32>
 
-  // CHECK-NEXT: hw.output [[V6]], [[V13]] : !hw.array<2xi32>, !hw.array<2xi32>
+  // CHECK-NEXT: hw.output [[V6]], [[V11]] : !hw.array<2xi32>, !hw.array<2xi32>
   hw.output %prb, %prb2 : !hw.array<2xi32>, !hw.array<2xi32>
 }
 
@@ -111,7 +91,7 @@ hw.module @arrayDynamicAccess(in %init : !hw.array<2xi32>, in %v1 : i32, in %idx
   // CHECK-NEXT: llhd.drv [[V2]], %v1 after
   // CHECK-NEXT: llhd.drv [[V3]], %v1 after
   // CHECK-NEXT: hw.output [[V1]]
-  %sig = llhd.sig %init : !hw.array<2xi32>
+  %sig = llhd.sig %init : <!hw.array<2xi32>>
   %prb = llhd.prb %sig : !hw.array<2xi32>
   %a = llhd.sig.array_get %sig[%false] : !llhd.ref<!hw.array<2xi32>>
   %b = llhd.sig.array_get %sig[%idx] : !llhd.ref<!hw.array<2xi32>>
@@ -124,6 +104,8 @@ hw.module @arrayDynamicAccess(in %init : !hw.array<2xi32>, in %v1 : i32, in %idx
 // CHECK-LABEL: @nested
 hw.module @nested(in %init : !hw.array<2x!hw.struct<a: i32, b: i32>>, out out : !hw.array<2x!hw.struct<a: i32, b: i32>>) {
   %time = llhd.constant_time <0ns, 0d, 1e>
+  %false = hw.constant false
+  %true = hw.constant true
 
   // CHECK: [[V0:%.+]] = hw.array_get %init[%false
   // CHECK: [[V1:%.+]] = hw.struct_extract [[V0]]["a"]
@@ -139,7 +121,7 @@ hw.module @nested(in %init : !hw.array<2x!hw.struct<a: i32, b: i32>>, out out : 
   // CHECK: [[V8:%.+]] = hw.struct_extract [[V5]]["b"]
   // CHECK: [[V9:%.+]] = llhd.sig{{ }}
   // CHECK-SAME: [[V8]]
-  %sig = llhd.sig %init : !hw.array<2x!hw.struct<a: i32, b: i32>>
+  %sig = llhd.sig %init : <!hw.array<2x!hw.struct<a: i32, b: i32>>>
 
   // CHECK: [[V10:%.+]] = llhd.prb [[V2]]
   // CHECK: [[V11:%.+]] = llhd.prb [[V4]]
@@ -147,8 +129,14 @@ hw.module @nested(in %init : !hw.array<2x!hw.struct<a: i32, b: i32>>, out out : 
   // CHECK: [[V13:%.+]] = llhd.prb [[V7]]
   // CHECK: [[V14:%.+]] = llhd.prb [[V9]]
   // CHECK: [[V15:%.+]] = hw.struct_create ([[V13]], [[V14]]) : !hw.struct<a: i32, b: i32>
-  // CHECK: [[V16:%.+]] = hw.array_create [[V12]], [[V15]] :
+  // CHECK: [[V16:%.+]] = hw.array_create [[V15]], [[V12]] :
   %0 = llhd.prb %sig : !hw.array<2x!hw.struct<a: i32, b: i32>>
+
+  // Force destructuring of the array elements.
+  %x0 = llhd.sig.array_get %sig[%false] : !llhd.ref<!hw.array<2x!hw.struct<a: i32, b: i32>>>
+  llhd.sig.struct_extract %x0["a"] : !llhd.ref<!hw.struct<a: i32, b: i32>>
+  %x1 = llhd.sig.array_get %sig[%true] : !llhd.ref<!hw.array<2x!hw.struct<a: i32, b: i32>>>
+  llhd.sig.struct_extract %x1["b"] : !llhd.ref<!hw.struct<a: i32, b: i32>>
 
   // CHECK: [[V17:%.+]] = hw.array_get %init[%false
   // CHECK: [[V18:%.+]] = hw.struct_extract [[V17]]["a"]
@@ -164,4 +152,14 @@ hw.module @nested(in %init : !hw.array<2x!hw.struct<a: i32, b: i32>>, out out : 
 
   // CHECK: hw.output [[V16]] : !hw.array<2xstruct<a: i32, b: i32>>
   hw.output %0 : !hw.array<2x!hw.struct<a: i32, b: i32>>
+}
+
+// CHECK-LABEL: hw.module @uninitialized
+hw.module @uninitialized(out a: i32) {
+  // CHECK: [[A:%.+]] = llhd.sig : <i32>
+  %sig = llhd.sig : <!hw.struct<a: i32, b: i32>>
+  %a = llhd.sig.struct_extract %sig["a"] : !llhd.ref<!hw.struct<a: i32, b: i32>>
+  %value = llhd.prb %a : i32
+  // CHECK: llhd.prb [[A]] : i32
+  hw.output %value : i32
 }

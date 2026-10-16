@@ -13,6 +13,7 @@
 #include "circt/Dialect/FIRRTL/AnnotationDetails.h"
 #include "circt/Dialect/FIRRTL/FIRRTLAttributes.h"
 #include "circt/Dialect/FIRRTL/FIRRTLInstanceGraph.h"
+#include "circt/Dialect/FIRRTL/FIRRTLOpInterfaces.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Dialect/FIRRTL/FIRRTLTypes.h"
 #include "circt/Dialect/FIRRTL/FIRRTLUtils.h"
@@ -119,6 +120,9 @@ struct StructuralHasherSharedConstants {
 
   // This is a cached "moduleName" string attr.
   StringAttr moduleNameAttr;
+
+  // This is a cached "moduleNames" string attr.
+  StringAttr moduleNamesAttr;
 
   // This is a cached "portNames" string attr.
   StringAttr portNamesAttr;
@@ -304,6 +308,13 @@ private:
         continue;
       }
 
+      if (isa<InstanceChoiceOp>(op) && name == constants.moduleNamesAttr) {
+        for (auto module : cast<ArrayAttr>(value))
+          referredModuleNames.push_back(
+              cast<FlatSymbolRefAttr>(module).getAttr());
+        continue;
+      }
+
       // TODO: properly handle DistinctAttr, including its use in paths.
       // See https://github.com/llvm/circt/issues/6583.
       if (isa<DistinctAttr>(value))
@@ -417,14 +428,6 @@ struct ModuleInfoRef {
 /// `ModuleInfo` the ref points to.
 template <>
 struct llvm::DenseMapInfo<ModuleInfoRef> {
-  static inline ModuleInfoRef getEmptyKey() {
-    return DenseMapInfo<ModuleInfo *>::getEmptyKey();
-  }
-
-  static inline ModuleInfoRef getTombstoneKey() {
-    return DenseMapInfo<ModuleInfo *>::getTombstoneKey();
-  }
-
   static unsigned getHashValue(const ModuleInfoRef &ref) {
     // We assume SHA256 is already a good hash and just truncate down to the
     // number of bytes we need for DenseMap.
@@ -438,10 +441,7 @@ struct llvm::DenseMapInfo<ModuleInfoRef> {
   }
 
   static bool isEqual(const ModuleInfoRef &lhs, const ModuleInfoRef &rhs) {
-    auto *empty = getEmptyKey().info;
-    auto *tombstone = getTombstoneKey().info;
-    if (lhs.info == empty || rhs.info == empty || lhs.info == tombstone ||
-        rhs.info == tombstone)
+    if (!lhs.info || !rhs.info)
       return lhs.info == rhs.info;
     return *lhs.info == *rhs.info;
   }
@@ -761,23 +761,40 @@ struct Equivalence {
   }
 
   // NOLINTNEXTLINE(misc-no-recursion)
-  LogicalResult check(InFlightDiagnostic &diag, FInstanceLike a,
-                      FInstanceLike b) {
-    auto aName = a.getReferencedModuleNameAttr();
-    auto bName = b.getReferencedModuleNameAttr();
-    if (aName == bName)
+  LogicalResult check(InFlightDiagnostic &diag, igraph::InstanceOpInterface a,
+                      igraph::InstanceOpInterface b) {
+    // Get the list of module names from the list (for InstanceOp/ObjectOp,
+    // there's only one)
+    auto aNames = a.getReferencedModuleNamesAttr();
+    auto bNames = b.getReferencedModuleNamesAttr();
+    if (aNames == bNames)
       return success();
 
-    // If the modules instantiate are different we will want to know why the
-    // sub module did not dedupliate. This code recursively checks the child
-    // module.
-    auto aModule = instanceGraph.lookup(aName)->getModule();
-    auto bModule = instanceGraph.lookup(bName)->getModule();
-    // Create a new error for the submodule.
-    diag.attachNote(std::nullopt)
-        << "in instance " << a.getInstanceNameAttr() << " of " << aName
-        << ", and instance " << b.getInstanceNameAttr() << " of " << bName;
-    check(diag, aModule, bModule);
+    if (aNames.size() != bNames.size()) {
+      diag.attachNote(a->getLoc())
+          << "an instance has a different number of referenced "
+             "modules: first instance has "
+          << aNames.size() << " modules";
+      diag.attachNote(b->getLoc())
+          << "second instance has " << bNames.size() << " modules";
+      return failure();
+    }
+
+    for (auto [aName, bName] : llvm::zip(aNames.getAsRange<StringAttr>(),
+                                         bNames.getAsRange<StringAttr>())) {
+      if (aName == bName)
+        continue;
+      // If the modules instantiate are different we will want to know why the
+      // sub module did not dedupliate. This code recursively checks the child
+      // module.
+      auto aModule = instanceGraph.lookup(aName)->getModule();
+      auto bModule = instanceGraph.lookup(bName)->getModule();
+      // Create a new error for the submodule.
+      diag.attachNote(std::nullopt)
+          << "in instance " << a.getInstanceNameAttr() << " of " << aName
+          << ", and instance " << b.getInstanceNameAttr() << " of " << bName;
+      check(diag, aModule, bModule);
+    }
     return failure();
   }
 
@@ -791,13 +808,15 @@ struct Equivalence {
       return failure();
     }
 
-    // If its an instance operaiton, perform some checking and possibly
+    // If it's a firrtl operation that implements InstanceOpInterface
+    // (InstanceOp/InstanceChoiceOp/ObjectOp) perform some checking and possibly
     // recurse.
-    if (auto aInst = dyn_cast<FInstanceLike>(a)) {
-      auto bInst = cast<FInstanceLike>(b);
-      if (failed(check(diag, aInst, bInst)))
-        return failure();
-    }
+    if (auto aInst = dyn_cast<igraph::InstanceOpInterface>(a))
+      if (auto bInst = dyn_cast<igraph::InstanceOpInterface>(b))
+        if (isa_and_nonnull<firrtl::FIRRTLDialect>(a->getDialect()) &&
+            isa_and_nonnull<firrtl::FIRRTLDialect>(b->getDialect()) &&
+            failed(check(diag, aInst, bInst)))
+          return failure();
 
     // Operation results.
     if (a->getNumResults() != b->getNumResults()) {
@@ -1000,7 +1019,7 @@ struct Deduper {
         classString(StringAttr::get(context, "class")) {
     // Populate the NLA cache.
     for (auto nla : circuit.getOps<hw::HierPathOp>())
-      nlaCache[nla.getNamepathAttr()] = nla.getSymNameAttr();
+      nlaCache[nla.getNamepathAttr()] = nla.getNameAttr();
   }
 
   /// Remove the "fromModule", and replace all references to it with the
@@ -1099,6 +1118,19 @@ private:
         auto classLike = cast<ClassLike>(*toNode->getModule());
         ClassType classType = detail::getInstanceTypeForClassLike(classLike);
         objectOp.getResult().setType(classType);
+      } else if (auto instanceChoiceOp = dyn_cast<InstanceChoiceOp>(*inst)) {
+        auto fromModuleName = fromNode->getModule().getModuleNameAttr();
+        SmallVector<Attribute> newModules;
+        for (auto module : instanceChoiceOp.getReferencedModuleNamesAttr()) {
+          auto moduleName = cast<StringAttr>(module);
+          if (moduleName == fromModuleName)
+            newModules.push_back(toModuleRef);
+          else
+            newModules.push_back(FlatSymbolRefAttr::get(moduleName));
+        }
+        instanceChoiceOp.setModuleNamesAttr(
+            ArrayAttr::get(context, newModules));
+        instanceChoiceOp.setPortNamesAttr(toModule.getPortNamesAttr());
       }
       oldInstRec->getParent()->addInstance(inst, toNode);
       oldInstRec->erase();
@@ -1132,7 +1164,8 @@ private:
       auto &cacheEntry = nlaCache[arrayAttr];
       if (!cacheEntry) {
         auto builder = OpBuilder::atBlockBegin(nlaBlock);
-        auto nla = hw::HierPathOp::create(builder, loc, "nla", arrayAttr);
+        auto nla = hw::HierPathOp::create(builder, loc, "nla",
+                                          /*sym_visibility=*/{}, arrayAttr);
         // Insert it into the symbol table to get a unique name.
         symbolTable.insert(nla);
         // Store it in the cache.
@@ -1196,6 +1229,12 @@ private:
     auto moduleNLAs = nlaTable->lookup(fromModule.getNameAttr()).vec();
     // Change the NLA to target the toModule.
     nlaTable->renameModuleAndInnerRef(toName, fromName, renameMap);
+
+    // Fast path: if `fromModule` has exactly one instantiation, prepend that
+    // single instance reference to the namepath in place, keeping the NLA's
+    // symbol name so all annotations and targetMap entries stay valid.
+    auto *fromNode = instanceGraph.lookup(fromName);
+    std::optional<std::pair<Attribute, StringAttr>> singlePrefixAndName;
     // Now we walk the NLA searching for ones that require more context to be
     // added.
     for (auto nla : moduleNLAs) {
@@ -1203,11 +1242,39 @@ private:
       // If we don't need to add more context, we're done here.
       if (nla.root() != toName)
         continue;
+
+      // Fast path: See the comment above.
+      if (fromNode->hasOneUse()) {
+        if (!singlePrefixAndName) {
+          auto *instanceRecord = *fromNode->uses().begin();
+          auto parent =
+              cast<FModuleOp>(*instanceRecord->getParent()->getModule());
+          singlePrefixAndName = {OpAnnoTarget(instanceRecord->getInstance())
+                                     .getNLAReference(getNamespace(parent)),
+                                 parent.getNameAttr()};
+        }
+        SmallVector<Attribute> newNamepath;
+        newNamepath.reserve(elements.size() + 1);
+        auto [singlePrefix, singleParentName] = *singlePrefixAndName;
+        newNamepath.push_back(singlePrefix);
+        newNamepath.append(elements.begin(), elements.end());
+        auto newPath = ArrayAttr::get(context, newNamepath);
+        // Skip if this path already exists; fall back to the general path
+        // below which merges duplicates via the cache.
+        if (!nlaCache.count(newPath)) {
+          nlaCache.erase(nla.getNamepathAttr());
+          nla.setNamepathAttr(newPath);
+          nlaCache[newPath] = nla.getNameAttr();
+          nlaTable->addNLAtoModule(nla, singleParentName);
+          continue;
+        }
+      }
+
       // Create the replacement NLAs.
       SmallVector<Attribute> namepath(elements.begin(), elements.end());
       auto nlaRefs = createNLAs(fromModule, namepath, nla.getVisibility());
       // Copy out the targets, because we will be updating the map.
-      auto &set = targetMap[nla.getSymNameAttr()];
+      auto &set = targetMap[nla.getNameAttr()];
       SmallVector<AnnoTarget> targets(set.begin(), set.end());
       // Replace the uses of the old NLA with the new NLAs.
       for (auto target : targets) {
@@ -1221,7 +1288,7 @@ private:
           // If this annotation doesn't use the target NLA, copy it with no
           // changes.
           if (!found || cast<FlatSymbolRefAttr>(it->getValue()).getAttr() !=
-                            nla.getSymNameAttr()) {
+                            nla.getNameAttr()) {
             newAnnotations.push_back(anno);
             continue;
           }
@@ -1663,7 +1730,7 @@ static void fixupSymbolSensitiveOps(
       continue;
     LLVM_DEBUG(llvm::dbgs()
                << "- Updating " << ops.size() << " symbol-sensitive ops in "
-               << module.getNameAttr() << "\n");
+               << module.getModuleNameAttr() << "\n");
     for (auto *op : ops)
       fixupSymbolSensitiveOp(op, instanceGraph, dedupMap);
   }
@@ -1817,9 +1884,13 @@ class DedupPass : public circt::firrtl::impl::DedupBase<DedupPass> {
 
         // If the current module is public, and the original is private, we
         // want to dedup the private module into the public one.
-        if (!canRemoveModule(module)) {
+        if (!canRemoveModule(
+                cast<mlir::SymbolOpInterface>(module.getOperation()))) {
+          // Record that this module's name is staying the same.
+          dedupMap[moduleName] = moduleName;
           // If both modules are public, then we can't dedup anything.
-          if (!canRemoveModule(original))
+          if (!canRemoveModule(
+                  cast<mlir::SymbolOpInterface>(original.getOperation())))
             continue;
           // Swap the canonical module in the dedup map.
           for (auto &[_, dedupedName] : dedupMap)
@@ -1880,7 +1951,7 @@ class DedupPass : public circt::firrtl::impl::DedupBase<DedupPass> {
 
     LLVM_DEBUG(llvm::dbgs() << "Update annotations\n");
     AnnotationSet::removeAnnotations(circuit, [&](Annotation annotation) {
-      if (!annotation.isClass(mustDedupAnnoClass))
+      if (!annotation.isClass(mustDeduplicateAnnoClass))
         return false;
       auto modules = annotation.getMember<ArrayAttr>("modules");
       if (!modules) {

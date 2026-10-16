@@ -13,11 +13,7 @@
 #ifndef CIRCT_DIALECT_RTG_IR_RTGVISITORS_H
 #define CIRCT_DIALECT_RTG_IR_RTGVISITORS_H
 
-#include "circt/Dialect/RTG/IR/RTGISAAssemblyOpInterfaces.h"
-#include "circt/Dialect/RTG/IR/RTGOpInterfaces.h"
 #include "circt/Dialect/RTG/IR/RTGOps.h"
-#include "circt/Dialect/RTG/IR/RTGTypeInterfaces.h"
-#include "circt/Dialect/RTG/IR/RTGTypes.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 namespace circt {
@@ -40,9 +36,9 @@ public:
             // Contexts
             OnContextOp, ContextSwitchOp,
             // Labels
-            LabelDeclOp, LabelUniqueDeclOp, LabelOp,
+            StringToLabelOp, LabelUniqueDeclOp, LabelOp,
             // Registers
-            VirtualRegisterOp,
+            VirtualRegisterOp, RegisterToIndexOp, IndexToRegisterOp,
             // RTG tests
             TestOp, TargetOp, YieldOp, ValidateOp, TestSuccessOp, TestFailureOp,
             // Integers
@@ -55,6 +51,7 @@ public:
             SetSizeOp, SetCartesianProductOp, SetConvertToBagOp,
             // Arrays
             ArrayCreateOp, ArrayExtractOp, ArrayInjectOp, ArraySizeOp,
+            ArrayAppendOp,
             // Tuples
             TupleCreateOp, TupleExtractOp,
             // Immediates
@@ -63,10 +60,18 @@ public:
             MemoryAllocOp, MemoryBaseAddressOp, MemorySizeOp,
             // Memory Blocks
             MemoryBlockDeclareOp,
+            // Data segment ops
+            SpaceOp, StringDataOp, SegmentOp,
+            // String ops
+            StringConcatOp, IntFormatOp, ImmediateFormatOp, RegisterFormatOp,
+            StringToASCIIArrayOp,
             // Misc ops
-            CommentOp, ConstraintOp>([&](auto expr) -> ResultType {
-          return thisCast->visitOp(expr, args...);
-        })
+            CommentOp, ConstraintOp, RandomScopeOp,
+            // Effect handler ops
+            EffectOp, WithHandlersOp, PerformOp, ResumeOp>(
+            [&](auto expr) -> ResultType {
+              return thisCast->visitOp(expr, args...);
+            })
         .Default([&](auto expr) -> ResultType {
           if (op->getDialect() ==
               op->getContext()->getLoadedDialect<RTGDialect>())
@@ -123,11 +128,11 @@ public:
   HANDLE(ArrayExtractOp, Unhandled);
   HANDLE(ArrayInjectOp, Unhandled);
   HANDLE(ArraySizeOp, Unhandled);
+  HANDLE(ArrayAppendOp, Unhandled);
   HANDLE(TupleCreateOp, Unhandled);
   HANDLE(TupleExtractOp, Unhandled);
   HANDLE(CommentOp, Unhandled);
   HANDLE(ConstraintOp, Unhandled);
-  HANDLE(LabelDeclOp, Unhandled);
   HANDLE(LabelUniqueDeclOp, Unhandled);
   HANDLE(LabelOp, Unhandled);
   HANDLE(TestOp, Unhandled);
@@ -137,6 +142,8 @@ public:
   HANDLE(TestSuccessOp, Unhandled);
   HANDLE(TestFailureOp, Unhandled);
   HANDLE(VirtualRegisterOp, Unhandled);
+  HANDLE(RegisterToIndexOp, Unhandled);
+  HANDLE(IndexToRegisterOp, Unhandled);
   HANDLE(IntToImmediateOp, Unhandled);
   HANDLE(ConcatImmediateOp, Unhandled);
   HANDLE(SliceImmediateOp, Unhandled);
@@ -144,69 +151,20 @@ public:
   HANDLE(MemoryAllocOp, Unhandled);
   HANDLE(MemoryBaseAddressOp, Unhandled);
   HANDLE(MemorySizeOp, Unhandled);
-#undef HANDLE
-};
-
-/// This helps visit TypeOp nodes.
-template <typename ConcreteType, typename ResultType = void,
-          typename... ExtraArgs>
-class RTGTypeVisitor {
-public:
-  ResultType dispatchTypeVisitor(Type type, ExtraArgs... args) {
-    auto *thisCast = static_cast<ConcreteType *>(this);
-    return TypeSwitch<Type, ResultType>(type)
-        .template Case<ImmediateType, SequenceType, SetType, BagType, DictType,
-                       LabelType, IndexType, IntegerType>(
-            [&](auto expr) -> ResultType {
-              return thisCast->visitType(expr, args...);
-            })
-        .template Case<ContextResourceTypeInterface>(
-            [&](auto expr) -> ResultType {
-              return thisCast->visitContextResourceType(expr, args...);
-            })
-        .Default([&](auto expr) -> ResultType {
-          if (&type.getDialect() ==
-              type.getContext()->getLoadedDialect<RTGDialect>())
-            return visitInvalidType(type, args...);
-
-          return thisCast->visitExternalType(type, args...);
-        });
-  }
-
-  /// This callback is invoked on any RTG types not handled properly by the
-  /// TypeSwitch.
-  ResultType visitInvalidType(Type type, ExtraArgs... args) {
-    llvm::errs() << "Unknown RTG type: " << type << "\n";
-    abort();
-  }
-
-  /// This callback is invoked on any types that are not
-  /// handled by the concrete visitor.
-  ResultType visitUnhandledType(Type type, ExtraArgs... args);
-
-  ResultType visitContextResourceType(ContextResourceTypeInterface type,
-                                      ExtraArgs... args) {
-    return static_cast<ConcreteType *>(this)->visitUnhandledType(type, args...);
-  }
-
-  ResultType visitExternalType(Type type, ExtraArgs... args) {
-    return ResultType();
-  }
-
-#define HANDLE(TYPETYPE, TYPEKIND)                                             \
-  ResultType visitType(TYPETYPE type, ExtraArgs... args) {                     \
-    return static_cast<ConcreteType *>(this)->visit##TYPEKIND##Type(type,      \
-                                                                    args...);  \
-  }
-
-  HANDLE(ImmediateType, Unhandled);
-  HANDLE(SequenceType, Unhandled);
-  HANDLE(SetType, Unhandled);
-  HANDLE(BagType, Unhandled);
-  HANDLE(DictType, Unhandled);
-  HANDLE(IndexType, Unhandled);
-  HANDLE(IntegerType, Unhandled);
-  HANDLE(LabelType, Unhandled);
+  HANDLE(SpaceOp, Unhandled);
+  HANDLE(StringDataOp, Unhandled);
+  HANDLE(SegmentOp, Unhandled);
+  HANDLE(StringConcatOp, Unhandled);
+  HANDLE(IntFormatOp, Unhandled);
+  HANDLE(ImmediateFormatOp, Unhandled);
+  HANDLE(RegisterFormatOp, Unhandled);
+  HANDLE(StringToLabelOp, Unhandled);
+  HANDLE(StringToASCIIArrayOp, Unhandled);
+  HANDLE(RandomScopeOp, Unhandled);
+  HANDLE(EffectOp, Unhandled);
+  HANDLE(WithHandlersOp, Unhandled);
+  HANDLE(PerformOp, Unhandled);
+  HANDLE(ResumeOp, Unhandled);
 #undef HANDLE
 };
 

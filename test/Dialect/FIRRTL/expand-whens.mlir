@@ -366,6 +366,35 @@ firrtl.module @InvalidValues(in %p: !firrtl.uint<1>, out %out0: !firrtl.uint<2>,
   // CHECK: firrtl.connect %out5, %c2_ui2
 }
 
+// Test invalid value optimization on elements of an invalid aggregate.
+// CHECK-LABEL: firrtl.module @InvalidAggregateElements
+firrtl.module @InvalidAggregateElements(in %p: !firrtl.uint<1>, in %x: !firrtl.uint<2>, in %y: !firrtl.uint<1>, out %out0: !firrtl.uint<2>, out %out1: !firrtl.uint<2>, out %out2: !firrtl.uint<1>) {
+  %invalid_vec = firrtl.invalidvalue : !firrtl.vector<uint<2>, 2>
+  %invalid_bundle = firrtl.invalidvalue : !firrtl.bundle<a: uint<1>>
+  %0 = firrtl.subindex %invalid_vec[0] : !firrtl.vector<uint<2>, 2>
+  %1 = firrtl.subindex %invalid_vec[1] : !firrtl.vector<uint<2>, 2>
+  %2 = firrtl.subfield %invalid_bundle[a] : !firrtl.bundle<a: uint<1>>
+
+  firrtl.connect %out0, %0 : !firrtl.uint<2>, !firrtl.uint<2>
+  firrtl.when %p : !firrtl.uint<1> {
+    firrtl.connect %out0, %x : !firrtl.uint<2>, !firrtl.uint<2>
+  }
+  // CHECK: firrtl.connect %out0, %x
+
+  firrtl.when %p : !firrtl.uint<1> {
+    firrtl.connect %out1, %1 : !firrtl.uint<2>, !firrtl.uint<2>
+  } else {
+    firrtl.connect %out1, %x : !firrtl.uint<2>, !firrtl.uint<2>
+  }
+  // CHECK: firrtl.connect %out1, %x
+
+  firrtl.connect %out2, %2 : !firrtl.uint<1>, !firrtl.uint<1>
+  firrtl.when %p : !firrtl.uint<1> {
+    firrtl.connect %out2, %y : !firrtl.uint<1>, !firrtl.uint<1>
+  }
+  // CHECK: firrtl.connect %out2, %y
+}
+
 // Test that registers are multiplexed with themselves.
 firrtl.module @register_mux(in %p : !firrtl.uint<1>, in %clock: !firrtl.clock) {
   %c0_ui2 = firrtl.constant 0 : !firrtl.uint<2>
@@ -565,10 +594,10 @@ firrtl.domain @ClockDomain
 // CHECK-LABEL: @domaindefine
 // Note: There's nothing to check here, just that this doesn't error.
 firrtl.module @domaindefine(
-  in %A : !firrtl.domain of @ClockDomain,
-  out %B : !firrtl.domain of @ClockDomain
+  in %A : !firrtl.domain<@ClockDomain()>,
+  out %B : !firrtl.domain<@ClockDomain()>
 ) {
-  firrtl.domain.define %B, %A
+  firrtl.domain.define %B, %A : !firrtl.domain<@ClockDomain()>
 }
 
 // CHECK-LABEL: @WhenCForce
@@ -688,14 +717,14 @@ firrtl.module @WhenAroundPropertyAssertAssumeCover(
   %0 = firrtl.int.ltl.implication %b, %c : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<1>
   %p0 = firrtl.node interesting_name %0 : !firrtl.uint<1>
   // @(posedge clock) b |-> c
-  %1 = firrtl.int.ltl.clock %p0, %clock : (!firrtl.uint<1>, !firrtl.clock) -> !firrtl.uint<1>
+  %1 = firrtl.int.ltl.clock %p0, posedge %clock : (!firrtl.uint<1>, !firrtl.clock) -> !firrtl.uint<1>
   %p1 = firrtl.node interesting_name %1 : !firrtl.uint<1>
 
   // CHECK-NOT: firrtl.when
   firrtl.when %a : !firrtl.uint<1> {
     // CHECK: [[TMP1:%.+]] = firrtl.int.ltl.and %a, %b
     // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.implication [[TMP1]], %c
-    // CHECK: [[TMP3:%.+]] = firrtl.int.ltl.clock [[TMP2]], %clock
+    // CHECK: [[TMP3:%.+]] = firrtl.int.ltl.clock [[TMP2]], posedge %clock
     // CHECK: firrtl.int.verif.assert [[TMP3]], %d :
     // CHECK: firrtl.int.verif.assert [[TMP3]] :
     // CHECK: firrtl.int.verif.assume [[TMP3]], %d :
@@ -705,7 +734,7 @@ firrtl.module @WhenAroundPropertyAssertAssumeCover(
     firrtl.int.verif.assume %p1, %d : !firrtl.uint<1>, !firrtl.uint<1>
     firrtl.int.verif.assume %p1 : !firrtl.uint<1>
     // CHECK: [[TMP1:%.+]] = firrtl.int.ltl.and %a, [[P0]]
-    // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.clock [[TMP1]], %clock
+    // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.clock [[TMP1]], posedge %clock
     // CHECK: firrtl.int.verif.cover [[TMP2]], %d :
     // CHECK: firrtl.int.verif.cover [[TMP2]] :
     firrtl.int.verif.cover %p1, %d : !firrtl.uint<1>, !firrtl.uint<1>
@@ -714,7 +743,7 @@ firrtl.module @WhenAroundPropertyAssertAssumeCover(
     // CHECK: [[NOTA:%.+]] = firrtl.not %a
     // CHECK: [[TMP1:%.+]] = firrtl.int.ltl.and [[NOTA]], %b
     // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.implication [[TMP1]], %c
-    // CHECK: [[TMP3:%.+]] = firrtl.int.ltl.clock [[TMP2]], %clock
+    // CHECK: [[TMP3:%.+]] = firrtl.int.ltl.clock [[TMP2]], posedge %clock
     // CHECK: firrtl.int.verif.assert [[TMP3]], %d :
     // CHECK: firrtl.int.verif.assert [[TMP3]] :
     // CHECK: firrtl.int.verif.assume [[TMP3]], %d :
@@ -724,7 +753,7 @@ firrtl.module @WhenAroundPropertyAssertAssumeCover(
     firrtl.int.verif.assume %p1, %d : !firrtl.uint<1>, !firrtl.uint<1>
     firrtl.int.verif.assume %p1 : !firrtl.uint<1>
     // CHECK: [[TMP1:%.+]] = firrtl.int.ltl.and [[NOTA]], [[P0]]
-    // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.clock [[TMP1]], %clock
+    // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.clock [[TMP1]], posedge %clock
     // CHECK: firrtl.int.verif.cover [[TMP2]], %d :
     // CHECK: firrtl.int.verif.cover [[TMP2]] :
     firrtl.int.verif.cover %p1, %d : !firrtl.uint<1>, !firrtl.uint<1>
@@ -749,6 +778,90 @@ firrtl.module @dpi(
     // CHECK-NEXT: %[[AND:.+]] = firrtl.and %[[TMP]], %enable
     // CHECK-NEXT: firrtl.int.dpi.call "foo"(%in) enable %[[AND]]
     firrtl.int.dpi.call "foo"(%in) enable %enable : (!firrtl.uint<8>) -> ()
+  }
+}
+
+// Test that instance_choice works with expand-whens initialization coverage.
+firrtl.option @Platform {
+  firrtl.option_case @FPGA
+}
+
+firrtl.extmodule @TargetModule(in a : !firrtl.uint<1>)
+
+// CHECK-LABEL: firrtl.module @instance_choice_test
+firrtl.module @instance_choice_test(in %a : !firrtl.uint<1>,
+                                    in %b : !firrtl.uint<1>,
+                                    in %p : !firrtl.uint<1>) {
+  // CHECK: %inst_a = firrtl.instance_choice inst @TargetModule
+  %inst_a = firrtl.instance_choice inst @TargetModule alternatives @Platform {
+    @FPGA -> @TargetModule
+  } (in a : !firrtl.uint<1>)
+  // CHECK:      %[[MUX:.+]] = firrtl.mux(%p, %a, %b)
+  // CHECK-NEXT: firrtl.connect %inst_a, %[[MUX]]
+  firrtl.when %p : !firrtl.uint<1> {
+    firrtl.connect %inst_a, %a  : !firrtl.uint<1>, !firrtl.uint<1>
+  } else {
+    firrtl.connect %inst_a, %b : !firrtl.uint<1>, !firrtl.uint<1>
+  }
+}
+
+
+// Test that sibling layerblocks inside a when each get their own LTL ops and do
+// not share cached values across layerblock boundaries (which would cause
+// dominance violations). See https://github.com/llvm/circt/issues/10104.
+firrtl.layer @LayerBar bind attributes {sym_visibility = "private"} {}
+// CHECK-LABEL: firrtl.module @SiblingLayerblocksImplication
+firrtl.module @SiblingLayerblocksImplication() {
+  %c0_ui1 = firrtl.constant 0 : !firrtl.uint<1>
+  // CHECK: firrtl.layerblock @LayerBar {
+  // CHECK:   firrtl.int.ltl.implication
+  // CHECK:   [[AND1:%.+]] = firrtl.int.ltl.and %c0_ui1, %c0_ui1
+  // CHECK:   [[IMPL1:%.+]] = firrtl.int.ltl.implication [[AND1]], %c0_ui1
+  // CHECK:   firrtl.int.verif.assert [[IMPL1]], %c0_ui1
+  // CHECK: }
+  // CHECK: firrtl.layerblock @LayerBar {
+  // CHECK:   firrtl.int.ltl.implication
+  // CHECK:   [[AND2:%.+]] = firrtl.int.ltl.and %c0_ui1, %c0_ui1
+  // CHECK:   [[IMPL2:%.+]] = firrtl.int.ltl.implication [[AND2]], %c0_ui1
+  // CHECK:   firrtl.int.verif.assert [[IMPL2]], %c0_ui1
+  // CHECK: }
+  firrtl.when %c0_ui1 : !firrtl.uint<1> {
+    firrtl.layerblock @LayerBar {
+      %0 = firrtl.int.ltl.implication %c0_ui1, %c0_ui1 : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<1>
+      firrtl.int.verif.assert %0, %c0_ui1 : !firrtl.uint<1>, !firrtl.uint<1>
+    }
+    firrtl.layerblock @LayerBar {
+      %0 = firrtl.int.ltl.implication %c0_ui1, %c0_ui1 : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<1>
+      firrtl.int.verif.assert %0, %c0_ui1 : !firrtl.uint<1>, !firrtl.uint<1>
+    }
+  }
+}
+
+// Test that expand-whens preserves an explicit negedge on ltl.clock.
+// CHECK-LABEL: firrtl.module @WhenAroundNegedgeProperty
+firrtl.module @WhenAroundNegedgeProperty(
+  in %clock: !firrtl.clock,
+  in %a: !firrtl.uint<1>,
+  in %b: !firrtl.uint<1>,
+  in %c: !firrtl.uint<1>,
+  in %d: !firrtl.uint<1>
+) {
+  // CHECK: [[P0:%.+]] = firrtl.int.ltl.implication %b, %c :
+  %0 = firrtl.int.ltl.implication %b, %c : (!firrtl.uint<1>, !firrtl.uint<1>) -> !firrtl.uint<1>
+  %1 = firrtl.int.ltl.clock %0, negedge %clock : (!firrtl.uint<1>, !firrtl.clock) -> !firrtl.uint<1>
+
+  // CHECK-NOT: firrtl.when
+  firrtl.when %a : !firrtl.uint<1> {
+    // CHECK: [[TMP1:%.+]] = firrtl.int.ltl.and %a, %b
+    // CHECK: [[TMP2:%.+]] = firrtl.int.ltl.implication [[TMP1]], %c
+    // CHECK: [[TMP3:%.+]] = firrtl.int.ltl.clock [[TMP2]], negedge %clock
+    // CHECK: firrtl.int.verif.assert [[TMP3]], %d :
+    firrtl.int.verif.assert %1, %d : !firrtl.uint<1>, !firrtl.uint<1>
+
+    // CHECK: [[TMP4:%.+]] = firrtl.int.ltl.and %a, [[P0]]
+    // CHECK: [[TMP5:%.+]] = firrtl.int.ltl.clock [[TMP4]], negedge %clock
+    // CHECK: firrtl.int.verif.cover [[TMP5]] :
+    firrtl.int.verif.cover %1 : !firrtl.uint<1>
   }
 }
 

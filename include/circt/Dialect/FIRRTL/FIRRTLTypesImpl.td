@@ -13,7 +13,7 @@
 #ifndef CIRCT_DIALECT_FIRRTL_FIRRTLTYPESIMPL_TD
 #define CIRCT_DIALECT_FIRRTL_FIRRTLTYPESIMPL_TD
 
-include "FIRRTLDialect.td"
+include "circt/Dialect/FIRRTL/FIRRTLDialect.td"
 include "circt/Dialect/FIRRTL/FIRRTLTypeInterfaces.td"
 include "circt/Dialect/HW/HWTypeInterfaces.td"
 
@@ -578,6 +578,22 @@ def ListImpl : PropImplType<"List"> {
   let typeName = "firrtl.propList";
 }
 
+def RegistryImpl : PropImplType<"Registry"> {
+  let summary = [{
+    An unordered mutable collection of property values for domain asset tracking.
+
+    Registry types may only appear as fields of domain definitions. Values are
+    accumulated with `firrtl.domain.insert` rather than normal property
+    assignment. Downstream consumers must treat registry contents as
+    order-independent.
+  }];
+  let parameters = (ins TypeParameter<"circt::firrtl::PropertyType",
+                                      "element type">:$elementType);
+  let genStorageClass = true;
+  let genAccessors = true;
+  let typeName = "firrtl.propRegistry";
+}
+
 def PathImpl : PropImplType<"Path"> {
   let summary = "A path to a hardware entity.  Not representable in hardware.";
   let parameters = (ins);
@@ -607,11 +623,49 @@ def FStringImpl : FIRRTLImplType<"FString", [], "::circt::firrtl::FIRRTLType" > 
   let typeName = "firrtl.fstring";
 }
 
-def DomainTypeImpl : FIRRTLImplType<"Domain", [], "::circt::firrtl::FIRRTLType"> {
-  let summary = "A domain type";
-  let parameters = (ins);
+def DomainTypeImpl : FIRRTLImplType<"Domain", [
+  DeclareTypeInterfaceMethods<FieldIDTypeInterface>], "::circt::firrtl::FIRRTLType"> {
+  let summary = [{
+    An instance of a domain.
+
+    Examples:
+    ```mlir
+    // Domain without fields
+    !firrtl.domain<@ClockDomain()>
+
+    // Domain with fields
+    !firrtl.domain<@PowerDomain(voltage: !firrtl.integer, frequency: !firrtl.integer)>
+    ```
+  }];
+  let parameters = (ins
+    "FlatSymbolRefAttr":$name,
+    "ArrayAttr":$fields
+  );
   let genStorageClass = true;
   let typeName = "firrtl.domain";
+  let genAccessors = true;
+  let builders = [
+    TypeBuilderWithInferredContext<(ins
+      "FlatSymbolRefAttr":$name,
+      "ArrayAttr":$fields
+    )>
+  ];
+  let extraClassDeclaration = [{
+    /// Helper to parse this type as a domain interface.
+    static ParseResult parseInterface(
+      AsmParser &parser, DomainType &result);
+
+    /// Construct a DomainType from a DomainOp definition.
+    static DomainType getFromDomainOp(DomainOp domainOp);
+
+    size_t getNumFields() const { return getFields().size(); }
+    DomainFieldAttr getField(size_t index) const;
+    std::optional<uint64_t> getFieldIndex(StringRef fieldName) const;
+
+    /// Verify that this domain type matches the domain definition.
+    LogicalResult verifySymbolUses(Operation *op,
+                                   SymbolTableCollection &symbolTable) const;
+  }];
 }
 
 #endif // CIRCT_DIALECT_FIRRTL_FIRRTLTYPESIMPL_TD

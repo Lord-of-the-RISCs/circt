@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Conversion/FIRRTLToHW.h"
+#include "circt/Conversion/SVLoweringUtils.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/Emit/EmitOps.h"
 #include "circt/Dialect/FIRRTL/AnnotationDetails.h"
@@ -162,33 +163,6 @@ static Value castFromFIRRTLType(Value val, Type type,
   return val;
 }
 
-/// Move a ExtractTestCode related annotation from annotations to an attribute.
-static void moveVerifAnno(ModuleOp top, AnnotationSet &annos,
-                          StringRef annoClass, StringRef attrBase) {
-  auto anno = annos.getAnnotation(annoClass);
-  auto *ctx = top.getContext();
-  if (!anno)
-    return;
-  if (auto dir = anno.getMember<StringAttr>("directory")) {
-    SmallVector<NamedAttribute> old;
-    for (auto i : top->getAttrs())
-      old.push_back(i);
-    old.emplace_back(
-        StringAttr::get(ctx, attrBase),
-        hw::OutputFileAttr::getAsDirectory(ctx, dir.getValue(), true, true));
-    top->setAttrs(old);
-  }
-  if (auto file = anno.getMember<StringAttr>("filename")) {
-    SmallVector<NamedAttribute> old;
-    for (auto i : top->getAttrs())
-      old.push_back(i);
-    old.emplace_back(StringAttr::get(ctx, attrBase + ".bindfile"),
-                     hw::OutputFileAttr::getFromFilename(
-                         ctx, file.getValue(), /*excludeFromFileList=*/true));
-    top->setAttrs(old);
-  }
-}
-
 static unsigned getBitWidthFromVectorSize(unsigned size) {
   return size == 1 ? 1 : llvm::Log2_64_Ceil(size);
 }
@@ -250,11 +224,14 @@ struct CircuitLoweringState {
   std::atomic<bool> usedFileDescriptorLib{false};
 
   CircuitLoweringState(CircuitOp circuitOp, bool enableAnnotationWarning,
+                       bool lowerToCore,
                        firrtl::VerificationFlavor verificationFlavor,
-                       InstanceGraph &instanceGraph, NLATable *nlaTable)
+                       InstanceGraph &instanceGraph, NLATable *nlaTable,
+                       const InstanceChoiceMacroTable &macroTable)
       : circuitOp(circuitOp), instanceGraph(instanceGraph),
         enableAnnotationWarning(enableAnnotationWarning),
-        verificationFlavor(verificationFlavor), nlaTable(nlaTable) {
+        lowerToCore(lowerToCore), verificationFlavor(verificationFlavor),
+        nlaTable(nlaTable), macroTable(macroTable) {
     auto *context = circuitOp.getContext();
 
     // Get the testbench output directory.
@@ -266,9 +243,10 @@ struct CircuitLoweringState {
     }
 
     for (auto &op : *circuitOp.getBodyBlock()) {
-      if (auto module = dyn_cast<FModuleLike>(op))
-        if (AnnotationSet::removeAnnotations(module, dutAnnoClass))
+      if (auto module = dyn_cast<FModuleLike>(op)) {
+        if (AnnotationSet::removeAnnotations(module, markDUTAnnoClass))
           dut = module;
+      }
     }
 
     // Figure out which module is the DUT and TestHarness.  If there is no
@@ -432,6 +410,7 @@ private:
   const bool enableAnnotationWarning;
   std::mutex annotationPrintingMtx;
 
+  const bool lowerToCore;
   const firrtl::VerificationFlavor verificationFlavor;
 
   // Records any sv::BindOps that are found during the course of execution.
@@ -471,9 +450,13 @@ private:
   llvm::sys::SmartMutex<true> fragmentsMutex;
 
   void addFragment(hw::HWModuleOp module, StringRef fragment) {
+    addFragment(module,
+                FlatSymbolRefAttr::get(circuitOp.getContext(), fragment));
+  }
+
+  void addFragment(hw::HWModuleOp module, FlatSymbolRefAttr fragment) {
     llvm::sys::SmartScopedLock<true> lock(fragmentsMutex);
-    fragments[module].insert(
-        FlatSymbolRefAttr::get(circuitOp.getContext(), fragment));
+    fragments[module].insert(fragment);
   }
 
   /// Cached nla table analysis.
@@ -512,7 +495,8 @@ private:
             circuitOp.getLoc(),
             &circuitOp->getParentRegion()->getBlocks().back());
         typeScope = hw::TypeScopeOp::create(
-            b, b.getStringAttr(circuitOp.getName() + "__TYPESCOPE_"));
+            b, b.getStringAttr(circuitOp.getName() + "__TYPESCOPE_"),
+            /*sym_visibility=*/{});
         typeScope.getBodyRegion().push_back(new Block());
       }
       auto typeName = firAlias.getName();
@@ -525,8 +509,9 @@ private:
 
       auto typeScopeBuilder =
           ImplicitLocOpBuilder::atBlockEnd(typeLoc, typeScope.getBodyBlock());
-      auto typeDecl = hw::TypedeclOp::create(typeScopeBuilder, typeLoc,
-                                             typeName, rawType, nullptr);
+      auto typeDecl =
+          hw::TypedeclOp::create(typeScopeBuilder, typeLoc, typeName,
+                                 /*sym_visibility=*/{}, rawType, nullptr);
       auto hwAlias = hw::TypeAliasType::get(
           SymbolRefAttr::get(typeScope.getSymNameAttr(),
                              {FlatSymbolRefAttr::get(typeDecl)}),
@@ -559,6 +544,9 @@ private:
   // emit.files for additional sources for verbatim extmodules
   llvm::StringMap<emit::FileOp> emitFilesByFileName;
   llvm::sys::SmartMutex<true> emitFilesMutex;
+
+  // Instance choice macro table for looking up option case macros
+  const InstanceChoiceMacroTable &macroTable;
 };
 
 void CircuitLoweringState::processRemainingAnnotations(
@@ -586,25 +574,24 @@ void CircuitLoweringState::processRemainingAnnotations(
             // If the accompanying pass runs on the HW dialect, then LowerToHW
             // should have consumed and processed these into an attribute on the
             // output.
-            dontObfuscateModuleAnnoClass, noDedupAnnoClass,
+            noDedupAnnoClass,
             // The following are inspected (but not consumed) by FIRRTL/GCT
             // passes that have all run by now. Since no one is responsible for
             // consuming these, they will linger around and can be ignored.
-            dutAnnoClass, metadataDirectoryAttrName,
-            elaborationArtefactsDirectoryAnnoClass, testBenchDirAnnoClass,
+            markDUTAnnoClass, metadataDirAnnoClass, testBenchDirAnnoClass,
             // This annotation is used to mark which external modules are
             // imported blackboxes from the BlackBoxReader pass.
             blackBoxAnnoClass,
             // This annotation is used by several GrandCentral passes.
-            extractGrandCentralClass,
+            extractGrandCentralAnnoClass,
             // The following will be handled while lowering the verification
             // ops.
-            extractAssertAnnoClass, extractAssumeAnnoClass,
+            extractAssertionsAnnoClass, extractAssumptionsAnnoClass,
             extractCoverageAnnoClass,
             // The following will be handled after lowering FModule ops, since
             // they are still needed on the circuit until after lowering
             // FModules.
-            moduleHierAnnoClass, testHarnessHierAnnoClass,
+            moduleHierarchyAnnoClass, testHarnessHierarchyAnnoClass,
             blackBoxTargetDirAnnoClass))
       continue;
 
@@ -620,11 +607,13 @@ struct FIRRTLModuleLowering
 
   void runOnOperation() override;
   void setEnableAnnotationWarning() { enableAnnotationWarning = true; }
+  void setLowerToCore() { lowerToCore = true; }
 
   using LowerFIRRTLToHWBase<FIRRTLModuleLowering>::verificationFlavor;
 
 private:
   void lowerFileHeader(CircuitOp op, CircuitLoweringState &loweringState);
+
   LogicalResult lowerPorts(ArrayRef<PortInfo> firrtlPorts,
                            SmallVectorImpl<hw::PortInfo> &ports,
                            Operation *moduleOp, StringRef moduleName,
@@ -661,12 +650,15 @@ private:
 } // end anonymous namespace
 
 /// This is the pass constructor.
-std::unique_ptr<mlir::Pass> circt::createLowerFIRRTLToHWPass(
-    bool enableAnnotationWarning,
-    firrtl::VerificationFlavor verificationFlavor) {
+std::unique_ptr<mlir::Pass>
+circt::createLowerFIRRTLToHWPass(bool enableAnnotationWarning,
+                                 firrtl::VerificationFlavor verificationFlavor,
+                                 bool lowerToCore) {
   auto pass = std::make_unique<FIRRTLModuleLowering>();
   if (enableAnnotationWarning)
     pass->setEnableAnnotationWarning();
+  if (lowerToCore)
+    pass->setLowerToCore();
   pass->verificationFlavor = verificationFlavor;
   return pass;
 }
@@ -693,22 +685,14 @@ void FIRRTLModuleLowering::runOnOperation() {
 
   // Keep track of the mapping from old to new modules.  The result may be null
   // if lowering failed.
-  CircuitLoweringState state(circuit, enableAnnotationWarning,
+  CircuitLoweringState state(circuit, enableAnnotationWarning, lowerToCore,
                              verificationFlavor, getAnalysis<InstanceGraph>(),
-                             &getAnalysis<NLATable>());
+                             &getAnalysis<NLATable>(),
+                             getAnalysis<InstanceChoiceMacroTable>());
 
   SmallVector<Operation *, 32> opsToProcess;
 
   AnnotationSet circuitAnno(circuit);
-  moveVerifAnno(getOperation(), circuitAnno, extractAssertAnnoClass,
-                "firrtl.extract.assert");
-  moveVerifAnno(getOperation(), circuitAnno, extractAssumeAnnoClass,
-                "firrtl.extract.assume");
-  moveVerifAnno(getOperation(), circuitAnno, extractCoverageAnnoClass,
-                "firrtl.extract.cover");
-  circuitAnno.removeAnnotationsWithClass(
-      extractAssertAnnoClass, extractAssumeAnnoClass, extractCoverageAnnoClass);
-
   state.processRemainingAnnotations(circuit, circuitAnno);
   // Iterate through each operation in the circuit body, transforming any
   // FModule's we come across. If any module fails to lower, return early.
@@ -750,9 +734,9 @@ void FIRRTLModuleLowering::runOnOperation() {
             })
             .Case<FormalOp>([&](auto oldOp) {
               auto builder = OpBuilder::atBlockEnd(topLevelModule);
-              auto newOp = verif::FormalOp::create(builder, oldOp.getLoc(),
-                                                   oldOp.getNameAttr(),
-                                                   oldOp.getParametersAttr());
+              auto newOp = verif::FormalOp::create(
+                  builder, oldOp.getLoc(), oldOp.getNameAttr(),
+                  /*sym_visibility=*/{}, oldOp.getParametersAttr());
               newOp.getBody().emplaceBlock();
               state.recordModuleMapping(oldOp, newOp);
               opsToProcess.push_back(newOp);
@@ -762,7 +746,8 @@ void FIRRTLModuleLowering::runOnOperation() {
               auto loc = oldOp.getLoc();
               auto builder = OpBuilder::atBlockEnd(topLevelModule);
               auto newOp = verif::SimulationOp::create(
-                  builder, loc, oldOp.getNameAttr(), oldOp.getParametersAttr());
+                  builder, loc, oldOp.getNameAttr(), /*sym_visibility=*/{},
+                  oldOp.getParametersAttr());
               auto &body = newOp.getRegion().emplaceBlock();
               body.addArgument(seq::ClockType::get(builder.getContext()), loc);
               body.addArgument(builder.getI1Type(), loc);
@@ -773,6 +758,10 @@ void FIRRTLModuleLowering::runOnOperation() {
             .Case<emit::FileOp>([&](auto fileOp) {
               fileOp->moveBefore(topLevelModule, topLevelModule->end());
               opsToProcess.push_back(fileOp);
+              return success();
+            })
+            .Case<OptionOp, OptionCaseOp>([&](auto) {
+              // Option operations are removed after lowering instance choices.
               return success();
             })
             .Default([&](Operation *op) {
@@ -797,7 +786,7 @@ void FIRRTLModuleLowering::runOnOperation() {
   SmallVector<Attribute> dutHierarchyFiles;
   SmallVector<Attribute> testHarnessHierarchyFiles;
   circuitAnno.removeAnnotations([&](Annotation annotation) {
-    if (annotation.isClass(moduleHierAnnoClass)) {
+    if (annotation.isClass(moduleHierarchyAnnoClass)) {
       auto file = hw::OutputFileAttr::getFromFilename(
           &getContext(),
           annotation.getMember<StringAttr>("filename").getValue(),
@@ -805,7 +794,7 @@ void FIRRTLModuleLowering::runOnOperation() {
       dutHierarchyFiles.push_back(file);
       return true;
     }
-    if (annotation.isClass(testHarnessHierAnnoClass)) {
+    if (annotation.isClass(testHarnessHierarchyAnnoClass)) {
       auto file = hw::OutputFileAttr::getFromFilename(
           &getContext(),
           annotation.getMember<StringAttr>("filename").getValue(),
@@ -899,76 +888,8 @@ void FIRRTLModuleLowering::lowerFileHeader(CircuitOp op,
         b, guard, [] {}, body);
   };
 
-  if (state.usedFileDescriptorLib) {
-    // Define a type for the file descriptor getter.
-    SmallVector<hw::ModulePort> ports;
-
-    // Input port for filename
-    hw::ModulePort namePort;
-    namePort.name = b.getStringAttr("name");
-    namePort.type = hw::StringType::get(b.getContext());
-    namePort.dir = hw::ModulePort::Direction::Input;
-    ports.push_back(namePort);
-
-    // Output port for file descriptor
-    hw::ModulePort fdPort;
-    fdPort.name = b.getStringAttr("fd");
-    fdPort.type = b.getIntegerType(32);
-    fdPort.dir = hw::ModulePort::Direction::Output;
-    ports.push_back(fdPort);
-
-    // Create module type with the ports
-    auto moduleType = hw::ModuleType::get(b.getContext(), ports);
-
-    SmallVector<NamedAttribute> perArgumentsAttr;
-    perArgumentsAttr.push_back(
-        {sv::FuncOp::getExplicitlyReturnedAttrName(), b.getUnitAttr()});
-
-    SmallVector<Attribute> argumentAttr = {
-        DictionaryAttr::get(b.getContext(), {}),
-        DictionaryAttr::get(b.getContext(), perArgumentsAttr)};
-
-    // Create the function declaration
-    auto func = sv::FuncOp::create(
-        b, /*sym_name=*/
-        "__circt_lib_logging::FileDescriptor::get", moduleType,
-        /*perArgumentAttrs=*/
-        b.getArrayAttr(
-            {b.getDictionaryAttr({}), b.getDictionaryAttr(perArgumentsAttr)}),
-        /*inputLocs=*/
-        ArrayAttr(),
-        /*resultLocs=*/
-        ArrayAttr(),
-        /*verilogName=*/
-        b.getStringAttr("__circt_lib_logging::FileDescriptor::get"));
-    func.setPrivate();
-
-    sv::MacroDeclOp::create(b, "__CIRCT_LIB_LOGGING");
-    // Create the fragment containing the FileDescriptor class.
-    emit::FragmentOp::create(b, "CIRCT_LIB_LOGGING_FRAGMENT", [&] {
-      emitGuard("SYNTHESIS", [&]() {
-        emitGuard("__CIRCT_LIB_LOGGING", [&]() {
-          sv::VerbatimOp::create(b, R"(// CIRCT Logging Library
-package __circt_lib_logging;
-  class FileDescriptor;
-    static int global_id [string];
-    static function int get(string name);
-      if (global_id.exists(name) == 32'h0) begin
-        global_id[name] = $fopen(name, "w");
-        if (global_id[name] == 32'h0)
-          $error("Failed to open file %s", name);
-      end
-      return global_id[name];
-    endfunction
-  endclass
-endpackage
-)");
-
-          sv::MacroDefOp::create(b, "__CIRCT_LIB_LOGGING", "");
-        });
-      });
-    });
-  }
+  if (state.usedFileDescriptorLib)
+    sv::emitFileDescriptorRuntime(op->getParentOp(), b);
 
   if (state.usedPrintf) {
     sv::MacroDeclOp::create(b, "PRINTF_COND");
@@ -1082,7 +1003,7 @@ FIRRTLModuleLowering::lowerPorts(ArrayRef<PortInfo> firrtlPorts,
       // If the port is an inout bundle or contains an analog type, then it is
       // implicitly inout.
       hwPort.type = hw::InOutType::get(hwPort.type);
-      hwPort.dir = hw::ModulePort::Direction::InOut;
+      hwPort.dir = hw::ModulePort::Direction::Input;
       hwPort.argNum = numArgs++;
     }
     hwPort.loc = firrtlPort.loc;
@@ -1281,7 +1202,7 @@ sv::SVVerbatimSourceOp FIRRTLModuleLowering::getVerbatimSourceForExtModule(
   if (!verbatimSource) {
     verbatimSource = sv::SVVerbatimSourceOp::create(
         builder, oldModule.getLoc(),
-        circuitNamespace.newName(primaryFileName.str()),
+        circuitNamespace.newName(primaryFileName.str()), /*sym_visibility=*/{},
         primaryFileContent.getValue(), primaryOutputFileAttr, parameters,
         additionalFiles.empty() ? nullptr
                                 : builder.getArrayAttr(additionalFiles),
@@ -1332,9 +1253,15 @@ FIRRTLModuleLowering::lowerExtModule(FExtModuleOp oldModule,
   bool hasOutputPort =
       llvm::any_of(firrtlPorts, [&](auto p) { return p.isOutput(); });
   if (!hasOutputPort &&
-      AnnotationSet::removeAnnotations(oldModule, verifBlackBoxAnnoClass) &&
+      AnnotationSet::removeAnnotations(oldModule,
+                                       internalVerifBlackBoxAnnoClass) &&
       loweringState.isInDUT(oldModule))
     newModule->setAttr("firrtl.extract.cover.extra", builder.getUnitAttr());
+
+  // Transfer external requirements
+  if (auto extReqs = oldModule.getExternalRequirements();
+      extReqs && !extReqs.empty())
+    newModule->setAttr("circt.external_requirements", extReqs);
 
   if (handleForceNameAnnos(oldModule, annos, loweringState))
     return {};
@@ -1383,9 +1310,15 @@ sv::SVVerbatimModuleOp FIRRTLModuleLowering::lowerVerbatimExtModule(
   bool hasOutputPort =
       llvm::any_of(firrtlPorts, [&](auto p) { return p.isOutput(); });
   if (!hasOutputPort &&
-      AnnotationSet::removeAnnotations(oldModule, verifBlackBoxAnnoClass) &&
+      AnnotationSet::removeAnnotations(oldModule,
+                                       internalVerifBlackBoxAnnoClass) &&
       loweringState.isInDUT(oldModule))
     newModule->setAttr("firrtl.extract.cover.extra", builder.getUnitAttr());
+
+  // Transfer external requirements
+  if (auto extReqs = oldModule.getExternalRequirements();
+      extReqs && !extReqs.empty())
+    newModule->setAttr("circt.external_requirements", extReqs);
 
   if (handleForceNameAnnos(oldModule, annos, loweringState))
     return {};
@@ -1437,10 +1370,18 @@ FIRRTLModuleLowering::lowerModule(FModuleOp oldModule, Block *topLevelModule,
 
   // Copy over any attributes which are not required for FModuleOp.
   SmallVector<StringRef, 13> attrNames = {
-      "annotations",   "convention",      "layers",
-      "portNames",     "sym_name",        "portDirections",
-      "portTypes",     "portAnnotations", "portSymbols",
-      "portLocations", "parameters",      SymbolTable::getVisibilityAttrName(),
+      "annotations",
+      "convention",
+      "layers",
+      "portNames",
+      oldModule.getSymNameAttrName(),
+      "portDirections",
+      "portTypes",
+      "portAnnotations",
+      "portSymbols",
+      "portLocations",
+      "parameters",
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName(),
       "domainInfo"};
 
   DenseSet<StringRef> attrSet(attrNames.begin(), attrNames.end());
@@ -1462,7 +1403,7 @@ FIRRTLModuleLowering::lowerModule(FModuleOp oldModule, Block *topLevelModule,
   // Transform module annotations
   AnnotationSet annos(oldModule);
 
-  if (annos.removeAnnotation(verifBlackBoxAnnoClass))
+  if (annos.removeAnnotation(internalVerifBlackBoxAnnoClass))
     newModule->setAttr("firrtl.extract.cover.extra", builder.getUnitAttr());
 
   // If this is in the test harness, make sure it goes to the test directory.
@@ -1471,8 +1412,6 @@ FIRRTLModuleLowering::lowerModule(FModuleOp oldModule, Block *topLevelModule,
     if (loweringState.isInTestHarness(oldModule)) {
       if (!newModule->hasAttr("output_file"))
         newModule->setAttr("output_file", testBenchDir);
-      newModule->setAttr("firrtl.extract.do_not_extract",
-                         builder.getUnitAttr());
       newModule.setCommentAttr(
           builder.getStringAttr("VCS coverage exclude_file"));
     }
@@ -1751,12 +1690,13 @@ FIRRTLModuleLowering::lowerFormalBody(verif::FormalOp newOp,
   // Create a symbolic input for every input of the lowered module.
   SmallVector<Value> symbolicInputs;
   for (auto arg : newModule.getBody().getArguments())
-    symbolicInputs.push_back(
-        verif::SymbolicValueOp::create(builder, arg.getLoc(), arg.getType()));
+    symbolicInputs.push_back(verif::SymbolicValueOp::create(
+        builder, arg.getLoc(), arg.getType(),
+        newModule.getArgName(arg.getArgNumber())));
 
   // Instantiate the module with the given symbolic inputs.
   hw::InstanceOp::create(builder, newOp.getLoc(), newModule,
-                         newModule.getNameAttr(), symbolicInputs);
+                         newModule.getModuleNameAttr(), symbolicInputs);
   return success();
 }
 
@@ -1780,7 +1720,7 @@ FIRRTLModuleLowering::lowerSimulationBody(verif::SimulationOp newOp,
   SmallVector<Value> inputs(newOp.getBody()->args_begin(),
                             newOp.getBody()->args_end());
   auto instOp = hw::InstanceOp::create(builder, newOp.getLoc(), newModule,
-                                       newModule.getNameAttr(), inputs);
+                                       newModule.getModuleNameAttr(), inputs);
   verif::YieldOp::create(builder, newOp.getLoc(), instOp.getResults());
   return success();
 }
@@ -1808,6 +1748,8 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
     return getOrCreateIntConstant(APInt(numBits, val, isSigned));
   }
   Attribute getOrCreateAggregateConstantAttribute(Attribute value, Type type);
+  Attribute getZeroAttributeForType(Type type);
+  Value getZeroValueForType(Type type);
   Value getOrCreateXConstant(unsigned numBits);
   Value getOrCreateZConstant(Type type);
   Value getPossiblyInoutLoweredValue(Value value);
@@ -1851,6 +1793,13 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
           [&]() -> hw::InnerSymbolNamespace & { return moduleNamespace; });
     return attr;
   }
+
+  /// Prepare input operands for instance creation. Processes port information
+  /// and creates backedges for input ports and wires for inout ports.
+  /// Returns failure if any port type cannot be lowered.
+  LogicalResult prepareInstanceOperands(ArrayRef<PortInfo> portInfo,
+                                        Operation *instanceOp,
+                                        SmallVectorImpl<Value> &inputOperands);
 
   void runWithInsertionPointAtEndOfBlock(const std::function<void(void)> &fn,
                                          Region &region);
@@ -1917,6 +1866,7 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
   LogicalResult visitDecl(RegResetOp op);
   LogicalResult visitDecl(MemOp op);
   LogicalResult visitDecl(InstanceOp oldInstance);
+  LogicalResult visitDecl(InstanceChoiceOp oldInstanceChoice);
   LogicalResult visitDecl(VerbatimWireOp op);
   LogicalResult visitDecl(ContractOp op);
 
@@ -2028,6 +1978,7 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
   LogicalResult visitExpr(LTLImplicationIntrinsicOp op);
   LogicalResult visitExpr(LTLUntilIntrinsicOp op);
   LogicalResult visitExpr(LTLEventuallyIntrinsicOp op);
+  LogicalResult visitExpr(LTLPastIntrinsicOp op);
   LogicalResult visitExpr(LTLClockIntrinsicOp op);
 
   template <typename TargetOp, typename IntrinsicOp>
@@ -2073,6 +2024,9 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
       Operation *op, StringRef labelPrefix, Value clock, Value predicate,
       Value enable, StringAttr messageAttr, ValueRange operands,
       StringAttr nameAttr, bool isConcurrent, EventControl eventControl);
+  LogicalResult lowerVerificationStatementToCore(
+      Operation *op, StringRef labelPrefix, Value clock, Value predicate,
+      Value enable, StringAttr nameAttr, EventControl eventControl);
 
   LogicalResult visitStmt(SkipOp op);
 
@@ -2084,6 +2038,8 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
   std::optional<Value> getLoweredFmtOperand(Value operand);
   LogicalResult loweredFmtOperands(ValueRange operands,
                                    SmallVectorImpl<Value> &loweredOperands);
+  FailureOr<Value> lowerSimFormatString(StringRef originalFormatString,
+                                        ValueRange operands);
   FailureOr<Value> callFileDescriptorLib(const FileDescriptorInfo &info);
   // Lower statemens that use file descriptors such as printf, fprintf and
   // fflush. `fn` is a function that takes a file descriptor and build an always
@@ -2097,7 +2053,7 @@ struct FIRRTLLowering : public FIRRTLVisitor<FIRRTLLowering, LogicalResult> {
   LogicalResult visitPrintfLike(T op,
                                 const FileDescriptorInfo &fileDescriptorInfo,
                                 bool usePrintfCond);
-  LogicalResult visitStmt(PrintFOp op) { return visitPrintfLike(op, {}, true); }
+  LogicalResult visitStmt(PrintFOp op);
   LogicalResult visitStmt(FPrintFOp op);
   LogicalResult visitStmt(FFlushOp op);
   LogicalResult visitStmt(StopOp op);
@@ -2155,9 +2111,6 @@ private:
   /// caches a known ReadInOutOp for the given value and is managed by
   /// `getReadValue(v)`.
   DenseMap<Value, Value> readInOutCreated;
-
-  /// This keeps track of the file descriptors for each file name.
-  DenseMap<StringAttr, sv::RegOp> fileNameToFileDescriptor;
 
   // We auto-unique graph-level blocks to reduce the amount of generated
   // code and ensure that side effects are properly ordered in FIRRTL.
@@ -2368,16 +2321,19 @@ LogicalResult FIRRTLLowering::run() {
     op->erase();
   }
 
-  // Prune operations that may have become unused throughout the lowering.
-  while (!maybeUnusedValues.empty()) {
-    auto it = maybeUnusedValues.begin();
-    auto *op = *it;
-    maybeUnusedValues.erase(it);
+  // Prune operations that may have become unused throughout the lowering. The
+  // order of operation does not matter here.
+  SmallVector<Operation *> worklist(maybeUnusedValues.begin(),
+                                    maybeUnusedValues.end());
+  while (!worklist.empty()) {
+    auto *op = worklist.pop_back_val();
+    maybeUnusedValues.erase(op);
     if (!isOpTriviallyDead(op))
       continue;
     for (auto operand : op->getOperands())
       if (auto *defOp = operand.getDefiningOp())
-        maybeUnusedValues.insert(defOp);
+        if (maybeUnusedValues.insert(defOp).second)
+          worklist.push_back(defOp);
     op->erase();
   }
 
@@ -2490,6 +2446,46 @@ Value FIRRTLLowering::getOrCreateZConstant(Type type) {
   return entry;
 }
 
+/// Return a zero-valued attribute for the given lowered HW type, recursing
+/// into struct and array element types.  Used to materialize zero values for
+/// zero-width slots in `hw.struct_create` / `hw.array_create` operands.
+///
+/// The recursion is required because FIRRTL allows arbitrarily nested
+/// aggregates of zero-width content (e.g. `bundle<a: bundle<b: uint<0>>>`).
+/// Such a type lowers to a correspondingly nested HW aggregate (here
+/// `!hw.struct<a: !hw.struct<b: i0>>`), and `hw.aggregate_constant` requires
+/// the supplied `ArrayAttr` to mirror that nesting structure.
+Attribute FIRRTLLowering::getZeroAttributeForType(Type type) {
+  if (auto intType = hw::type_dyn_cast<IntegerType>(type))
+    return builder.getIntegerAttr(intType, 0);
+  if (auto array = hw::type_dyn_cast<hw::ArrayType>(type)) {
+    // All array elements share a single type, and every slot needs the same
+    // zero value, so we build the recursive zero attribute once and replicate
+    // it.  No reverse is necessary as all the types are the same.
+    auto element = getZeroAttributeForType(array.getElementType());
+    SmallVector<Attribute> values(array.getNumElements(), element);
+    return builder.getArrayAttr(values);
+  }
+  if (auto structType = hw::type_dyn_cast<hw::StructType>(type)) {
+    SmallVector<Attribute> values;
+    values.reserve(structType.getElements().size());
+    for (auto &field : structType.getElements())
+      values.push_back(getZeroAttributeForType(field.type));
+    return builder.getArrayAttr(values);
+  }
+  llvm_unreachable("unsupported lowered type for zero attribute");
+}
+
+/// Return a zero-valued constant for the given lowered HW type.  Used to fill
+/// in zero-width slots in `hw.struct_create` / `hw.array_create` when the
+/// corresponding FIRRTL operand was lowered away.
+Value FIRRTLLowering::getZeroValueForType(Type type) {
+  if (auto intType = hw::type_dyn_cast<IntegerType>(type))
+    return getOrCreateIntConstant(intType.getWidth(), 0);
+  return hw::AggregateConstantOp::create(
+      builder, type, cast<ArrayAttr>(getZeroAttributeForType(type)));
+}
+
 /// Return the lowered HW value corresponding to the specified original value.
 /// This returns a null value for FIRRTL values that haven't be lowered, e.g.
 /// unknown width integers.  This returns hw::inout type values if present, it
@@ -2560,7 +2556,7 @@ Value FIRRTLLowering::getExtOrTruncAggregateValue(Value array,
     }
 
     if (firrtl::type_cast<IntType>(sourceType).isSigned())
-      return comb::createOrFoldSExt(value, resultType, builder);
+      return comb::createOrFoldSExt(builder, value, resultType);
     auto zero = getOrCreateIntConstant(destWidth - srcWidth, 0);
     return builder.createOrFold<comb::ConcatOp>(zero, value);
   };
@@ -2709,7 +2705,7 @@ Value FIRRTLLowering::getLoweredAndExtendedValue(Value src, Type target) {
   // Extension follows the sign of the src value, not the destination.
   auto valueFIRType = type_cast<FIRRTLBaseType>(src.getType()).getPassiveType();
   if (type_cast<IntType>(valueFIRType).isSigned())
-    return comb::createOrFoldSExt(loweredSrc, loweredDstType, builder);
+    return comb::createOrFoldSExt(builder, loweredSrc, loweredDstType);
 
   auto zero = getOrCreateIntConstant(dstWidth - loweredSrcWidth, 0);
   return builder.createOrFold<comb::ConcatOp>(zero, loweredSrc);
@@ -2775,7 +2771,7 @@ Value FIRRTLLowering::getLoweredAndExtOrTruncValue(Value value, Type destType) {
   auto valueFIRType =
       type_cast<FIRRTLBaseType>(value.getType()).getPassiveType();
   if (type_cast<IntType>(valueFIRType).isSigned())
-    return comb::createOrFoldSExt(result, resultType, builder);
+    return comb::createOrFoldSExt(builder, result, resultType);
 
   auto zero = getOrCreateIntConstant(destWidth - srcWidth, 0);
   return builder.createOrFold<comb::ConcatOp>(zero, result);
@@ -2832,6 +2828,188 @@ FIRRTLLowering::loweredFmtOperands(mlir::ValueRange operands,
   return success();
 }
 
+FailureOr<Value>
+FIRRTLLowering::lowerSimFormatString(StringRef originalFormatString,
+                                     ValueRange operands) {
+  SmallVector<Value> fragments;
+
+  auto emitLiteral = [&](StringRef text) {
+    if (!text.empty())
+      fragments.push_back(sim::FormatLiteralOp::create(builder, text));
+  };
+
+  auto emitIntFormat = [&](Value operand, char specifier,
+                           IntegerAttr widthAttr) -> FailureOr<Value> {
+    Value loweredValue;
+    if (type_isa<ClockType>(operand.getType()))
+      loweredValue = getLoweredNonClockValue(operand);
+    else
+      loweredValue = getLoweredValue(operand);
+    if (!loweredValue) {
+      if (!isZeroBitFIRRTLType(operand.getType()))
+        return failure();
+      loweredValue = getOrCreateIntConstant(1, 0);
+    }
+
+    if (!mlir::isa<IntegerType>(loweredValue.getType())) {
+      emitError(builder.getLoc(), "lower-to-core requires integer printf "
+                                  "operands for '%")
+          << specifier << "'";
+      return failure();
+    }
+
+    switch (specifier) {
+    case 'b':
+      return sim::FormatBinOp::create(builder, loweredValue,
+                                      builder.getBoolAttr(false),
+                                      builder.getI8IntegerAttr('0'), widthAttr)
+          .getResult();
+    case 'd': {
+      UnitAttr signedAttr;
+      if (auto intTy = dyn_cast<IntType>(operand.getType());
+          intTy && intTy.isSigned())
+        signedAttr = builder.getUnitAttr();
+      return sim::FormatDecOp::create(
+                 builder, loweredValue, builder.getBoolAttr(false),
+                 builder.getI8IntegerAttr(' '), widthAttr, signedAttr)
+          .getResult();
+    }
+    case 'x':
+      return sim::FormatHexOp::create(builder, loweredValue,
+                                      builder.getBoolAttr(false),
+                                      builder.getBoolAttr(false),
+                                      builder.getI8IntegerAttr('0'), widthAttr)
+          .getResult();
+    case 'c':
+      return sim::FormatCharOp::create(builder, loweredValue).getResult();
+    default:
+      llvm_unreachable("unsupported FIRRTL format specifier");
+    }
+  };
+
+  SmallString<32> literal;
+  for (size_t i = 0, e = originalFormatString.size(), subIdx = 0; i != e; ++i) {
+    char c = originalFormatString[i];
+    switch (c) {
+    case '%': {
+      emitLiteral(literal);
+      literal.clear();
+
+      SmallString<6> width;
+      c = originalFormatString[++i];
+      while (isdigit(c)) {
+        width.push_back(c);
+        c = originalFormatString[++i];
+      }
+
+      IntegerAttr widthAttr;
+      if (!width.empty()) {
+        unsigned widthValue;
+        if (StringRef(width).getAsInteger(10, widthValue)) {
+          emitError(builder.getLoc(), "invalid FIRRTL printf width");
+          return failure();
+        }
+        widthAttr = builder.getI32IntegerAttr(widthValue);
+      }
+
+      if (c == '%') {
+        if (!width.empty()) {
+          emitError(builder.getLoc(),
+                    "literal percents ('%%') may not specify a width");
+          return failure();
+        }
+        literal.push_back('%');
+        break;
+      }
+
+      if (operands.size() <= subIdx) {
+        emitError(builder.getLoc(), "not enough operands for printf format");
+        return failure();
+      }
+
+      if (c == 'c' && widthAttr) {
+        emitError(builder.getLoc(), "ASCII character format specifiers ('%c') "
+                                    "may not specify a width");
+        return failure();
+      }
+
+      switch (c) {
+      case 'b':
+      case 'd':
+      case 'x':
+      case 'c': {
+        auto fragment = emitIntFormat(operands[subIdx++], c, widthAttr);
+        if (failed(fragment))
+          return failure();
+        fragments.push_back(*fragment);
+        break;
+      }
+      default:
+        emitError(builder.getLoc(), "unknown printf substitution '%")
+            << width << c << "'";
+        return failure();
+      }
+      break;
+    }
+    case '{': {
+      if (originalFormatString.slice(i, i + 4) != "{{}}") {
+        literal.push_back(c);
+        break;
+      }
+
+      emitLiteral(literal);
+      literal.clear();
+
+      if (operands.size() <= subIdx) {
+        emitError(builder.getLoc(), "not enough operands for printf format");
+        return failure();
+      }
+
+      auto substitution = operands[subIdx++];
+      if (!type_isa<FStringType>(substitution.getType())) {
+        emitError(builder.getLoc(), "expected fstring operand for '{{}}' "
+                                    "substitution");
+        return failure();
+      }
+
+      auto result =
+          TypeSwitch<Operation *, LogicalResult>(substitution.getDefiningOp())
+              .template Case<HierarchicalModuleNameOp>([&](auto) {
+                fragments.push_back(sim::FormatHierPathOp::create(
+                    builder, /*useEscapes=*/false));
+                return success();
+              })
+              .template Case<TimeOp>([&](auto) {
+                fragments.push_back(sim::FormatCurrentTimeOp::create(builder));
+                return success();
+              })
+              .Default([&](auto) {
+                emitError(builder.getLoc(), "has a substitution with "
+                                            "an unimplemented "
+                                            "lowering")
+                        .attachNote(substitution.getLoc())
+                    << "op with an unimplemented lowering is here";
+                return failure();
+              });
+      if (failed(result))
+        return failure();
+      i += 3;
+      break;
+    }
+    default:
+      literal.push_back(c);
+      break;
+    }
+  }
+
+  emitLiteral(literal);
+  if (fragments.empty())
+    return sim::FormatLiteralOp::create(builder, "").getResult();
+  if (fragments.size() == 1)
+    return fragments.front();
+  return sim::FormatStringConcatOp::create(builder, fragments).getResult();
+}
+
 LogicalResult FIRRTLLowering::lowerStatementWithFd(
     const FileDescriptorInfo &fileDescriptor, Value clock, Value cond,
     const std::function<LogicalResult(Value)> &fn, bool usePrintfCond) {
@@ -2880,7 +3058,8 @@ LogicalResult FIRRTLLowering::lowerStatementWithFd(
 FailureOr<Value>
 FIRRTLLowering::callFileDescriptorLib(const FileDescriptorInfo &info) {
   circuitState.usedFileDescriptorLib = true;
-  circuitState.addFragment(theModule, "CIRCT_LIB_LOGGING_FRAGMENT");
+  circuitState.addFragment(
+      theModule, sv::getFileDescriptorFragmentRef(builder.getContext()));
 
   Value fileName;
   if (info.isSubstitutionRequired()) {
@@ -2897,11 +3076,8 @@ FIRRTLLowering::callFileDescriptorLib(const FileDescriptorInfo &info) {
                    .getResult();
   }
 
-  return sv::FuncCallProceduralOp::create(
-             builder, mlir::TypeRange{builder.getIntegerType(32)},
-             builder.getStringAttr("__circt_lib_logging::FileDescriptor::get"),
-             ValueRange{fileName})
-      ->getResult(0);
+  return sv::createProceduralFileDescriptorGetterCall(builder, builder.getLoc(),
+                                                      fileName);
 }
 
 /// Set the lowered value of 'orig' to 'result', remembering this in a map.
@@ -3388,7 +3564,7 @@ LogicalResult FIRRTLLowering::visitExpr(SubaccessOp op) {
 LogicalResult FIRRTLLowering::visitExpr(SubfieldOp op) {
   // firrtl.mem lowering lowers some SubfieldOps.  Zero-width can leave
   // invalid subfield accesses
-  if (getLoweredValue(op) || !op.getInput())
+  if (getLoweredValue(op) || op->getNumOperands() == 0)
     return success();
 
   if (isZeroBitFIRRTLType(op.getType()))
@@ -3406,12 +3582,17 @@ LogicalResult FIRRTLLowering::visitExpr(SubfieldOp op) {
 
 LogicalResult FIRRTLLowering::visitExpr(VectorCreateOp op) {
   auto resultType = lowerType(op.getResult().getType());
+  auto arrayType = cast<hw::ArrayType>(resultType);
   SmallVector<Value> operands;
   // NOTE: The operand order must be inverted.
   for (auto oper : llvm::reverse(op.getOperands())) {
     auto val = getLoweredValue(oper);
-    if (!val)
-      return failure();
+    if (!val) {
+      // Lower zero-bit operands.
+      if (!isZeroBitFIRRTLType(oper.getType()))
+        return failure();
+      val = getZeroValueForType(arrayType.getElementType());
+    }
     operands.push_back(val);
   }
   return setLoweringTo<hw::ArrayCreateOp>(op, resultType, operands);
@@ -3419,11 +3600,17 @@ LogicalResult FIRRTLLowering::visitExpr(VectorCreateOp op) {
 
 LogicalResult FIRRTLLowering::visitExpr(BundleCreateOp op) {
   auto resultType = lowerType(op.getResult().getType());
+  auto structType = cast<hw::StructType>(resultType);
   SmallVector<Value> operands;
-  for (auto oper : op.getOperands()) {
+  for (auto [oper, field] :
+       llvm::zip_equal(op.getOperands(), structType.getElements())) {
     auto val = getLoweredValue(oper);
-    if (!val)
-      return failure();
+    if (!val) {
+      // Lower zero-bit operands.
+      if (!isZeroBitFIRRTLType(oper.getType()))
+        return failure();
+      val = getZeroValueForType(field.type);
+    }
     operands.push_back(val);
   }
   return setLoweringTo<hw::StructCreateOp>(op, resultType, operands);
@@ -3441,6 +3628,13 @@ LogicalResult FIRRTLLowering::visitExpr(FEnumCreateOp op) {
   auto element = *oldType.getElement(op.getFieldNameAttr());
 
   if (auto structType = dyn_cast<hw::StructType>(newType)) {
+    // If the input is zero-width, getLoweredValue returns a null Value.
+    // We still need a valid operand for the union body; create an i0 constant.
+    if (!input) {
+      if (!isZeroBitFIRRTLType(op.getInput().getType()))
+        return failure();
+      input = getOrCreateIntConstant(0, 0);
+    }
     auto tagType = structType.getFieldType("tag");
     auto tagValue = IntegerAttr::get(tagType, element.value.getValue());
     auto tag = sv::LocalParamOp::create(builder, op.getLoc(), tagType, tagValue,
@@ -3464,6 +3658,10 @@ LogicalResult FIRRTLLowering::visitExpr(AggregateConstantOp op) {
 }
 
 LogicalResult FIRRTLLowering::visitExpr(IsTagOp op) {
+  // A zero-width enum has exactly one variant, so the tag check is trivially
+  // true.
+  if (isZeroBitFIRRTLType(op.getInput().getType()))
+    return setLowering(op, getOrCreateIntConstant(1, 1));
 
   auto tagName = op.getFieldNameAttr();
   auto lhs = getLoweredValue(op.getInput());
@@ -3618,11 +3816,20 @@ LogicalResult FIRRTLLowering::visitDecl(RegOp op) {
   if (!clockVal)
     return failure();
 
+  // Lower an optional `initial` time-zero value into a `seq.firreg` preset.
+  Attribute presetAttr;
+  if (auto initial = op.getInitialAttr()) {
+    auto intTy = dyn_cast<IntegerType>(resultType);
+    assert(intTy && "'initial' must be integer type");
+    presetAttr = builder.getIntegerAttr(
+        intTy, initial.getValue().zextOrTrunc(intTy.getWidth()));
+  }
+
   // Create a reg op, wiring itself to its input.
   auto innerSym = lowerInnerSymbol(op);
   Backedge inputEdge = backedgeBuilder.get(resultType);
   auto reg = seq::FirRegOp::create(builder, inputEdge, clockVal,
-                                   op.getNameAttr(), innerSym);
+                                   op.getNameAttr(), innerSym, presetAttr);
 
   // Pass along the start and end random initialization bits for this register.
   if (auto randomRegister = op->getAttr("firrtl.random_init_register"))
@@ -3657,13 +3864,22 @@ LogicalResult FIRRTLLowering::visitDecl(RegResetOp op) {
   if (!clockVal || !resetSignal || !resetValue)
     return failure();
 
+  // Lower an optional `initial` time-zero value into a `seq.firreg` preset.
+  Attribute presetAttr;
+  if (auto initial = op.getInitialAttr()) {
+    auto intTy = dyn_cast<IntegerType>(resultType);
+    assert(intTy && "'initial' must be integer type");
+    presetAttr = builder.getIntegerAttr(
+        intTy, initial.getValue().zextOrTrunc(intTy.getWidth()));
+  }
+
   // Create a reg op, wiring itself to its input.
   auto innerSym = lowerInnerSymbol(op);
   bool isAsync = type_isa<AsyncResetType>(op.getResetSignal().getType());
   Backedge inputEdge = backedgeBuilder.get(resultType);
-  auto reg =
-      seq::FirRegOp::create(builder, inputEdge, clockVal, op.getNameAttr(),
-                            resetSignal, resetValue, innerSym, isAsync);
+  auto reg = seq::FirRegOp::create(builder, inputEdge, clockVal,
+                                   op.getNameAttr(), resetSignal, resetValue,
+                                   innerSym, isAsync, presetAttr);
 
   // Pass along the start and end random initialization bits for this register.
   if (auto randomRegister = op->getAttr("firrtl.random_init_register"))
@@ -3814,6 +4030,64 @@ LogicalResult FIRRTLLowering::visitDecl(MemOp op) {
   return success();
 }
 
+LogicalResult
+FIRRTLLowering::prepareInstanceOperands(ArrayRef<PortInfo> portInfo,
+                                        Operation *instanceOp,
+                                        SmallVectorImpl<Value> &inputOperands) {
+
+  for (size_t portIndex = 0, e = portInfo.size(); portIndex != e; ++portIndex) {
+    auto &port = portInfo[portIndex];
+    auto portType = lowerType(port.type);
+    if (!portType) {
+      instanceOp->emitOpError("could not lower type of port ") << port.name;
+      return failure();
+    }
+
+    // Drop zero bit input/inout ports.
+    if (portType.isInteger(0))
+      continue;
+
+    // We wire outputs up after creating the instance.
+    if (port.isOutput())
+      continue;
+
+    auto portResult = instanceOp->getResult(portIndex);
+    assert(portResult && "invalid IR, couldn't find port");
+
+    // Replace the input port with a backedge.  If it turns out that this port
+    // is never driven, an uninitialized wire will be materialized at the end.
+    if (port.isInput()) {
+      inputOperands.push_back(createBackedge(portResult, portType));
+      continue;
+    }
+
+    // If the result has an analog type and is used only by attach op, try
+    // eliminating a temporary wire by directly using an attached value.
+    if (type_isa<AnalogType>(portResult.getType()) && portResult.hasOneUse()) {
+      if (auto attach = dyn_cast<AttachOp>(*portResult.getUsers().begin())) {
+        if (auto source = getSingleNonInstanceOperand(attach)) {
+          auto loweredResult = getPossiblyInoutLoweredValue(source);
+          inputOperands.push_back(loweredResult);
+          (void)setLowering(portResult, loweredResult);
+          continue;
+        }
+      }
+    }
+
+    // Create a wire for each inout operand, so there is something to connect
+    // to. The instance becomes the sole driver of this wire.
+    auto wire = sv::WireOp::create(builder, portType,
+                                   "." + port.getName().str() + ".wire");
+
+    // Know that the argument FIRRTL value is equal to this wire, allowing
+    // connects to it to be lowered.
+    (void)setLowering(portResult, wire);
+    inputOperands.push_back(wire);
+  }
+
+  return success();
+}
+
 LogicalResult FIRRTLLowering::visitDecl(InstanceOp oldInstance) {
   Operation *oldModule =
       oldInstance.getReferencedModule(circuitState.getInstanceGraph());
@@ -3835,65 +4109,11 @@ LogicalResult FIRRTLLowering::visitDecl(InstanceOp oldInstance) {
   // module.
   SmallVector<PortInfo, 8> portInfo = cast<FModuleLike>(oldModule).getPorts();
 
-  // Build an index from the name attribute to an index into portInfo, so we
-  // can do efficient lookups.
-  llvm::SmallDenseMap<Attribute, unsigned> portIndicesByName;
-  for (unsigned portIdx = 0, e = portInfo.size(); portIdx != e; ++portIdx)
-    portIndicesByName[portInfo[portIdx].name] = portIdx;
-
   // Ok, get ready to create the new instance operation.  We need to prepare
   // input operands.
   SmallVector<Value, 8> operands;
-  for (size_t portIndex = 0, e = portInfo.size(); portIndex != e; ++portIndex) {
-    auto &port = portInfo[portIndex];
-    auto portType = lowerType(port.type);
-    if (!portType) {
-      oldInstance->emitOpError("could not lower type of port ") << port.name;
-      return failure();
-    }
-
-    // Drop zero bit input/inout ports.
-    if (portType.isInteger(0))
-      continue;
-
-    // We wire outputs up after creating the instance.
-    if (port.isOutput())
-      continue;
-
-    auto portResult = oldInstance.getResult(portIndex);
-    assert(portResult && "invalid IR, couldn't find port");
-
-    // Replace the input port with a backedge.  If it turns out that this port
-    // is never driven, an uninitialized wire will be materialized at the end.
-    if (port.isInput()) {
-      operands.push_back(createBackedge(portResult, portType));
-      continue;
-    }
-
-    // If the result has an analog type and is used only by attach op, try
-    // eliminating a temporary wire by directly using an attached value.
-    if (type_isa<AnalogType>(portResult.getType()) && portResult.hasOneUse()) {
-      if (auto attach = dyn_cast<AttachOp>(*portResult.getUsers().begin())) {
-        if (auto source = getSingleNonInstanceOperand(attach)) {
-          auto loweredResult = getPossiblyInoutLoweredValue(source);
-          operands.push_back(loweredResult);
-          (void)setLowering(portResult, loweredResult);
-          continue;
-        }
-      }
-    }
-
-    // Create a wire for each inout operand, so there is something to connect
-    // to. The instance becomes the sole driver of this wire.
-    auto wire = sv::WireOp::create(builder, portType,
-                                   "." + port.getName().str() + ".wire");
-
-    // Know that the argument FIRRTL value is equal to this wire, allowing
-    // connects to it to be lowered.
-    (void)setLowering(portResult, wire);
-
-    operands.push_back(wire);
-  }
+  if (failed(prepareInstanceOperands(portInfo, oldInstance, operands)))
+    return failure();
 
   // If this instance is destined to be lowered to a bind, generate a symbol
   // for it and generate a bind op.  Enter the bind into global
@@ -3945,6 +4165,163 @@ LogicalResult FIRRTLLowering::visitDecl(InstanceOp oldInstance) {
     (void)setLowering(oldPortResult, resultVal);
     ++resultNo;
   }
+  return success();
+}
+
+LogicalResult FIRRTLLowering::visitDecl(InstanceChoiceOp oldInstanceChoice) {
+  if (oldInstanceChoice.getInnerSymAttr()) {
+    oldInstanceChoice->emitOpError(
+        "instance choice with inner sym cannot be lowered");
+    return failure();
+  }
+
+  // Require instance_macro to be set before lowering
+  FlatSymbolRefAttr instanceMacro = oldInstanceChoice.getInstanceMacroAttr();
+  if (!instanceMacro)
+    return oldInstanceChoice->emitOpError(
+        "must have instance_macro attribute set before "
+        "lowering");
+
+  // Get all the target modules
+  auto moduleNames = oldInstanceChoice.getModuleNamesAttr();
+  auto caseNames = oldInstanceChoice.getCaseNamesAttr();
+
+  // Get the default module.
+  auto defaultModuleName = oldInstanceChoice.getDefaultTargetAttr();
+  auto *defaultModuleNode =
+      circuitState.getInstanceGraph().lookup(defaultModuleName.getAttr());
+
+  Operation *defaultModule = defaultModuleNode->getModule();
+
+  // Get port information from the default module (all alternatives must have
+  // same ports).
+  SmallVector<PortInfo, 8> portInfo =
+      cast<FModuleLike>(defaultModule).getPorts();
+
+  // Prepare input operands.
+  SmallVector<Value, 8> inputOperands;
+  if (failed(
+          prepareInstanceOperands(portInfo, oldInstanceChoice, inputOperands)))
+    return failure();
+
+  // Create wires for output ports.
+  SmallVector<sv::WireOp, 8> outputWires;
+  StringRef wirePrefix = oldInstanceChoice.getInstanceName();
+  for (size_t portIndex = 0, e = portInfo.size(); portIndex != e; ++portIndex) {
+    auto &port = portInfo[portIndex];
+    if (port.isInput())
+      continue;
+    auto portType = lowerType(port.type);
+    if (!portType || portType.isInteger(0))
+      continue;
+    auto wire = sv::WireOp::create(
+        builder, portType, wirePrefix.str() + "." + port.getName().str());
+    outputWires.push_back(wire);
+    if (failed(setLowering(oldInstanceChoice.getResult(portIndex), wire)))
+      return failure();
+  }
+
+  auto optionName = oldInstanceChoice.getOptionNameAttr();
+
+  // Lambda to create an instance for a given module and assign outputs to wires
+  auto createInstanceAndAssign = [&](Operation *oldMod,
+                                     StringRef suffix) -> hw::InstanceOp {
+    auto *newMod = circuitState.getNewModule(oldMod);
+
+    ArrayAttr parameters;
+    if (auto oldExtModule = dyn_cast<FExtModuleOp>(oldMod))
+      parameters = getHWParameters(oldExtModule, /*ignoreValues=*/false);
+
+    // Create instance name with suffix
+    SmallString<64> instName;
+    instName = oldInstanceChoice.getInstanceName();
+    if (!suffix.empty()) {
+      instName += "_";
+      instName += suffix;
+    }
+
+    auto inst =
+        hw::InstanceOp::create(builder, newMod, builder.getStringAttr(instName),
+                               inputOperands, parameters, nullptr);
+    (void)getOrAddInnerSym(
+        hw::InnerSymTarget(inst.getOperation()),
+        [&]() -> hw::InnerSymbolNamespace & { return moduleNamespace; });
+
+    // Assign instance outputs to the wires
+    for (unsigned i = 0; i < inst.getNumResults(); ++i)
+      sv::AssignOp::create(builder, outputWires[i], inst.getResult(i));
+
+    return inst;
+  };
+
+  // Build macro names and module list for nested ifdefs.
+  SmallVector<StringAttr> macroNames;
+  SmallVector<Operation *> altModules;
+  for (size_t i = 0, e = caseNames.size(); i < e; ++i) {
+    altModules.push_back(
+        circuitState.getInstanceGraph()
+            .lookup(cast<FlatSymbolRefAttr>(moduleNames[i + 1]).getAttr())
+            ->getModule());
+
+    // Get the macro name for this option case using InstanceChoiceMacroTable.
+    auto optionCaseMacroRef = circuitState.macroTable.getMacro(
+        optionName, cast<SymbolRefAttr>(caseNames[i]).getLeafReference());
+    if (!optionCaseMacroRef)
+      return oldInstanceChoice->emitOpError(
+          "failed to get macro for option case");
+    macroNames.push_back(optionCaseMacroRef.getAttr());
+  }
+
+  // Use the helper function to create nested ifdefs.
+  sv::createNestedIfDefs(
+      macroNames,
+      /*ifdefCtor=*/
+      [&](StringRef macro, std::function<void()> thenCtor,
+          std::function<void()> elseCtor) {
+        addToIfDefBlock(macro, std::move(thenCtor), std::move(elseCtor));
+      },
+      [&](size_t index) {
+        // Add mutual exclusion checks for all other options
+        for (size_t i = index + 1; i < macroNames.size(); ++i) {
+          sv::IfDefOp::create(
+              builder, oldInstanceChoice.getLoc(), macroNames[i],
+              [&]() {
+                SmallString<256> errorMessage;
+                llvm::raw_svector_ostream os(errorMessage);
+                os << "Multiple instance choice options defined for option '"
+                   << optionName.getValue() << "': '"
+                   << macroNames[index].getValue() << "' and '"
+                   << macroNames[i].getValue() << "'";
+                sv::ErrorOp::create(builder, oldInstanceChoice.getLoc(),
+                                    builder.getStringAttr(errorMessage));
+              },
+              [&]() {});
+        }
+
+        auto caseSymRef =
+            cast<SymbolRefAttr>(caseNames[index]).getLeafReference();
+        auto inst =
+            createInstanceAndAssign(altModules[index], caseSymRef.getValue());
+        // Define the instance macro for this case.
+        sv::MacroDefOp::create(builder, inst.getLoc(), instanceMacro,
+                               builder.getStringAttr("{{0}}"),
+                               builder.getArrayAttr({hw::InnerRefAttr::get(
+                                   theModule.getNameAttr(),
+                                   inst.getInnerSymAttr().getSymName())}));
+      },
+      [&]() {
+        // Generate an error when no instance choice option is selected.
+        SmallString<256> errorMessage;
+        llvm::raw_svector_ostream os(errorMessage);
+        os << "Required instance choice option '" << optionName.getValue()
+           << "' not selected, must define one of: ";
+        llvm::interleaveComma(macroNames, os, [&](StringAttr macro) {
+          os << "'" << macro.getValue() << "'";
+        });
+        sv::ErrorOp::create(builder, oldInstanceChoice.getLoc(),
+                            builder.getStringAttr(errorMessage));
+      });
+
   return success();
 }
 
@@ -4369,7 +4746,8 @@ LogicalResult FIRRTLLowering::visitExpr(PlusArgsValueIntrinsicOp op) {
 }
 
 LogicalResult FIRRTLLowering::visitExpr(SizeOfIntrinsicOp op) {
-  op.emitError("SizeOf should have been resolved.");
+  op.emitError("sizeof intrinsic should have been resolved by the "
+               "LowerSizeOf pass.");
   return failure();
 }
 
@@ -4457,9 +4835,27 @@ LogicalResult FIRRTLLowering::visitExpr(LTLEventuallyIntrinsicOp op) {
                                              getLoweredValue(op.getInput()));
 }
 
+LogicalResult FIRRTLLowering::visitExpr(LTLPastIntrinsicOp op) {
+  Value clk = getLoweredNonClockValue(op.getClock());
+  return setLoweringToLTL<ltl::PastOp>(op, getLoweredValue(op.getInput()),
+                                       op.getDelayAttr(), clk);
+}
+
+static ltl::ClockEdge firrtlToLTLClockEdge(EventControl eventControl) {
+  switch (eventControl) {
+  case EventControl::AtPosEdge:
+    return ltl::ClockEdge::Pos;
+  case EventControl::AtEdge:
+    return ltl::ClockEdge::Both;
+  case EventControl::AtNegEdge:
+    return ltl::ClockEdge::Neg;
+  }
+  llvm_unreachable("unknown event control");
+}
+
 LogicalResult FIRRTLLowering::visitExpr(LTLClockIntrinsicOp op) {
   return setLoweringToLTL<ltl::ClockOp>(op, getLoweredValue(op.getInput()),
-                                        ltl::ClockEdge::Pos,
+                                        firrtlToLTLClockEdge(op.getEdge()),
                                         getLoweredNonClockValue(op.getClock()));
 }
 
@@ -4923,6 +5319,9 @@ LogicalResult FIRRTLLowering::visitStmt(MatchingConnectOp op) {
 }
 
 LogicalResult FIRRTLLowering::visitStmt(ForceOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError("lower-to-core does not support firrtl.force");
+
   auto srcVal = getLoweredValue(op.getSrc());
   if (!srcVal)
     return failure();
@@ -4943,6 +5342,9 @@ LogicalResult FIRRTLLowering::visitStmt(ForceOp op) {
 }
 
 LogicalResult FIRRTLLowering::visitStmt(RefForceOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError("lower-to-core does not support firrtl.ref.force");
+
   auto src = getLoweredNonClockValue(op.getSrc());
   auto clock = getLoweredNonClockValue(op.getClock());
   auto pred = getLoweredValue(op.getPredicate());
@@ -4964,6 +5366,10 @@ LogicalResult FIRRTLLowering::visitStmt(RefForceOp op) {
   return success();
 }
 LogicalResult FIRRTLLowering::visitStmt(RefForceInitialOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError(
+        "lower-to-core does not support firrtl.ref.force_initial");
+
   auto src = getLoweredNonClockValue(op.getSrc());
   auto pred = getLoweredValue(op.getPredicate());
   if (!src || !pred)
@@ -4984,6 +5390,9 @@ LogicalResult FIRRTLLowering::visitStmt(RefForceInitialOp op) {
   return success();
 }
 LogicalResult FIRRTLLowering::visitStmt(RefReleaseOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError("lower-to-core does not support firrtl.ref.release");
+
   auto clock = getLoweredNonClockValue(op.getClock());
   auto pred = getLoweredValue(op.getPredicate());
   if (!clock || !pred)
@@ -5004,6 +5413,10 @@ LogicalResult FIRRTLLowering::visitStmt(RefReleaseOp op) {
   return success();
 }
 LogicalResult FIRRTLLowering::visitStmt(RefReleaseInitialOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError(
+        "lower-to-core does not support firrtl.ref.release_initial");
+
   auto destVal = getPossiblyInoutLoweredValue(op.getDest());
   auto pred = getLoweredValue(op.getPredicate());
   if (!destVal || !pred)
@@ -5023,7 +5436,7 @@ LogicalResult FIRRTLLowering::visitStmt(RefReleaseInitialOp op) {
 // Replace FIRRTL "special" substitutions {{..}} with verilog equivalents.
 static LogicalResult resolveFormatString(Location loc,
                                          StringRef originalFormatString,
-                                         mlir::OperandRange operands,
+                                         ValueRange operands,
                                          StringAttr &result) {
   // Update the format string to replace "special" substitutions based on
   // substitution type and lower normal substitusion.
@@ -5131,7 +5544,51 @@ LogicalResult FIRRTLLowering::visitPrintfLike(
                               usePrintfCond);
 }
 
+LogicalResult FIRRTLLowering::visitStmt(PrintFOp op) {
+  if (!circuitState.lowerToCore)
+    return visitPrintfLike(op, {}, true);
+
+  auto clock = getLoweredValue(op.getClock());
+  auto cond = getLoweredValue(op.getCond());
+  if (!clock || !cond)
+    return failure();
+
+  auto formatString =
+      lowerSimFormatString(op.getFormatString(), op.getSubstitutions());
+  if (failed(formatString))
+    return failure();
+
+  auto stderrOp = sim::StderrStreamOp::create(builder);
+  sim::TriggeredOp::create(builder, clock, cond, [&] {
+    sim::PrintFormattedProcOp::create(builder, *formatString, stderrOp);
+  });
+  return success();
+}
+
 LogicalResult FIRRTLLowering::visitStmt(FPrintFOp op) {
+  if (circuitState.lowerToCore) {
+    auto clock = getLoweredValue(op.getClock());
+    auto cond = getLoweredValue(op.getCond());
+    if (!clock || !cond)
+      return failure();
+
+    auto fileFormatString = lowerSimFormatString(
+        op.getOutputFileAttr(), op.getOutputFileSubstitutions());
+    if (failed(fileFormatString))
+      return failure();
+
+    auto formatString =
+        lowerSimFormatString(op.getFormatString(), op.getSubstitutions());
+    if (failed(formatString))
+      return failure();
+
+    sim::TriggeredOp::create(builder, clock, cond, [&] {
+      auto fileOp = sim::GetFileOp::create(builder, *fileFormatString);
+      sim::PrintFormattedProcOp::create(builder, *formatString, fileOp);
+    });
+    return success();
+  }
+
   StringAttr outputFileAttr;
   if (failed(resolveFormatString(op.getLoc(), op.getOutputFileAttr(),
                                  op.getOutputFileSubstitutions(),
@@ -5145,6 +5602,9 @@ LogicalResult FIRRTLLowering::visitStmt(FPrintFOp op) {
 
 // FFlush lowers into $fflush statement.
 LogicalResult FIRRTLLowering::visitStmt(FFlushOp op) {
+  if (circuitState.lowerToCore)
+    return op.emitOpError("lower-to-core does not support firrtl.fflush yet");
+
   auto clock = getLoweredNonClockValue(op.getClock());
   auto cond = getLoweredValue(op.getCond());
   if (!clock || !cond)
@@ -5223,6 +5683,57 @@ static Operation *buildConcurrentVerifOp(ImplicitLocOpBuilder &builder,
   llvm_unreachable("unknown verification op");
 }
 
+static verif::ClockEdge firrtlToVerifClockEdge(EventControl eventControl) {
+  switch (eventControl) {
+  case EventControl::AtPosEdge:
+    return verif::ClockEdge::Pos;
+  case EventControl::AtEdge:
+    return verif::ClockEdge::Both;
+  case EventControl::AtNegEdge:
+    return verif::ClockEdge::Neg;
+  }
+  llvm_unreachable("unknown FIRRTL event control");
+}
+
+LogicalResult FIRRTLLowering::lowerVerificationStatementToCore(
+    Operation *op, StringRef labelPrefix, Value opClock, Value opPredicate,
+    Value opEnable, StringAttr opNameAttr, EventControl opEventControl) {
+  auto guardsAttr = op->getAttrOfType<ArrayAttr>("guards");
+  if (guardsAttr && !guardsAttr.empty())
+    return op->emitOpError(
+        "lower-to-core does not support guarded verification statements");
+
+  auto clock = getLoweredNonClockValue(opClock);
+  auto enable = getLoweredValue(opEnable);
+  auto predicate = getLoweredValue(opPredicate);
+  if (!clock || !enable || !predicate)
+    return failure();
+
+  StringAttr label;
+  if (opNameAttr && !opNameAttr.getValue().empty())
+    label = StringAttr::get(builder.getContext(),
+                            labelPrefix + opNameAttr.getValue());
+
+  auto edge = firrtlToVerifClockEdge(opEventControl);
+  auto opName = op->getName().stripDialect();
+  if (opName == "assert") {
+    verif::ClockedAssertOp::create(builder, predicate, edge, clock, enable,
+                                   label);
+    return success();
+  }
+  if (opName == "assume") {
+    verif::ClockedAssumeOp::create(builder, predicate, edge, clock, enable,
+                                   label);
+    return success();
+  }
+  if (opName == "cover") {
+    verif::ClockedCoverOp::create(builder, predicate, edge, clock, enable,
+                                  label);
+    return success();
+  }
+  llvm_unreachable("unknown verification op");
+}
+
 /// Template for lowering verification statements from type A to
 /// type B.
 ///
@@ -5245,6 +5756,11 @@ LogicalResult FIRRTLLowering::lowerVerificationStatement(
     Operation *op, StringRef labelPrefix, Value opClock, Value opPredicate,
     Value opEnable, StringAttr opMessageAttr, ValueRange opOperands,
     StringAttr opNameAttr, bool isConcurrent, EventControl opEventControl) {
+  if (circuitState.lowerToCore)
+    return lowerVerificationStatementToCore(op, labelPrefix, opClock,
+                                            opPredicate, opEnable, opNameAttr,
+                                            opEventControl);
+
   StringRef opName = op->getName().stripDialect();
 
   // The attribute holding the compile guards
@@ -5293,7 +5809,12 @@ LogicalResult FIRRTLLowering::lowerVerificationStatement(
   }
 
   if (!isCover && opMessageAttr && !opMessageAttr.getValue().empty()) {
-    message = opMessageAttr;
+    // Resolve format string to handle special substitutions like
+    // {{HierarchicalModuleName}} which should be replaced with %m.
+    if (failed(resolveFormatString(op->getLoc(), opMessageAttr.getValue(),
+                                   opOperands, message)))
+      return failure();
+
     if (failed(loweredFmtOperands(opOperands, messageOps)))
       return failure();
 
@@ -5326,7 +5847,7 @@ LogicalResult FIRRTLLowering::lowerVerificationStatement(
       // Handle the `ifElseFatal` format, which does not emit an SVA but
       // rather a process that uses $error and $fatal to perform the checks.
       auto boolType = IntegerType::get(builder.getContext(), 1);
-      predicate = comb::createOrFoldNot(predicate, builder, /*twoState=*/true);
+      predicate = comb::createOrFoldNot(builder, predicate, /*twoState=*/true);
       predicate = builder.createOrFold<comb::AndOp>(enable, predicate, true);
 
       circuitState.addMacroDecl(builder.getStringAttr("SYNTHESIS"));
@@ -5342,10 +5863,12 @@ LogicalResult FIRRTLLowering::lowerVerificationStatement(
             addIfProceduralBlock(
                 sv::MacroRefExprOp::create(builder, boolType,
                                            "ASSERT_VERBOSE_COND_"),
-                [&]() { sv::ErrorOp::create(builder, message, messageOps); });
+                [&]() {
+                  sv::ErrorProceduralOp::create(builder, message, messageOps);
+                });
             addIfProceduralBlock(
                 sv::MacroRefExprOp::create(builder, boolType, "STOP_COND_"),
-                [&]() { sv::FatalOp::create(builder); });
+                [&]() { sv::FatalProceduralOp::create(builder); });
           });
         });
       });
@@ -5356,7 +5879,7 @@ LogicalResult FIRRTLLowering::lowerVerificationStatement(
       // Except for covers, combine them: enable & predicate
       if (!isCover) {
         auto notEnable =
-            comb::createOrFoldNot(enable, builder, /*twoState=*/true);
+            comb::createOrFoldNot(builder, enable, /*twoState=*/true);
         predicate =
             builder.createOrFold<comb::OrOp>(notEnable, predicate, true);
       } else {
@@ -5421,6 +5944,26 @@ LogicalResult FIRRTLLowering::visitStmt(CoverOp op) {
 
 // Lower an UNR only assume to a specific style of SV assume.
 LogicalResult FIRRTLLowering::visitStmt(UnclockedAssumeIntrinsicOp op) {
+  if (circuitState.lowerToCore) {
+    auto guardsAttr = op->getAttrOfType<mlir::ArrayAttr>("guards");
+    if (guardsAttr && !guardsAttr.empty())
+      return op.emitOpError(
+          "lower-to-core does not support guarded verification statements");
+
+    auto predicate = getLoweredValue(op.getPredicate());
+    auto enable = getLoweredValue(op.getEnable());
+    if (!predicate || !enable)
+      return failure();
+
+    auto label = op.getNameAttr();
+    StringAttr assumeLabel;
+    if (label && !label.empty())
+      assumeLabel =
+          StringAttr::get(builder.getContext(), "assume__" + label.getValue());
+    verif::AssumeOp::create(builder, predicate, enable, assumeLabel);
+    return success();
+  }
+
   // TODO : Need to figure out if there is a cleaner way to get the string which
   // indicates the assert is UNR only. Or better - not rely on this at all -
   // ideally there should have been some other attribute which indicated that
@@ -5436,7 +5979,7 @@ LogicalResult FIRRTLLowering::visitStmt(UnclockedAssumeIntrinsicOp op) {
         StringAttr::get(builder.getContext(), "assume__" + label.getValue());
   auto predicate = getLoweredValue(op.getPredicate());
   auto enable = getLoweredValue(op.getEnable());
-  auto notEnable = comb::createOrFoldNot(enable, builder, /*twoState=*/true);
+  auto notEnable = comb::createOrFoldNot(builder, enable, /*twoState=*/true);
   predicate = builder.createOrFold<comb::OrOp>(notEnable, predicate, true);
 
   SmallVector<Value> messageOps;
@@ -5497,6 +6040,11 @@ LogicalResult FIRRTLLowering::visitStmt(AttachOp op) {
   // of other values. Therefore we can delete the attach op here.
   if (getSingleNonInstanceOperand(op))
     return success();
+
+  if (circuitState.lowerToCore)
+    return op.emitOpError(
+        "lower-to-core does not support firrtl.attach that requires SV "
+        "lowering");
 
   // If all operands of the attach are internal to this module (none of them
   // are ports), then they can all be replaced with a single wire, and we can

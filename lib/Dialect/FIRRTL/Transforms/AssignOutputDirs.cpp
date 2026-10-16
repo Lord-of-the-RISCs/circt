@@ -13,6 +13,7 @@
 #include "circt/Dialect/FIRRTL/Passes.h"
 #include "circt/Dialect/HW/HWAttributes.h"
 #include "circt/Support/Debug.h"
+#include "circt/Support/Path.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -59,9 +60,9 @@ static void makeCommonPrefix(StringRef outputDir, SmallString<64> &a,
   if (attr) {
     SmallString<64> b(attr.getDirectory());
     makeAbsolute(outputDir, b);
-    makeCommonPrefix(a, b);
+    makeCommonDirectoryPrefix(a, b);
   } else {
-    makeCommonPrefix(a, outputDir);
+    makeCommonDirectoryPrefix(a, outputDir);
   }
 }
 
@@ -106,7 +107,7 @@ void AssignOutputDirsPass::runOnOperation() {
     if (!moduleLike || !isa<FModuleOp, FExtModuleOp>(moduleLike))
       return;
     if (moduleLike->getAttrOfType<hw::OutputFileAttr>("output_file") ||
-        moduleLike.isPublic())
+        cast<mlir::SymbolOpInterface>(moduleLike.getOperation()).isPublic())
       return;
 
     // Get the output directory of the first parent, and then fold the current
@@ -139,7 +140,7 @@ void AssignOutputDirsPass::runOnOperation() {
       moduleLike->setAttr("output_file", f);
       changed = true;
       LLVM_DEBUG({
-        llvm::dbgs() << "  - name: " << moduleLike.getName() << "\n"
+        llvm::dbgs() << "  - name: " << moduleLike.getModuleName() << "\n"
                      << "    directory: " << f.getFilename() << "\n";
       });
     }

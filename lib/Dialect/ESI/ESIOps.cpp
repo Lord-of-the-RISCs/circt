@@ -13,8 +13,6 @@
 #include "circt/Dialect/ESI/ESIOps.h"
 #include "circt/Dialect/HW/HWOpInterfaces.h"
 #include "circt/Dialect/HW/HWTypes.h"
-#include "circt/Dialect/SV/SVOps.h"
-#include "circt/Dialect/SV/SVTypes.h"
 #include "circt/Support/LLVM.h"
 
 #include "mlir/IR/Builders.h"
@@ -56,7 +54,7 @@ LogicalResult SnoopValidReadyOp::verify() {
 
 LogicalResult SnoopValidReadyOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   auto i1 = IntegerType::get(context, 1);
   results.push_back(i1);
@@ -74,7 +72,7 @@ LogicalResult SnoopTransactionOp::verify() {
 
 LogicalResult SnoopTransactionOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   auto i1 = IntegerType::get(context, 1);
   results.push_back(i1);
@@ -236,7 +234,7 @@ LogicalResult UnwrapFIFOOp::verify() {
 LogicalResult
 UnwrapFIFOOp::inferReturnTypes(MLIRContext *context, std::optional<Location>,
                                ValueRange operands, DictionaryAttr,
-                               mlir::OpaqueProperties, mlir::RegionRange,
+                               mlir::PropertyRef, mlir::RegionRange,
                                SmallVectorImpl<Type> &inferredResulTypes) {
   inferredResulTypes.push_back(
       cast<ChannelType>(operands[0].getType()).getInner());
@@ -245,61 +243,44 @@ UnwrapFIFOOp::inferReturnTypes(MLIRContext *context, std::optional<Location>,
   return success();
 }
 
-/// If 'iface' looks like an ESI interface, return the inner data type.
-static Type getEsiDataType(circt::sv::InterfaceOp iface) {
-  using namespace circt::sv;
-  if (!iface.lookupSymbol<InterfaceSignalOp>("valid"))
-    return Type();
-  if (!iface.lookupSymbol<InterfaceSignalOp>("ready"))
-    return Type();
-  auto dataSig = iface.lookupSymbol<InterfaceSignalOp>("data");
-  if (!dataSig)
-    return Type();
-  return dataSig.getType();
+//===----------------------------------------------------------------------===//
+// ValidOnly wrap / unwrap.
+//===----------------------------------------------------------------------===//
+
+circt::esi::ChannelType WrapValidOnlyOp::channelType() {
+  return cast<circt::esi::ChannelType>(getChanOutput().getType());
 }
 
-/// Verify that the modport type of 'modportArg' points to an interface which
-/// looks like an ESI interface and the inner data from said interface matches
-/// the chan type's inner data type.
-static LogicalResult verifySVInterface(Operation *op,
-                                       circt::sv::ModportType modportType,
-                                       ChannelType chanType) {
-  auto modport =
-      SymbolTable::lookupNearestSymbolFrom<circt::sv::InterfaceModportOp>(
-          op, modportType.getModport());
-  if (!modport)
-    return op->emitError("Could not find modport ")
-           << modportType.getModport() << " in symbol table.";
-  auto iface = cast<circt::sv::InterfaceOp>(modport->getParentOp());
-  Type esiDataType = getEsiDataType(iface);
-  if (!esiDataType)
-    return op->emitOpError("Interface is not a valid ESI interface.");
-  if (esiDataType != chanType.getInner())
-    return op->emitOpError("Operation specifies ")
-           << chanType << " but type inside doesn't match interface data type "
-           << esiDataType << ".";
+LogicalResult
+WrapValidOnlyOp::inferReturnTypes(MLIRContext *context, std::optional<Location>,
+                                  ValueRange operands, DictionaryAttr,
+                                  mlir::PropertyRef, mlir::RegionRange,
+                                  SmallVectorImpl<Type> &inferredResulTypes) {
+  auto chanType = ChannelType::get(context, operands[0].getType(),
+                                   ChannelSignaling::ValidOnly, 0);
+  inferredResulTypes.push_back(chanType);
   return success();
 }
 
-LogicalResult WrapSVInterfaceOp::verify() {
-  auto modportType = cast<circt::sv::ModportType>(getInterfaceSink().getType());
-  auto chanType = cast<ChannelType>(getOutput().getType());
-  return verifySVInterface(*this, modportType, chanType);
-}
-
-circt::esi::ChannelType WrapSVInterfaceOp::channelType() {
-  return cast<circt::esi::ChannelType>(getOutput().getType());
-}
-
-LogicalResult UnwrapSVInterfaceOp::verify() {
-  auto modportType =
-      cast<circt::sv::ModportType>(getInterfaceSource().getType());
-  auto chanType = cast<ChannelType>(getChanInput().getType());
-  return verifySVInterface(*this, modportType, chanType);
-}
-
-circt::esi::ChannelType UnwrapSVInterfaceOp::channelType() {
+circt::esi::ChannelType UnwrapValidOnlyOp::channelType() {
   return cast<circt::esi::ChannelType>(getChanInput().getType());
+}
+
+LogicalResult UnwrapValidOnlyOp::verify() {
+  if (getChanInput().getType().getSignaling() != ChannelSignaling::ValidOnly)
+    return emitOpError("only supports ValidOnly signaling");
+  return success();
+}
+
+LogicalResult UnwrapValidOnlyOp::inferReturnTypes(
+    MLIRContext *context, std::optional<Location>, ValueRange operands,
+    DictionaryAttr, mlir::PropertyRef, mlir::RegionRange,
+    SmallVectorImpl<Type> &inferredResulTypes) {
+  inferredResulTypes.push_back(
+      cast<ChannelType>(operands[0].getType()).getInner());
+  inferredResulTypes.push_back(
+      IntegerType::get(context, 1, IntegerType::Signless));
+  return success();
 }
 
 LogicalResult WrapWindow::verify() {
@@ -312,7 +293,7 @@ LogicalResult WrapWindow::verify() {
 LogicalResult
 UnwrapWindow::inferReturnTypes(MLIRContext *, std::optional<Location>,
                                ValueRange operands, DictionaryAttr,
-                               mlir::OpaqueProperties, mlir::RegionRange,
+                               mlir::PropertyRef, mlir::RegionRange,
                                SmallVectorImpl<Type> &inferredReturnTypes) {
   auto windowType = cast<WindowType>(operands.front().getType());
   inferredReturnTypes.push_back(windowType.getLoweredType());
@@ -525,8 +506,13 @@ RequestConnectionOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   auto svcPort = getServicePortInfo(*this, symbolTable, getServicePortAttr());
   if (failed(svcPort))
     return failure();
-  return checkBundleTypeMatch(*this, svcPort->type, getToClient().getType(),
-                              false);
+  if (failed(checkBundleTypeMatch(*this, svcPort->type, getToClient().getType(),
+                                  false)))
+    return failure();
+  auto svcDecl = getServiceDecl(*this, symbolTable, getServicePortAttr());
+  if (failed(svcDecl))
+    return failure();
+  return svcDecl->verifyRequest(*svcPort, getToClient().getType(), *this);
 }
 
 LogicalResult ServiceImplementConnReqOp::verifySymbolUses(
@@ -534,8 +520,13 @@ LogicalResult ServiceImplementConnReqOp::verifySymbolUses(
   auto svcPort = getServicePortInfo(*this, symbolTable, getServicePortAttr());
   if (failed(svcPort))
     return failure();
-  return checkBundleTypeMatch(*this, svcPort->type, getToClient().getType(),
-                              true);
+  if (failed(checkBundleTypeMatch(*this, svcPort->type, getToClient().getType(),
+                                  true)))
+    return failure();
+  auto svcDecl = getServiceDecl(*this, symbolTable, getServicePortAttr());
+  if (failed(svcDecl))
+    return failure();
+  return svcDecl->verifyRequest(*svcPort, getToClient().getType(), *this);
 }
 
 void CustomServiceDeclOp::getPortList(SmallVectorImpl<ServicePortInfo> &ports) {

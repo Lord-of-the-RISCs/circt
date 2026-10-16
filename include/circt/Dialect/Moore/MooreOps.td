@@ -21,6 +21,7 @@ include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/Interfaces/MemorySlotInterfaces.td"
 include "mlir/Interfaces/CallInterfaces.td"
+include "mlir/Interfaces/FunctionInterfaces.td"
 
 // Base class for the operations in this dialect.
 class MooreOp<string mnemonic, list<Trait> traits = []> :
@@ -56,7 +57,7 @@ class TypeIsSimpleBitVectorOf<string sbvType, string packedType> :
 def SVModuleOp : MooreOp<"module", [
   IsolatedFromAbove,
   RegionKindInterface,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
   SingleBlockImplicitTerminator<"OutputOp">,
   DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmBlockArgumentNames"]>,
 ]> {
@@ -194,9 +195,9 @@ def ProcedureOp : MooreOp<"procedure", [
 }
 
 def ReturnOp : MooreOp<"return", [
-  Pure, Terminator, HasParent<"ProcedureOp">
+  Pure, Terminator, ParentOneOf<["ProcedureOp", "CoroutineOp"]>
 ]> {
-  let summary = "Return from a procedure";
+  let summary = "Return from a procedure or coroutine";
   let assemblyFormat = [{ attr-dict }];
 }
 
@@ -210,6 +211,154 @@ def UnreachableOp : MooreOp<"unreachable", [Terminator]> {
     probably crash the process with a useful error message.
   }];
   let assemblyFormat = "attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Coroutines
+//===----------------------------------------------------------------------===//
+
+def CoroutineOp : MooreOp<"coroutine", [
+  IsolatedFromAbove,
+  FunctionOpInterface,
+  SymbolName, SymbolVisibility, Symbol,
+  RegionKindInterface,
+  RecursiveMemoryEffects,
+]> {
+  let summary = "Define a coroutine";
+  let description = [{
+    The `moore.coroutine` op represents a SystemVerilog task. Tasks differ from
+    functions in that they can suspend execution via timing controls such as
+    `@(posedge clk)` or `#10`. This makes them coroutine-like: a call to a
+    coroutine suspends the calling process until the coroutine returns.
+
+    See IEEE 1800-2017 § 13.3 "Tasks".
+
+    Coroutines are `IsolatedFromAbove` and capture any external variables
+    explicitly as additional arguments, just like `func.func`. Any signals or
+    variables from the enclosing module are passed as reference arguments.
+
+    Example:
+    ```mlir
+    moore.coroutine private @waitForClk(%clk: !moore.ref<l1>) {
+      moore.wait_event {
+        %0 = moore.read %clk : <l1>
+        moore.detect_event posedge %0 : l1
+      }
+      moore.return
+    }
+    ```
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    TypeAttrOf<FunctionType>:$function_type,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    OptionalAttr<DictArrayAttr>:$arg_attrs,
+    OptionalAttr<DictArrayAttr>:$res_attrs
+  );
+  let results = (outs);
+  let regions = (region MinSizedRegion<1>:$body);
+
+  let hasCustomAssemblyFormat = 1;
+
+  let builders = [
+    OpBuilder<(ins "mlir::StringAttr":$sym_name,
+                   "mlir::TypeAttr":$function_type), [{
+      build($_builder, $_state, sym_name, function_type,
+            /*sym_visibility=*/mlir::StringAttr(),
+            /*arg_attrs=*/nullptr, /*res_attrs=*/nullptr);
+    }]>,
+    OpBuilder<(ins "mlir::StringRef":$sym_name,
+                   "mlir::FunctionType":$function_type), [{
+      build($_builder, $_state,
+            $_builder.getStringAttr(sym_name),
+            mlir::TypeAttr::get(function_type),
+            /*sym_visibility=*/mlir::StringAttr(),
+            /*arg_attrs=*/nullptr, /*res_attrs=*/nullptr);
+    }]>,
+  ];
+
+  let extraClassDeclaration = [{
+    static mlir::RegionKind getRegionKind(unsigned index) {
+      return mlir::RegionKind::SSACFG;
+    }
+
+    /// Returns the argument types of this coroutine.
+    mlir::ArrayRef<mlir::Type> getArgumentTypes() {
+      return getFunctionType().getInputs();
+    }
+
+    /// Returns the result types of this coroutine.
+    mlir::ArrayRef<mlir::Type> getResultTypes() {
+      return getFunctionType().getResults();
+    }
+
+    //===------------------------------------------------------------------===//
+    // CallableOpInterface
+    //===------------------------------------------------------------------===//
+
+    mlir::Region *getCallableRegion() { return &getBody(); }
+  }];
+}
+
+def CallCoroutineOp : MooreOp<"call_coroutine", [
+  CallOpInterface,
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+]> {
+  let summary = "Call a coroutine";
+  let description = [{
+    The `moore.call_coroutine` op calls a `moore.coroutine`, which represents a
+    SystemVerilog task call. The calling process suspends until the coroutine
+    returns. This is only valid inside a procedure or another coroutine.
+
+    Example:
+    ```mlir
+    moore.call_coroutine @waitForClk(%clk) : (!moore.ref<l1>) -> ()
+    ```
+  }];
+
+  let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$operands);
+  let results = (outs Variadic<AnyType>);
+
+  let assemblyFormat = [{
+    $callee `(` $operands `)` attr-dict `:` functional-type(operands, results)
+  }];
+
+  let builders = [
+    OpBuilder<(ins "CoroutineOp":$coroutine,
+                   CArg<"mlir::ValueRange", "{}">:$operands), [{
+      build($_builder, $_state, coroutine.getFunctionType().getResults(),
+            mlir::SymbolRefAttr::get(coroutine), operands);
+    }]>,
+  ];
+
+  let extraClassDeclaration = [{
+    operand_range getArgOperands() {
+      return getOperands();
+    }
+    MutableOperandRange getArgOperandsMutable() {
+      return getOperandsMutable();
+    }
+
+    mlir::CallInterfaceCallable getCallableForCallee() {
+      return (*this)->getAttrOfType<mlir::SymbolRefAttr>("callee");
+    }
+
+    void setCalleeFromCallable(mlir::CallInterfaceCallable callee) {
+      (*this)->setAttr(getCalleeAttrName(),
+                       llvm::cast<mlir::SymbolRefAttr>(callee));
+    }
+
+    /// CallOpInterface requires ArgAndResultAttrsOpInterface, which needs
+    /// methods to get/set per-argument and per-result attributes. Call sites
+    /// don't carry these attributes, so we stub them out as no-ops.
+    mlir::ArrayAttr getArgAttrsAttr() { return nullptr; }
+    mlir::ArrayAttr getResAttrsAttr() { return nullptr; }
+    void setArgAttrsAttr(mlir::ArrayAttr args) {}
+    void setResAttrsAttr(mlir::ArrayAttr args) {}
+    mlir::Attribute removeArgAttrsAttr() { return nullptr; }
+    mlir::Attribute removeResAttrsAttr() { return nullptr; }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -329,7 +478,7 @@ def GlobalVariableOp : MooreOp<"global_variable", [
   IsolatedFromAbove,
   NoRegionArguments,
   SingleBlock,
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
 ]> {
   let summary = "A global variable declaration";
   let description = [{
@@ -339,6 +488,7 @@ def GlobalVariableOp : MooreOp<"global_variable", [
   }];
   let arguments = (ins
     SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
     TypeAttrOf<UnpackedType>:$type
   );
   let regions = (region MaxSizedRegion<1>:$initRegion);
@@ -562,6 +712,44 @@ def DetectEventOp : MooreOp<"detect_event", [
   }];
 }
 
+def WaitLevelOp : MooreOp<"wait_level", [
+  SingleBlock,
+  NoTerminator
+]> {
+  let summary = "Suspend execution until a condition is true";
+  let description = [{
+    The `moore.wait_level` op suspends execution of the current process until
+    its body signals that a given condition is true. Conceptually, the body of
+    this op is executed once immediately, and again whenever any potentially
+    relevant signal has changed. If the contained `moore.detect_level` op determines
+    the condition is true, execution resumes after the `moore.wait_level` operation.
+    If the condition is false, the current process remains suspended until a signal
+    change causes the body to be run again.
+
+    See IEEE 1800-2017 § 9.4.3 "Level-sensitive event control".
+  }];
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = [{
+    attr-dict-with-keyword $body
+  }];
+}
+
+def DetectLevelOp : MooreOp<"detect_level", [
+  HasParent<"WaitLevelOp">
+]> {
+  let summary = "Check if a condition is true";
+  let description = [{
+    The `moore.detect_level` op is used inside the body of a `moore.wait_level`
+    to check if the specified condition is true.
+
+    See IEEE 1800-2017 § 9.4.2 "Event control".
+  }];
+  let arguments = (ins AnySingleBitType:$condition);
+  let assemblyFormat = [{
+    $condition attr-dict `:` type($condition)
+  }];
+}
+
 def WaitDelayOp : MooreOp<"wait_delay"> {
   let summary = "Suspend execution for a given amount of time";
   let description = [{
@@ -591,6 +779,7 @@ def ConstantOp : MooreOp<"constant", [Pure, ConstantLike]> {
     OpBuilder<(ins "IntType":$type, "const APInt &":$value)>,
     OpBuilder<(
       ins "IntType":$type, "int64_t":$value, CArg<"bool", "true">:$isSigned)>,
+    OpBuilder<(ins "Domain":$domain, "bool":$value)>,
   ];
 }
 
@@ -644,40 +833,106 @@ def ConstantRealOp : MooreOp<"constant_real", [
   let assemblyFormat = "$value attr-dict";
 }
 
+
+//===----------------------------------------------------------------------===//
+// Null Op
+//===----------------------------------------------------------------------===//
+
+def NullOp : MooreOp<"null", [Pure]> {
+  let summary = "SystemVerilog literal constant `null`";
+  let description = [{
+    Represents the SystemVerilog literal constant `null`, which is a valid
+    primary and constant_primary in IEEE 1800-2023.
+
+    The result type must be a null-able handle-like type (e.g., a class handle,
+    virtual interface, event, chandle). Verification enforces this to prevent
+    mis-modeling `null` as a numeric constant.
+  }];
+
+  let results = (outs NullType:$result);
+  let assemblyFormat = [{
+     attr-dict
+  }];
+}
+
+def NullChandleOp : MooreOp<"null_chandle", [Pure]> {
+  let summary = "A null `chandle`";
+  let results = (outs ChandleType:$result);
+  let assemblyFormat = [{
+     attr-dict
+  }];
+}
+
+def NullClassOp : MooreOp<"null_class", [Pure]> {
+  let summary = "A null class handle";
+  let results = (outs ClassHandleType:$result);
+  let assemblyFormat = [{
+     `:` type($result) attr-dict
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// Handle Comparison Ops
+//===----------------------------------------------------------------------===//
+
+class HandleEqOpBase<string mnemonic> : MooreOp<mnemonic, [
+  Pure,
+  Commutative
+]> {
+  let description = [{
+    Compares two handle-typed (ChandleType, ClassHandleType) operands and
+    returns a single bit 0 or 1 result. If both operands correspond to the same
+    memory address, the two operands are considered equal (`eq` returns 1, `ne`
+    returns 0). If the handles are not identical, or both null, the two operands
+    are considered not equal (`eq` returns 0, `ne` returns 1). 
+
+    See IEEE 1800-2023 § 8.4 "Objects (class instances)".
+  }];
+  let arguments = (ins NullableType:$lhs, NullableType:$rhs);
+  let results = (outs BitType:$result);
+  let assemblyFormat = [{
+    $lhs `,` $rhs attr-dict `:` type($lhs) `:` type($rhs) `->` type($result)
+  }];
+}
+
+def HandleEqOp : HandleEqOpBase<"handle_eq"> {
+  let summary = "Handle equality";
+}
+def HandleNeOp : HandleEqOpBase<"handle_ne"> {
+  let summary = "Handle inequality";
+}
+
+class HandleCaseEqOpBase<string mnemonic> : MooreOp<mnemonic, [
+  Pure,
+  Commutative
+]> {
+  let description = [{
+    Compares two handle-typed (ChandleType, ClassHandleType) operands and
+    returns a single bit 0 or 1 result. `case_eq` corresponds to the `===`
+    operator and `case_ne` to the `!==` operator. If the handles are not
+    identical, or both null, the two operands are considered not equal (`eq`
+    returns 0, `ne` returns 1). 
+
+    See IEEE 1800-2023 § 8.4 "Objects (class instances)".
+  }];
+  let arguments = (ins NullableType:$lhs, NullableType:$rhs);
+  let results = (outs BitType:$result);
+  let assemblyFormat = [{
+    $lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs)
+  }];
+}
+
+def HandleCaseEqOp : HandleCaseEqOpBase<"handle_case_eq"> {
+  let summary = "Case equality for handle types";
+}
+def HandleCaseNeOp : HandleCaseEqOpBase<"handle_case_ne"> {
+  let summary = "Case inequality for handle types";
+}
+
+
 //===----------------------------------------------------------------------===//
 // Casting
 //===----------------------------------------------------------------------===//
-
-def ConversionOp : MooreOp<"conversion", [Pure]> {
-  let summary = "A type conversion";
-  let description = [{
-    An explicit or implicit type conversion. These are either generated
-    automatically in order to make assignments compatible:
-
-    ```
-    int a;
-    shortint b;
-    a = b;  // generates an implicit cast from shortint to int
-    ```
-
-    Or explicitly by the user through a type, sign, or const cast expression:
-
-    ```
-    byte'(a)
-    unsigned'(a)
-    signed'(a)
-    42'(a)
-    ```
-
-    See IEEE 1800-2017 § 6.24 "Casting".
-  }];
-  let arguments = (ins AnyType:$input);
-  let results = (outs AnyType:$result);
-  let assemblyFormat = [{
-    $input attr-dict `:` type($input) `->` type($result)
-  }];
-  let hasFolder = 1;
-}
 
 def PackedToSBVOp : MooreOp<"packed_to_sbv", [
   Pure,
@@ -709,6 +964,12 @@ def LogicToIntOp : MooreOp<"logic_to_int", [
     "input", "result", "cast<IntType>($_self).getTwoValued()">
 ]> {
   let summary = "Convert a four-valued to a two-valued integer";
+  let description = [{
+    Casts a four-valued Moore integer to a two-valued Moore integer, keeping
+    `0` or `1` bits and casting unknown bits (`z` or `x`) to 0 (see IEEE
+    1800-2023 § 6.11.2 "2-state (two-value) and 4-state (four-value) data
+    types").
+  }];
   let arguments = (ins FourValuedIntType:$input);
   let results = (outs TwoValuedIntType:$result);
   let assemblyFormat = [{
@@ -731,13 +992,35 @@ def IntToLogicOp : MooreOp<"int_to_logic", [
   let hasFolder = 1;
 }
 
-def ToBuiltinBoolOp : MooreOp<"to_builtin_bool", [Pure]> {
-  let summary = "Convert a `!moore.l1` or `!moore.i1` to a builtin `i1`";
+def ToBuiltinIntOp : MooreOp<"to_builtin_int", [Pure,
+  TypesMatchWith<"result is builtin integer matching input type",
+    "input", "result", [{
+    IntegerType::get($_self.getContext(), cast<IntType>($_self).getWidth())
+  }]>
+]> {  let summary = "Convert a `!moore.i<n>` to a builtin `i<n>`";
   let description = [{
-    Maps `X` and `Z` to 0, and passes through 1 and 0 unchanged.
+    Casts from a two-valued Moore integer to a builtin integer.
   }];
-  let arguments = (ins AnySingleBitType:$input);
-  let results = (outs I1:$result);
+  let arguments = (ins TwoValuedIntType:$input);
+  let results = (outs AnyInteger:$result);
+  let assemblyFormat = [{
+    $input attr-dict `:` type($input)
+  }];
+}
+
+def FromBuiltinIntOp : MooreOp<"from_builtin_int", [Pure,
+  TypesMatchWith<"result is Moore integer matching input type",
+    "input", "result", [{
+    moore::IntType::get($_self.getContext(),
+      cast<IntegerType>($_self).getIntOrFloatBitWidth(),
+        Domain::TwoValued)
+  }]>
+]> {  let summary = "Convert a builtin `i<n>` to a `!moore.i<n>`";
+  let description = [{
+    Casts from a builtin integer to a two-valued Moore integer.
+  }];
+  let arguments = (ins AnyInteger:$input);
+  let results = (outs TwoValuedIntType:$result);
   let assemblyFormat = [{
     $input attr-dict `:` type($input)
   }];
@@ -1240,6 +1523,26 @@ def UArrayCmpOp : MooreOp<"uarray_cmp", [
   }];  
 }
 
+def QueueCmpOp : MooreOp<"queue.cmp", [
+  Pure,
+  Commutative,
+  SameTypeOperands,
+]> {
+  let description = [{
+    Performs an elementwise comparison of two queues. This is the equivalent
+    of the op above, but for queues. (which are just resizeable unpacked arrays)
+  }];
+  let arguments = (ins 
+    UArrayCmpPredicateAttr:$predicate,
+    QueueType:$lhs,
+    QueueType:$rhs
+  );
+  let results = (outs BitType:$result);
+  let assemblyFormat = [{
+    $predicate $lhs `,` $rhs attr-dict `:` type($lhs)
+  }];  
+}
+
 def StringCmpOp : MooreOp<"string_cmp", [
   Pure,
   SameTypeOperands
@@ -1660,6 +1963,235 @@ def DynExtractRefOp : MooreOp<"dyn_extract_ref", [Pure]> {
 }
 
 //===----------------------------------------------------------------------===//
+// Queue Manipulation
+//===----------------------------------------------------------------------===//
+
+def QueueResizeOp : MooreOp<"queue.resize", [Pure]> {
+  let description = [{
+    Converts between two queues with different bounds, but the same element
+    type.
+    
+    If $result has a smaller bound than the size of $input, elements at the end
+    of the queue will be discarded to ensure it fits within the space provided.
+  }];
+
+  let arguments = (ins QueueType:$input);
+  let results = (outs QueueType:$result);
+  let assemblyFormat = [{
+    $input attr-dict `:` type($input) `->` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def DynQueueExtractOp : MooreOp<"dyn_queue_extract", [Pure,
+  AllTypesMatch<["lowerIdx", "upperIdx"]>]> {
+  let description = [{
+    Extracts the elements of a queue from `lowerIdx` to `upperIdx` inclusive.
+    This creates a new queue, unless a single element is selected, in which
+    case that element is returned directly.
+
+    If either index is out of bounds (or has x/z values), the out of bounds
+    elements will result in a special value as defined by the element type
+    in IEEE 1800-2023 § 7.4.5, Table 7-1.
+  }];
+  let arguments = (ins QueueType:$input, UnpackedType:$lowerIdx,
+    UnpackedType:$upperIdx);
+  let results = (outs UnpackedType:$result);
+  let assemblyFormat = [{
+    $input `from` $lowerIdx `to` $upperIdx attr-dict `:`
+    type($input) `,` type($lowerIdx) `->` type($result)
+  }];
+
+  let hasVerifier = 1;
+}
+
+def DynQueueRefElementOp : MooreOp<"dyn_queue_ref_element", [Pure]> {
+  let description = [{
+    Extracts a reference to the element `index` of `input`.
+
+    If the index is out of bounds (or has x/z values), reading the reference
+    will result in a special value as defined by the element type in
+    IEEE 1800-2023 § 7.4.5, Table 7-1, and writing it has no effect.
+  }];
+  let arguments = (ins RefType:$input, UnpackedType:$index);
+  let results = (outs RefType:$result);
+  let assemblyFormat = [{
+    $input `from` $index attr-dict `:`
+    type($input) `,` type($index) `->` type($result)
+  }];
+}
+
+def QueueSetOp : MooreOp<"queue.set", [
+    TypesMatchWith<"queue and item types must match",
+    "queue", "item",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Overwrite an element at a position within a queue.";
+  let description = [{
+    This op allows the element at an index within a queue to be overwritten
+    with some new value.
+    
+    If the index is out of bounds for the queue, it does nothing and a warning
+    is generated, unless the index is equal to the length of the queue,
+    in which case this operation adds $item to the end of the queue.
+  }];
+  let arguments = (ins QueueRefType:$queue, TwoValuedI32:$index,
+    UnpackedType:$item);
+  let results = (outs);
+  let assemblyFormat = [{
+    $queue `[` $index `]` `=` $item attr-dict `:` type($queue)
+  }];
+}
+
+def QueueFromUnpackedArrayOp : MooreOp<"queue.from_unpacked_array", [Pure]> {
+  let description = [{
+    Creates a queue containing the elements of the given unpacked array.
+
+    The queue and unpacked array must have the same element type.
+
+    If the queue type has bounds, any elements outside the bounds will be
+    discarded.
+  }];
+
+  let arguments = (ins UnpackedArrayType:$input);
+  let results = (outs QueueType:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` type($input) `->` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def QueueConcatOp : MooreOp<"queue.concat", [Pure]> {
+  let summary = "Concatenate queues";
+  let description = [{
+    Concatenates an arbitrary number of queues into one larger queue.
+    The queues are joined from left to right.
+
+    All queues must have the same element type, but the bounds may differ.
+
+    If the total length of the inputs doesn't fit into the queue bound of
+    $result, then the excess elements are discarded at the end of the queue.
+  }];
+  let arguments = (ins Variadic<QueueType>:$inputs);
+  let results = (outs QueueType:$result);
+  let assemblyFormat = [{
+    ` ` `(` $inputs `)` attr-dict `:` `(` type($inputs) `)` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def QueueInsertOp : MooreOp<"queue.insert", [
+    TypesMatchWith<"queue and item types must match",
+    "queue", "item",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Insert an element at an arbitrary position within a queue";
+  let description = [{
+      See IEEE 1800-2023 § 7.10.2.2 "Insert()"
+  }];
+  let arguments = (ins QueueRefType:$queue, TwoValuedI32:$index,
+    UnpackedType:$item);
+  let results = (outs);
+  let assemblyFormat = [{
+    $item `into` $queue `at` $index attr-dict `:` type($queue)
+  }];
+}
+
+def QueueDeleteOp : MooreOp<"queue.delete"> {
+  let summary = "Delete an element from an arbitrary position within a queue";
+  let description = [{
+      See IEEE 1800-2023 § 7.10.2.3 "Delete()", specifically the case where an
+      index parameter is supplied.
+  }];
+  let arguments = (ins QueueRefType:$queue, TwoValuedI32:$index);
+  let results = (outs);
+  let assemblyFormat = [{
+    `index` $index `of` $queue attr-dict `:` type($queue)
+  }];
+}
+
+def QueueClearOp : MooreOp<"queue.clear"> {
+  let summary = "Clear all elements from the given queue";
+  let description = [{
+      See IEEE 1800-2023 § 7.10.2.3 "Delete()", the case where no index is
+      supplied.
+  }];
+
+  let arguments = (ins QueueRefType:$queue);
+  let results = (outs);
+  let assemblyFormat = [{
+    $queue attr-dict `:` type($queue)
+  }];
+}
+
+def QueuePushBackOp : MooreOp<"push_back", [
+    TypesMatchWith<"queue and element types must match",
+    "queue", "element",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Push an element to the back of a queue";
+  let description = [{
+    See IEEE 1800-2023 § 7.10.2.7 "Push_back()"
+  }];
+  let arguments = (ins QueueRefType:$queue, UnpackedType:$element);
+  let results = (outs);
+  let assemblyFormat = [{
+    $element `into` $queue attr-dict `:` type($queue)
+  }];
+}
+
+def QueuePushFrontOp : MooreOp<"push_front", [
+    TypesMatchWith<"queue and element types must match",
+    "queue", "element",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Push an element to the front of a queue";
+  let description = [{
+    See IEEE 1800-2023 § 7.10.2.6 "Push_front()"
+  }];
+  let arguments = (ins QueueRefType:$queue, UnpackedType:$element);
+  let results = (outs);
+  let assemblyFormat = [{
+    $element `into` $queue attr-dict `:` type($queue)
+  }];
+}
+
+
+def QueuePopBackOp : MooreOp<"pop_back", [
+    TypesMatchWith<"queue and element types must match",
+    "queue", "result",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Return and remove an element from the back of a queue";
+  let description = [{
+    See IEEE 1800-2023 § 7.10.2.4 "Pop_back()"
+  }];
+  let arguments = (ins QueueRefType:$queue);
+  let results = (outs UnpackedType:$result);
+  let assemblyFormat = [{
+    `from` $queue attr-dict `:` type($queue)
+  }];
+}
+
+def QueuePopFrontOp : MooreOp<"pop_front", [
+    TypesMatchWith<"queue and element types must match",
+    "queue", "result",
+    "cast<QueueType>(cast<RefType>($_self).getNestedType()).getElementType()">
+    ]> {
+  let summary = "Return and remove an element from the front of a queue";
+  let description = [{
+    See IEEE 1800-2023 § 7.10.2.5 "Pop_front()"
+  }];
+  let arguments = (ins QueueRefType:$queue);
+  let results = (outs UnpackedType:$result);
+  let assemblyFormat = [{
+    `from` $queue attr-dict `:` type($queue)
+  }];
+}
+
+
+//===----------------------------------------------------------------------===//
 // Array Manipulation
 //===----------------------------------------------------------------------===//
 
@@ -1671,6 +2203,258 @@ def ArrayCreateOp : MooreOp<"array_create", [Pure, SameTypeOperands]> {
     $elements attr-dict `:` type($elements) `->` type($result)
   }];
   let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Associative Array Manipulation
+//===----------------------------------------------------------------------===//
+
+def AssocArrayExtractOp : MooreOp<"assoc_array_extract", [Pure,
+    TypesMatchWith<"input's element type must match result type",
+    "input", "result", "cast<AssocArrayType>($_self).getElementType()">,
+    TypesMatchWith<"associative array index and given index must match",
+    "input", "index", "cast<AssocArrayType>($_self).getIndexType()">]> {
+  let description = [{
+    Extracts an element from an associative array.
+  }];
+  let arguments = (ins AssocArrayType:$input, UnpackedType:$index);
+  let results = (outs UnpackedType:$result);
+  let assemblyFormat = [{
+    $input `[` $index `]` attr-dict `:` type($input)
+  }];
+}
+
+def AssocArrayExtractRefOp : MooreOp<"assoc_array_extract_ref", 
+    [TypesMatchWith<"input reference and result reference types must match",
+    "input", "result", "RefType::get(cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getElementType())">,
+    TypesMatchWith<"associative array index and given index must match",
+    "input", "index", "cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType()">]> {
+  let description = [{
+  Extracts the reference to an element from an associative array.
+  }];
+  let arguments = (ins RefType:$input, UnpackedType:$index);
+  let results = (outs RefType:$result);
+  let assemblyFormat = [{
+    $input `[` $index `]` attr-dict `:`
+    type($input)
+  }];
+}
+
+def AssocArraySetOp : MooreOp<"assoc_array.set", [
+    TypesMatchWith<"element type of associative array and given value must match",
+    "assoc_array", "value",
+    "cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getElementType()">,
+    TypesMatchWith<"associative array index and given index must match",
+    "assoc_array", "index",
+    "cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType()">]> {
+  let summary = "Overwrite (or insert) the element at a given index in an "
+                "associative array";
+  let description = [{
+    See IEEE 1800-2017 § 7.8.7 "Allocating associative array elements".
+    Writes $value at $index in the associative array, creating the entry
+    if it did not already exist.
+    This op is produced by the `SimplifyRefs` pass folding an
+    `assoc_array_extract_ref` immediately consumed by a blocking assignment;
+    ImportVerilog never emits it directly.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, UnpackedType:$index,
+    UnpackedType:$value);
+  let results = (outs);
+  let assemblyFormat = [{
+    $assoc_array `[` $index `]` `=` $value attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayDeleteOp : MooreOp<"assoc_array.delete", 
+    [TypesMatchWith<"associative array index and given index must match",
+    "assoc_array", "index", "cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType()">]> {
+  let summary = "Delete the index and element within the associative array";
+  let description = [{
+      See IEEE 1800-2023 § 7.9.2 "Delete()"
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, UnpackedType:$index);
+  let results = (outs);
+  let assemblyFormat = [{
+    `index` $index `from` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayClearOp : MooreOp<"assoc_array.clear"> {
+  let summary = "Clear all elements from the given associative array";
+  let description = [{
+      See IEEE 1800-2023 § 7.9.2 "Delete()", the case where no index is supplied.
+  }];
+
+  let arguments = (ins AssocArrayRefType:$assoc_array);
+  let results = (outs);
+  let assemblyFormat = [{
+    $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArraySizeOp : MooreOp<"assoc_array.size"> {
+  let summary = "Return the number of elements in an associative array";
+  let description = [{
+    See IEEE 1800-2023 § 7.9.1 "Size()". Returns the number of elements in an associative array.
+    According to spec the returned size fits an `int`.
+  }];
+
+  let arguments = (ins AssocArrayRefType:$assoc_array);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = "$assoc_array `:` type($assoc_array) attr-dict";
+}
+
+
+def AssocArrayExistsOp : MooreOp<"assoc_array.exists", 
+    [TypesMatchWith<"associative array index and given index must match",
+    "assoc_array", "index", "cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType()">]> {
+  let summary = "Check if an element exists at a given index in an associative array";
+  let description = [{
+    See IEEE 1800-2023 § 7.9.3 "Size()". Returns 1 if the element exists at the given index
+    in the given associative array, otherwise return 0.
+    According to spec the returned size fits an `int`.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, UnpackedType:$index);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    $index `in` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayFirstOp : MooreOp<"assoc_array.first", 
+    [TypesMatchWith<"associative array index type and given index type must match",
+    "assoc_array", "index",
+    "RefType::get(cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType())">]> {
+  let summary = [{Assigns to the given index variable the 
+    value of the first index in the associative array}];
+  let description = [{
+    See IEEE 1800-2023 § 7.9.4 "First()". Assigns to the given index variable
+    the value of the first index in the associative array. 
+    Returns 0 if the associative array is empty, 
+    otherwise return 1.
+    According to spec the returned size fits an `int`.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, RefType:$index);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    `to` $index `from` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayLastOp : MooreOp<"assoc_array.last", 
+    [TypesMatchWith<"associative array index type and given index type must match",
+    "assoc_array", "index",
+    "RefType::get(cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType())">]> {
+  let summary = [{Assigns to the given index variable the 
+    value of the last index in the associative array}];
+  let description = [{
+    See IEEE 1800-2023 § 7.9.5 "Last()". Assigns to the given index variable
+    the value of the last index in the associative array. 
+    Returns 0 if the associative array is empty,
+    otherwise return 1.
+    According to spec the returned size fits an `int`.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, RefType:$index);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    `to` $index `from` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayNextOp : MooreOp<"assoc_array.next", 
+    [TypesMatchWith<"associative array index type and given index type must match",
+    "assoc_array", "index",
+    "RefType::get(cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType())">]> {
+  let summary = [{Assigns to the given index variable the
+    value of the next index in the associative array}];
+  let description = [{
+    See IEEE 1800-2023 § 7.9.6 "Next()". Assigns to the given index variable
+    the value of the next index in the associative array. 
+    Returns 1 if there is a next index in the associative array,
+    otherwise returns 0.
+    According to spec the returned size fits an `int`.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, RefType:$index);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    `to` $index `from` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+def AssocArrayPrevOp : MooreOp<"assoc_array.prev", 
+    [TypesMatchWith<"associative array index type and given index type must match",
+    "assoc_array", "index",
+    "RefType::get(cast<AssocArrayType>(cast<RefType>($_self).getNestedType()).getIndexType())">]> {
+  let summary = [{Assigns to the given index variable the
+    value of the previous index in the associative array}];
+  let description = [{
+    See IEEE 1800-2023 § 7.9.7 "Prev()". Assigns to the given index variable 
+    the value of the previous index in the associative array. 
+    Returns 1 if there is a previous index in the associative array,
+    otherwise returns 0.
+    According to spec the returned size fits an `int`.
+  }];
+  let arguments = (ins AssocArrayRefType:$assoc_array, RefType:$index);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    `to` $index `from` $assoc_array attr-dict `:` type($assoc_array)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// Dynamic Array Manipulation
+//===----------------------------------------------------------------------===//
+
+def OpenUArrayCreateOp: MooreOp<"open_uarray_create"> {
+  let summary = "Create an open uarray given a type and size";
+  let description = [{
+      See IEEE 1800-2023 § 7.5.1 "New[]"
+  }];
+  let arguments = (ins SimpleBitVectorType:$initialSize);
+  let results = (outs OpenUnpackedArrayType:$result);
+  let assemblyFormat = [{
+    $initialSize attr-dict `:` type($initialSize) `->` type($result)
+  }];
+}
+
+def OpenUArraySizeOp: MooreOp<"open_uarray_size"> {
+  let summary = "Fetch the size of a given open uarray";
+  let description = [{
+      See IEEE 1800-2023 § 7.5.2 "Size()"
+  }];
+  let arguments = (ins OpenUnpackedArrayType:$arr);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = [{
+    $arr attr-dict `:` type($arr)
+  }]; 
+}
+
+def OpenUArrayDeleteOp: MooreOp<"open_uarray_delete"> {
+  let summary = "Delete a given open uarray";
+  let description = [{
+      See IEEE 1800-2023 § 7.5.3 "Delete()"
+  }];
+  let arguments = (ins OpenUnpackedArrayType:$arr);
+  let results = (outs VoidType);
+  let assemblyFormat = [{
+    $arr attr-dict `:` type($arr)
+  }];
+}
+
+def OpenUArrayFromUnpackedArrayOp: MooreOp<"open_uarray_from_uarray", 
+[Pure, TypesMatchWith<"input's elements type must match the result's elements type", "input",
+ "output", "OpenUnpackedArrayType::get($_self.getContext(), cast<UnpackedArrayType>($_self).getElementType())">]>{
+  let summary = "Create an open unpacked array from a fixed-size unpacked array";
+
+  let description = [{
+    Converts a fixed-size unpacked array into an open (dynamic) unpacked array.
+  }];
+  let arguments = (ins UnpackedArrayType:$input);
+  let results = (outs OpenUnpackedArrayType:$output);
+  
+  let assemblyFormat = [{
+    $input attr-dict `:` type($input) `->` type($output)
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -1898,8 +2682,8 @@ def DeferAssertAttr : I32EnumAttr<
   let cppNamespace = "circt::moore";
 }
 
-class ImmediateAssertOp<string mnemonic, list<Trait> traits = []> : 
-    MooreOp<mnemonic, traits # [HasParent<"ProcedureOp">]>{
+class ImmediateAssertOp<string mnemonic, list<Trait> traits = []> :
+    MooreOp<mnemonic, traits # [ParentOneOf<["ProcedureOp", "::mlir::func::FuncOp"]>]>{
   let arguments = (ins
     DeferAssertAttr:$defer,
     AnySingleBitType:$cond,
@@ -2070,6 +2854,260 @@ def FormatStringOp : MooreOp<"fmt.string", [Pure]> {
   }];
 }
 
+def FormatHierPathOp : MooreOp<"fmt.hier_path", [Pure]> {
+  let summary = "Hierarchical path format specifier";
+  let description = [{
+    Format string fragment that resolves to the hierarchical path of the module
+    instance containing this operation when printed. This corresponds to the
+    `%m` (or `%M` with escaped special characters) format specifier in
+    SystemVerilog.
+
+    See IEEE 1800-2017 § 21.2.1.6 "Hierarchical name format".
+
+    The `useEscapes` attribute distinguishes between `%m` (false) and `%M`
+    (true). When true, special characters in the path should be escaped.
+  }];
+  let arguments = (ins UnitAttr:$useEscapes);
+  let results = (outs FormatStringType:$result);
+  let assemblyFormat = "(`escaped` $useEscapes^)? attr-dict";
+}
+
+def FormatCharOp : MooreOp<"fmt.char", [Pure]> {
+  let summary = "Display in ASCII character format";
+  let description = [{
+    Format string fragment that formats the given integer value as a single
+    ASCII character. This corresponds to the `%c` (or `%C`) format specifier
+    in SystemVerilog.
+
+    See IEEE 1800-2017 § 21.2.1.2 "Format specifications".
+  }];
+  let arguments = (ins IntType:$value);
+  let results = (outs FormatStringType:$result);
+  let assemblyFormat = "$value `:` type($value) attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Scan String Operations
+//===----------------------------------------------------------------------===//
+
+def ScanBeginFScanFOp : MooreOp<"scan.begin_fscanf"> {
+  let summary = "Begin a $fscanf scan operation";
+  let description = [{
+    Opens a consuming scan chain that reads from the given channel.
+    The returned cursor is threaded through subsequent `moore.scan.*`
+    operations and closed with `moore.scan.end` to obtain the match count.
+
+    See IEEE 1800-2017 § 21.3.4.3 "Reading formatted data".
+  }];
+  let arguments = (ins TwoValuedI32:$channel);
+  let results = (outs ScanStringType:$cursor);
+  let assemblyFormat = "$channel attr-dict";
+}
+
+def ScanBeginSScanFOp : MooreOp<"scan.begin_sscanf"> {
+  let summary = "Begin a $sscanf scan operation";
+  let description = [{
+    Opens a consuming scan chain over the input `string`. The returned cursor
+    is threaded through subsequent `moore.scan.*` operations and closed with
+    `moore.scan.end` to obtain the match count.
+
+    See IEEE 1800-2017 § 21.3.4.3 "Reading formatted data".
+  }];
+  let arguments = (ins StringType:$string);
+  let results = (outs ScanStringType:$cursor);
+  let assemblyFormat = "$string attr-dict";
+}
+
+def ScanEndOp : MooreOp<"scan.end"> {
+  let summary = "Finalize a scan chain and return the match count";
+  let description = [{
+    Closes a consuming scan chain and returns the number of successfully
+    matched and assigned items. Returns -1 on EOF before the first match.
+  }];
+  let arguments = (ins ScanStringType:$cursor);
+  let results = (outs TwoValuedI32:$count);
+  let assemblyFormat = "$cursor attr-dict";
+}
+
+def ScanLiteralOp : MooreOp<"scan.literal", [Pure]> {
+  let summary = "Match a literal string in the scan input";
+  let description = [{
+    Matches the given literal text. If the input does not match, the scan
+    operation fails and no input is consumed.
+
+    See IEEE 1800-2017 § 21.3.4.3 "Reading formatted data".
+  }];
+  let arguments = (ins ScanStringType:$input, StrAttr:$literal);
+  let results = (outs ScanStringType:$remaining);
+  let assemblyFormat = "$input $literal attr-dict";
+}
+
+def ScanIntOp : MooreOp<"scan.int", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan an integer value from input";
+  let description = [{
+    Reads an integer according to the given format
+    (binary, octal, decimal, or hexadecimal).
+    maxWidth limits the number of input characters consumed.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (b, o, d, h, x).
+  }];
+  let arguments = (ins
+    ScanStringType:$input,
+    IntFormatAttr:$format,
+    OptionalAttr<I32Attr>:$maxWidth
+  );
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<AnyInteger>:$value,
+    Optional<BitType>:$matched
+  );
+  let assemblyFormat = [{
+    $input $format (`width` $maxWidth^)? attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanRealOp : MooreOp<"scan.real", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan a floating-point value from input";
+  let description = [{
+    Reads a floating-point number (f, e, g specifiers).
+    maxWidth limits the number of input characters consumed.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (f, e, g).
+  }];
+  let arguments = (ins
+    ScanStringType:$input,
+    OptionalAttr<I32Attr>:$maxWidth
+  );
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<RealType>:$value,
+    Optional<BitType>:$matched
+);
+  let assemblyFormat = [{
+    $input (`width` $maxWidth^)? attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanTimeOp : MooreOp<"scan.time", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan a timescale-adjusted floating-point value from input";
+  let description = [{
+    Reads a floating-point number and scales it according to the current
+    timescale and $timeformat settings (%t specifier).
+    maxWidth limits the number of input characters consumed.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (t).
+  }];
+  let arguments = (ins
+    ScanStringType:$input,
+    OptionalAttr<I32Attr>:$maxWidth
+  );
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<TimeType>:$value,
+    Optional<BitType>:$matched
+  );
+  let assemblyFormat = [{
+    $input (`width` $maxWidth^)? attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanCharOp : MooreOp<"scan.char", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan a single character from input";
+  let description = [{
+    Reads a single 8-bit ASCII character from the input stream (%c specifier).
+    Unlike other specifiers, leading whitespace is NOT skipped.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (c).
+  }];
+  let arguments = (ins ScanStringType:$input);
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<AnyInteger>:$value,
+    Optional<BitType>:$matched
+  );
+  let assemblyFormat = [{
+    $input attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanStrOp : MooreOp<"scan.str", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan a whitespace-delimited string from input";
+  let description = [{
+    Reads a sequence of non-whitespace characters (%s specifier) and write
+    it to value.
+    maxWidth limits the number of characters consumed.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (s).
+  }];
+  let arguments = (ins
+    ScanStringType:$input,
+    OptionalAttr<I32Attr>:$maxWidth
+  );
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<StringType>:$value,
+    Optional<BitType>:$matched
+  );
+  let assemblyFormat = [{
+    $input (`width` $maxWidth^)? attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanUnformattedOp : MooreOp<"scan.unformatted", [Pure, SameVariadicResultSize]> {
+  let summary = "Scan unformatted binary data from input";
+  let description = [{
+    Reads raw binary data from the input stream.
+    %u reads 2-value binary data; %z reads 4-value (x/z-preserving) data.
+    The fourValue attribute distinguishes the two.
+    If the value/matched results are omitted, the field is consumed but
+    not stored (%* modifier).
+    Matched indicates whether a value was successfully scanned.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (u, z).
+  }];
+  let arguments = (ins
+    ScanStringType:$input,
+    UnitAttr:$fourValue
+  );
+  let results = (outs
+    ScanStringType:$remaining,
+    Optional<AnyInteger>:$value,
+    Optional<BitType>:$matched
+  );
+  let assemblyFormat = [{
+    $input (`four_value` $fourValue^)? attr-dict (`:` type($value)^ `,` type($matched))?
+  }];
+}
+
+def ScanHierPathMatchOp : MooreOp<"scan.hier_path_match", [Pure]> {
+  let summary = "Match the current hierarchical path in the scan input";
+  let description = [{
+    Matches the current hierarchical scope path in the input stream (%m
+    specifier). Does not consume a destination argument and does not
+    store any value.
+
+    See IEEE 1800-2017 § 21.3.4.3, Table 21-8 (m).
+  }];
+  let arguments = (ins ScanStringType:$input);
+  let results = (outs ScanStringType:$remaining);
+  let assemblyFormat = "$input attr-dict";
+}
+
 //===----------------------------------------------------------------------===//
 // Builtin System Tasks and Functions
 //===----------------------------------------------------------------------===//
@@ -2150,39 +3188,32 @@ def BitstoshortrealBIOp : Builtin<"bitstoshortreal"> {
 // True-Random and Pseudo-Random Generators
 //===----------------------------------------------------------------------===//
 
-def RandomBIOp : Builtin<"random"> {
-  let summary = "Generate a true random signed integer (optionally seeded)";
+def UrandomRangeBIOp : Builtin<"urandom_range"> {
+  let summary = "Generate a pseudo-random integer within a range";
   let description = [{
-    Corresponds to the `$random` system function. Returns a 32-bit
-    true random integer. The seed is optional; when provided, it initializes
-    the generator. If not provided, treat it as 0 in semantics/lowering.
+    Returns a pseudo-random 32-bit integer in the range [minval, maxval]. This
+    is the unified primitive for all SystemVerilog random number generation:
 
-    `$random` is largely considered to be deprecated since it leads to
-    non-reproducible simulation results. Consider using `$urandom` instead.
+    - `$random` maps to `urandom_range(0, 2^31-1)` (signedness is a
+      reinterpretation of the result, not a property of the random value)
+    - `$urandom` maps to `urandom_range(0, 2^32-1)`
+    - `$urandom_range(max)` maps to `urandom_range(0, max)`
+    - `$urandom_range(max, min)` maps to `urandom_range(min, max)`
 
-    See IEEE 1800-2023 § 20.14 "Probablistic distribution functions".
+    The optional `seed` is an inout reference to a 32-bit integer that the
+    random number generator reads and mutates. When not provided, the generator
+    uses an internal seed.
+
+    See IEEE 1800-2017 § 18.13 "Random number system functions and methods".
   }];
 
-  // Optional positional attribute for the seed
-  let arguments = (ins Optional<TwoValuedI32>:$seed);
+  let arguments = (ins
+    TwoValuedI32:$minval,
+    TwoValuedI32:$maxval,
+    Optional<TwoValuedI32RefType>:$seed
+  );
   let results = (outs TwoValuedI32:$result);
-  let assemblyFormat = "($seed^)? attr-dict";
-}
-
-def UrandomBIOp : Builtin<"urandom"> {
-  let summary = "Generate a pseudo-random unsigned integer (optionally seeded)";
-  let description = [{
-    Corresponds to the `$urandom` system function. Returns a 32-bit
-    pseudo-random integer. The seed is optional; when provided, it initializes
-    the generator. If not provided, treat it as 0 in semantics/lowering.
-
-    See IEEE 1800-2023 § 18.13 "Random number system functions and methods".
-  }];
-
-  // Optional positional attribute for the seed
-  let arguments = (ins Optional<TwoValuedI32>:$seed);
-  let results = (outs TwoValuedI32:$result);
-  let assemblyFormat = "($seed^)? attr-dict";
+  let assemblyFormat = "$minval `,` $maxval (`,` $seed^)? attr-dict";
 }
 
 //===----------------------------------------------------------------------===//
@@ -2307,6 +3338,165 @@ def SeverityBIOp : Builtin<"severity"> {
 }
 
 //===----------------------------------------------------------------------===//
+// Files Builtins
+//===----------------------------------------------------------------------===//
+
+// File open modes corresponding to the mode string argument of the `$fopen`
+
+def FOpenModeRead : I32EnumAttrCase<"Read", 0, "r">;
+def FOpenModeWrite : I32EnumAttrCase<"Write", 1, "w">;
+def FOpenModeAppend : I32EnumAttrCase<"Append", 2, "a">;
+def FOpenModeReadUpdate : I32EnumAttrCase<"ReadUpdate", 3, "r_update">;
+def FOpenModeWriteUpdate : I32EnumAttrCase<"WriteUpdate", 4, "w_update">;
+def FOpenModeAppendUpdate : I32EnumAttrCase<"AppendUpdate", 5, "a_update">;
+
+def FOpenModeAttr : I32EnumAttr<"FOpenMode",
+    "File open mode",
+    [FOpenModeRead, FOpenModeWrite, FOpenModeAppend,
+     FOpenModeReadUpdate, FOpenModeWriteUpdate, FOpenModeAppendUpdate]> {
+  let cppNamespace = "circt::moore";
+}
+
+def FOpenBIOp : Builtin<"fopen"> {
+  let summary = "Open a file";
+  let description = [{
+    Open a file and returns a file descriptor. If only the filename is provided,
+    opens the file and returns a multi-channel descriptor (MCD).
+    If the optional mode argument is also provided (e.g., "r", "w", "a"),
+    opens the file in the specified mode and returns a file descriptor (fd).
+    This corresponds to the `$fopen` system function.
+
+    See IEEE 1800-2017 § 21.3.1 "Opening and closing files".
+  }];
+  let arguments = (ins StringType:$filename, OptionalAttr<FOpenModeAttr>:$mode);
+  let results = (outs TwoValuedI32:$fd);
+  let assemblyFormat = "$filename (`mode` `=` $mode^)? attr-dict";
+}
+
+def FCloseBIOp : Builtin<"fclose"> {
+  let summary = "Close a file";
+  let description = [{
+    Closes a file given its descriptor. This corresponds to the `$fclose`
+    system task.
+
+    See IEEE 1800-2017 § 21.3.1 "Opening and closing files".
+  }];
+  let arguments = (ins TwoValuedI32:$fd);
+  let results = (outs);
+  let assemblyFormat = "$fd attr-dict";
+}
+
+def MooreMemBaseBin : I32EnumAttrCase<"Binary", 0, "bin">;
+def MooreMemBaseHex : I32EnumAttrCase<"Hex", 1, "hex">;
+def MooreMemBaseAttr : I32EnumAttr<"MemBase",
+    "encoding base for $readmem[bh]",
+    [MooreMemBaseBin, MooreMemBaseHex]> {
+  let cppNamespace = "circt::moore";
+}
+
+def ReadMemBIOp : Builtin<"readmem", [AttrSizedOperandSegments]> {
+  let summary = "Load a memory array from a file";
+  let description = [{
+    Loads data from a file into an unpacked array or queue using binary
+    or hexadecimal encoding. This corresponds to the
+    `$readmemb` / `$readmemh` system tasks.
+
+    `dimLows` and `dimDescending` record the declared low bound and
+    direction of every unpacked dimension (outermost first), which the
+    Moore array types do not carry. `sliceLeft`/`sliceRight` narrow the
+    addressable window of the highest dimension when the memory argument
+    uses slice syntax. When `enumValues` is present, loaded words are
+    checked against the enumeration's value set and the load stops with
+    an error on the first mismatch. Since the core dialects are
+    two-state, `x` and `z` digits load as 0 even for four-state elements.
+
+    See IEEE 1800-2017 § 21.4 "Loading memory array data from a file".
+  }];
+  let arguments = (ins
+    StringType:$filename,
+    AnyType:$dest,
+    MooreMemBaseAttr:$base,
+    Optional<TwoValuedI32>:$startAddr,
+    Optional<TwoValuedI32>:$finishAddr,
+    Optional<TwoValuedI32>:$sliceLeft,
+    Optional<TwoValuedI32>:$sliceRight,
+    DenseI64ArrayAttr:$dimLows,
+    DenseBoolArrayAttr:$dimDescending,
+    OptionalAttr<DenseI64ArrayAttr>:$enumValues
+  );
+  let results = (outs);
+  let assemblyFormat = [{
+    $base $filename `,` $dest
+    (`start` `=` $startAddr^)? (`finish` `=` $finishAddr^)?
+    (`slice` `` `[` $sliceLeft^ `,` $sliceRight `]`)?
+    attr-dict `:` type($dest)
+  }];
+  let hasVerifier = 1;
+}
+
+def FFlushBIOp : Builtin<"fflush"> {
+  let summary = "Flush a descriptor's output buffer";
+  let description = [{
+    Flushes the output buffer of the specified file(s).
+    This corresponds to the `$fflush` system task. If a file descriptor is provided,
+    writes any buffered output to the file associated with that descriptor.
+    If the descriptor is a multi-channel descriptor, all associated files are flushed.
+    If invoked with no arguments, flushes all open files.
+
+    See IEEE 1800-2017 § 21.3.6 "Flushing output".
+  }];
+  let arguments = (ins Optional<TwoValuedI32>:$fd);
+  let results = (outs);
+  let assemblyFormat = "($fd^)? attr-dict";
+}
+
+def FDisplayBIOp : Builtin<"fdisplay"> {
+  let summary = "Print a text message to a file";
+  let description = [{
+    Prints the given format string to the file corresponding to the given
+    descriptor. This corresponds to the `$fdisplay` and `$fwrite` system tasks.
+    Message formatting is handled by `moore.fmt.*` ops.
+
+    See IEEE 1800-2017 § 21.3.2 "File output system tasks".
+  }];
+  let arguments = (ins TwoValuedI32:$fd, FormatStringType:$message);
+  let assemblyFormat = "$fd `,` $message attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Command Line Input System Functions
+//===----------------------------------------------------------------------===//
+
+def PlusArgsTestBIOp : Builtin<"plusargs_test"> {
+  let summary = "Test for the presence of a command-line plusarg";
+  let description = [{
+    Returns true if a command-line plus-argument matching the given format
+    string was supplied to the simulation. This corresponds to the
+    `$test$plusargs` system function.
+
+    See IEEE 1800-2017 § 21.6 "Command line input".
+  }];
+  let arguments = (ins StrAttr:$formatString);
+  let results = (outs BitType:$found);
+  let assemblyFormat = "$formatString attr-dict `:` type($found)";
+}
+
+def PlusArgsValueBIOp : Builtin<"plusargs_value"> {
+  let summary = "Read the value of a command-line plusarg";
+  let description = [{
+    Returns true if a command-line plus-argument matching the given format
+    string was supplied to the simulation, and parses the argument's value into
+    `result`. This corresponds to the `$value$plusargs` system function.
+
+    See IEEE 1800-2017 § 21.6 "Command line input".
+  }];
+  let arguments = (ins StrAttr:$formatString);
+  let results = (outs BitType:$found, UnpackedType:$result);
+  let assemblyFormat =
+      "$formatString attr-dict `:` type($found) `,` type($result)";
+}
+
+//===----------------------------------------------------------------------===//
 // Math Builtins
 //===----------------------------------------------------------------------===//
 
@@ -2322,6 +3512,22 @@ class RealMathFunc<string mnemonic, list<Trait> traits = []> :
   let arguments = (ins RealF64:$value);
   let results = (outs RealF64:$result);
   let assemblyFormat = "$value attr-dict `:` type($value)";
+}
+
+class RealMathFuncTwoIn<string mnemonic, list<Trait> traits = []> :
+    Builtin<mnemonic, traits # [SameOperandsAndResultType]> {
+  let description = [{
+    The system real math functions shall accept two real value arguments and return
+    a real result type. Their behavior shall match the equivalent C language
+    standard math library function indicated.
+
+    See IEEE 1800-2017 § 20.8.2 "Real math functions".
+   }];
+  let arguments = (ins RealType:$lhs, RealType:$rhs);
+  let results = (outs RealType:$result);
+  let assemblyFormat = [{
+    $lhs `,` $rhs attr-dict `:` type($result)
+  }];
 }
 
 def Clog2BIOp : Builtin<"clog2", [SameOperandsAndResultType]> {
@@ -2358,6 +3564,18 @@ def SqrtBIOp : RealMathFunc<"sqrt"> {
   let summary = "Square root";
 }
 
+def MinBIOp : RealMathFuncTwoIn<"min"> {
+  let summary = "Minimum";
+}
+
+def MaxBIOp : RealMathFuncTwoIn<"max"> {
+  let summary = "Maximum";
+}
+
+def AbsBIOp : RealMathFunc<"abs"> {
+  let summary = "Absolute";
+}
+
 def FloorBIOp : RealMathFunc<"floor"> {
   let summary = "Floor";
 }
@@ -2390,6 +3608,14 @@ def AtanBIOp : RealMathFunc<"atan"> {
   let summary = "Arc-tangent";
 }
 
+def Atan2BIOp : RealMathFuncTwoIn<"atan2"> {
+  let summary = "Arc-tangent of y/x";
+}
+
+def HypotBIOp : RealMathFuncTwoIn<"hypot"> {
+  let summary = "Hypotenusis function ((x^2+y^2)^(1/2))";
+}
+
 def SinhBIOp : RealMathFunc<"sinh"> {
   let summary = "Hyperbolic sine";
 }
@@ -2415,17 +3641,40 @@ def AtanhBIOp : RealMathFunc<"atanh"> {
 }
 
 //===----------------------------------------------------------------------===//
+// Size
+//===----------------------------------------------------------------------===//
+
+def QueueSizeBIOp : Builtin<"size"> {
+  let summary = "Return the number of elements in a queue";
+  let description = [{
+    Corresponds to the `size` system function. Returns the number of items in a queue.
+    According to spec the returned size fits an `int`.
+
+    See IEEE 1800-2023 § 7.10.2.1 "Size()".
+  }];
+
+  // Optional positional attribute for the seed
+  let arguments = (ins QueueType:$queue);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = "$queue `:` type($queue) attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
 // Classes
 //===----------------------------------------------------------------------===//
 
 def ClassPropertyDeclOp
-    : MooreOp<"class.propertydecl", [Symbol, HasParent<"ClassDeclOp">]> {
+    : MooreOp<"class.propertydecl", [SymbolName, SymbolVisibility, Symbol,
+                                     HasParent<"ClassDeclOp">]> {
   let summary = "Declare a class property";
   let description = [{
   Declares a property within a class declaration.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name, TypeAttr:$type);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    TypeAttr:$type);
 
   let results = (outs);
   let assemblyFormat = [{
@@ -2439,11 +3688,14 @@ def ClassPropertyDeclOp
 
 
 def ClassMethodDeclOp
-    : MooreOp<"class.methoddecl", [Symbol, HasParent<"ClassDeclOp">]> {
+    : MooreOp<"class.methoddecl", [SymbolName, SymbolVisibility, Symbol,
+                                    HasParent<"ClassDeclOp">]> {
   let summary = "Declare a class method";
-  let arguments = (ins SymbolNameAttr:$sym_name,
-      TypeAttrOf<FunctionType>:$function_type,
-      OptionalAttr<SymbolRefAttr>:$impl);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    TypeAttrOf<FunctionType>:$function_type,
+    OptionalAttr<SymbolRefAttr>:$impl);
   let results = (outs);
   let assemblyFormat = [{
       $sym_name (`->` $impl^)? `:` $function_type attr-dict
@@ -2451,12 +3703,17 @@ def ClassMethodDeclOp
 }
 
 def ClassDeclOp
-    : MooreOp<"class.classdecl", [Symbol, SymbolTable, IsolatedFromAbove,
-    NoTerminator, SingleBlock]> {
+    : MooreOp<"class.classdecl", [
+      SymbolName, SymbolVisibility, Symbol,
+      SymbolTable, IsolatedFromAbove,
+      NoTerminator, SingleBlock
+    ]> {
   let summary = "Class declaration";
-  let arguments = (ins SymbolNameAttr:$sym_name,
-      OptionalAttr<SymbolRefAttr>:$base,
-      OptionalAttr<SymbolRefArrayAttr>:$implementedInterfaces);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    OptionalAttr<SymbolRefAttr>:$base,
+    OptionalAttr<SymbolRefArrayAttr>:$implementedInterfaces);
   let results = (outs);
   let regions = (region AnyRegion:$body);
   let assemblyFormat = [{
@@ -2578,6 +3835,130 @@ def VTableEntryOp : MooreOp<"vtable_entry", [
   }];
 }
 
+// DPI argument direction enum — models the first-class direction keywords
+// used in DPI-imported function declarations (in, out, inout, return).
+def DPIArgDir_In     : I32EnumAttrCase<"In",     0, "in">;
+def DPIArgDir_Out    : I32EnumAttrCase<"Out",    1, "out">;
+def DPIArgDir_InOut  : I32EnumAttrCase<"InOut",  2, "inout">;
+def DPIArgDir_Return : I32EnumAttrCase<"Return", 3, "return">;
+
+def DPIArgDirection : I32EnumAttr<"DPIArgDirection",
+    "DPI argument direction",
+    [DPIArgDir_In, DPIArgDir_Out, DPIArgDir_InOut, DPIArgDir_Return]> {
+  let cppNamespace = "circt::moore";
+}
+
+def DPIFuncOp : MooreOp<"func.dpi",
+  [IsolatedFromAbove, SymbolName, SymbolVisibility, Symbol, OpAsmOpInterface,
+   DeclareOpInterfaceMethods<FunctionOpInterface,
+     ["cloneTypeWith"]>]> {
+  let summary = "A DPI-imported SystemVerilog function declaration";
+  let description = [{
+    `moore.func.dpi` models a DPI-imported function declaration in Moore IR.
+    Each argument has a direction (`in`, `out`, `inout`, `return`), name, and
+    type. MooreToCore reconstructs a `sim::DPIFunctionType` for lowering to
+    `sim.func.dpi`.
+  }];
+
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    TypeAttrOf<FunctionType>:$function_type,
+    ArrayAttr:$dpi_arg_dirs,
+    ArrayAttr:$dpi_arg_names,
+    OptionalAttr<LocationArrayAttr>:$argument_locs,
+    OptionalAttr<StrAttr>:$verilogName,
+    OptionalAttr<StrAttr>:$sym_visibility
+  );
+  let regions = (region AnyRegion:$body);
+
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+
+  let builders = [
+    OpBuilder<(ins
+      "StringAttr":$sym_name,
+      "ArrayRef<DPIArgInfo>":$dpiArgs,
+      "ArrayAttr":$argumentLocs,
+      "StringAttr":$verilogName
+    )>
+  ];
+
+  let extraClassDeclaration = [{
+    /// Whether a direction is a call operand (input-side).
+    static bool isCallOperandDir(DPIArgDirection dir) {
+      return dir == DPIArgDirection::In || dir == DPIArgDirection::InOut;
+    }
+
+    /// Reconstruct the absolute argument types from the FunctionType and
+    /// stored directions.
+    void getDPIArgTypes(SmallVectorImpl<Type> &argTypes);
+
+    ArrayRef<Type> getArgumentTypes() {
+      return cast<mlir::FunctionType>(getFunctionType()).getInputs();
+    }
+    ArrayRef<Type> getResultTypes() {
+      return cast<mlir::FunctionType>(getFunctionType()).getResults();
+    }
+
+    ::mlir::Region *getCallableRegion() { return nullptr; }
+
+    mlir::ArrayAttr getArgAttrsAttr() { return nullptr; }
+    mlir::ArrayAttr getResAttrsAttr() { return nullptr; }
+    void setArgAttrsAttr(mlir::ArrayAttr args) {}
+    void setResAttrsAttr(mlir::ArrayAttr args) {}
+    mlir::Attribute removeArgAttrsAttr() { return nullptr; }
+    mlir::Attribute removeResAttrsAttr() { return nullptr; }
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// DPI Call
+//===----------------------------------------------------------------------===//
+
+def FuncDPICallOp : MooreOp<"func.dpi.call", [
+  CallOpInterface,
+  DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
+  let summary = "Call a DPI-imported function";
+  let description = [{
+    `moore.func.dpi.call` represents a call to a DPI-C imported function,
+    preserving the DPI intent from ImportVerilog so that downstream
+    MooreToCore lowering emits `sim.func.dpi.call` instead of a plain
+    `func.call`.
+  }];
+
+  let arguments = (ins FlatSymbolRefAttr:$callee,
+                       Variadic<AnyType>:$inputs);
+  let results = (outs Variadic<AnyType>);
+
+  let assemblyFormat = [{
+    $callee `(` $inputs `)` attr-dict `:` functional-type($inputs, results)
+  }];
+
+  let extraClassDeclaration = [{
+    operand_range getArgOperands() {
+      return getInputs();
+    }
+    MutableOperandRange getArgOperandsMutable() {
+      return getInputsMutable();
+    }
+    mlir::CallInterfaceCallable getCallableForCallee() {
+      return (*this)->getAttrOfType<mlir::SymbolRefAttr>("callee");
+    }
+    void setCalleeFromCallable(mlir::CallInterfaceCallable callee) {
+      (*this)->setAttr(getCalleeAttrName(),
+                       llvm::cast<mlir::SymbolRefAttr>(callee));
+    }
+    mlir::ArrayAttr getArgAttrsAttr() { return nullptr; }
+    mlir::ArrayAttr getResAttrsAttr() { return nullptr; }
+    void setArgAttrsAttr(mlir::ArrayAttr args) {}
+    void setResAttrsAttr(mlir::ArrayAttr args) {}
+    mlir::Attribute removeArgAttrsAttr() { return nullptr; }
+    mlir::Attribute removeResAttrsAttr() { return nullptr; }
+  }];
+
+}
+
 
 //===----------------------------------------------------------------------===//
 // String Builtins
@@ -2594,6 +3975,32 @@ def StringLenOp : StringBuiltin<"len"> {
   let arguments = (ins StringType:$str);
   let results = (outs TwoValuedI32:$result);
   let assemblyFormat = "$str attr-dict";
+}
+
+def StringPutOp : StringBuiltin<"put"> {
+  let summary = "Replace a character in a string";
+  let description = [{
+    Replaces the character at the specified index with the character
+    represented by the integer value.
+  }];
+  let arguments = (ins
+    StringRefType:$str,
+    TwoValuedI32:$index,
+    TwoValuedI8:$character
+  );
+  let assemblyFormat = [{
+    $str `[` $index `]` `,` $character attr-dict `:` type($str)
+  }];
+}
+
+def StringGetOp : StringBuiltin<"get"> {
+  let summary = "Get a character from a string";
+  let description = [{
+    Returns the character at the specified index in the given string.
+  }];
+  let arguments = (ins StringType:$str, TwoValuedI32:$index);
+  let results = (outs TwoValuedI8:$result);
+  let assemblyFormat = "$str `[` $index `]` attr-dict";
 }
 
 def StringToUpperOp : StringBuiltin<"toupper"> {
@@ -2616,14 +4023,173 @@ def StringToLowerOp : StringBuiltin<"tolower"> {
   let assemblyFormat = "$str attr-dict";
 }
 
-def StringGetCOp : StringBuiltin<"getc"> {
-  let summary = "Get a character from a string";
+class StringCompareOpBase<string mnemonic> : StringBuiltin<mnemonic> {
+  let summary = "Lexicographically compare two strings";
   let description = [{
-    Returns the character at the specified index in the given string.
+    As in the ANSI C `strcmp` function with regard to lexical ordering
+    and return value.
   }];
-  let arguments = (ins StringType:$str, TwoValuedI32:$index);
-  let results = (outs TwoValuedI8:$result);
-  let assemblyFormat = "$str `[` $index `]` attr-dict";
+  let arguments = (ins StringType:$lhs, StringType:$rhs);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict";
+}
+
+def StringCompareOp : StringCompareOpBase<"compare">;
+def StringICompareOp : StringCompareOpBase<"icompare"> {
+  let summary = "Case-insensitive compare";
+}
+
+def StringSubstrOp : StringBuiltin<"substr"> {
+  let summary = "Extract a substring";
+  let description = [{
+    Returns the characters from the start through end indices inclusive, or
+    the empty string if the range is invalid.
+  }];
+  let arguments = (ins
+    StringType:$str,
+    TwoValuedI32:$start,
+    TwoValuedI32:$end
+  );
+  let results = (outs StringType:$result);
+  let assemblyFormat = [{
+    $str `[` $start `:` $end `]` attr-dict
+  }];
+}
+
+class StringAToIOpBase<string mnemonic> : StringBuiltin<mnemonic> {
+  let summary = "Convert a string to an integer";
+  let description = [{
+    Converts the ASCII representation in the given string into a 32-bit
+    integer value, or returns zero if no digits were encountered.
+  }];
+  let arguments = (ins StringType:$str);
+  let results = (outs FourValuedI32:$result);
+  let assemblyFormat = [{
+    $str attr-dict `:` type($result)
+  }];
+}
+
+def StringAtoiOp : StringAToIOpBase<"atoi">;
+def StringAtohexOp : StringAToIOpBase<"atohex">;
+def StringAtooctOp : StringAToIOpBase<"atooct">;
+def StringAtobinOp : StringAToIOpBase<"atobin">;
+
+def StringAtorealOp : StringBuiltin<"atoreal"> {
+  let summary = "Convert a string to a real number";
+  let description = [{
+    Converts the ASCII decimal representation in the given string into a
+    real number, or returns zero if no digits were encountered.
+  }];
+  let arguments = (ins StringType:$str);
+  let results = (outs RealType:$result);
+  let assemblyFormat = [{
+    $str attr-dict `:` type($result)
+  }];
+}
+
+class StringIToAOpBase<string mnemonic> : StringBuiltin<mnemonic> {
+  let summary = "inverse of StringAToIOpBase";
+  let arguments = (ins StringRefType:$str, FourValuedI32:$input);
+  let assemblyFormat = [{
+    $str `,` $input attr-dict `:` type($str) `,` type($input)
+  }];
+}
+
+def StringItoaOp : StringIToAOpBase<"itoa">;
+def StringHextoaOp : StringIToAOpBase<"hextoa">;
+def StringOcttoaOp : StringIToAOpBase<"octtoa">;
+def StringBintoaOp : StringIToAOpBase<"bintoa">;
+
+def StringRealtoaOp : StringBuiltin<"realtoa"> {
+  let summary = "inverse of atoreal";
+  let arguments = (ins StringRefType:$str, RealType:$input);
+  let assemblyFormat = [{
+    $str `,` $input attr-dict `:` type($str) `,` type($input)
+  }];
+}
+
+def StringConcatOp : StringBuiltin<"concat"> {
+  let summary = "Concatenate strings";
+  let description = [{
+    Concatenates an arbitrary number of strings into one larger string. The 
+    strings are concatenated from left to right, with the first operand 
+    appearing at the left start of the result string, and the last operand 
+    appearing at the right end. Produces an empty string if no inputs are 
+    provided.
+  }];
+  let arguments = (ins Variadic<StringType>:$inputs);
+  let results = (outs StringType:$result);
+  let assemblyFormat = "` ` `(` $inputs `)` attr-dict";
+}
+
+
+//===----------------------------------------------------------------------===//
+// Forking
+//===----------------------------------------------------------------------===//
+
+def CompleteOp : MooreOp<"complete", [
+  Pure, Terminator, HasParent<"ForkJoinOp">
+]> {
+  let summary = "Complete execution of a thread";
+  let description = [{
+    Complete execution of a thread, ending the forked process and notifying
+    the parent process
+  }];
+
+  // TODO: Add field to store location of parent process to signal
+
+  let assemblyFormat = [{ attr-dict }];
+}
+
+
+def Join: I32EnumAttrCase<"Join", 0, "join_all">;
+def JoinAny: I32EnumAttrCase<"JoinAny", 1, "join_any">;
+def JoinNone: I32EnumAttrCase<"JoinNone", 2, "join_none">;
+
+def JoinKindAttr: I32EnumAttr<"JoinKind", "Join kind", [Join, JoinAny, JoinNone]>{
+  let cppNamespace = "circt::moore";
+}
+
+def ForkJoinOp : MooreOp<"fork", [
+  HasOnlyGraphRegion,
+  NoTerminator
+]> {
+  let summary = "Create separate threads";
+  let description = [{
+    Forks execution to create one thread for each block inside the `body` region.
+    The main process resumes progress according to the kind of join operation used:
+
+    - `join_all` will not allow the main process to continue until all forked processes
+      have completed.
+    
+    - `join_any` will allow the main process to continue once any one of the forked
+      processes completes.
+
+    - `join_none` will continue executing the main process without waiting.
+  }];
+
+  let arguments = (ins JoinKindAttr:$kind);
+  let results = (outs);
+  let regions = (region VariadicRegion<MinSizedRegion<1>>:$body);
+
+  let assemblyFormat = [{
+    $kind attr-dict-with-keyword $body
+  }];
+}
+
+// TODO: The mechanics of tracking child processes and signalling completion
+// at core dialect level are yet to be decided. This op may need to be
+// extended later to facilitate lowering to the eventual representation.
+def WaitForkOp : MooreOp<"wait_fork"> {
+  let summary = "Wait for child processes to complete";
+  let description = [{
+    Suspends execution of the current process until all its immediate
+    child processes have completed or been disabled. Non-immediate
+    descendant processes are not considered and the process may resume
+    even if these are still active.
+  }];
+
+  let assemblyFormat = [{ attr-dict }];
 }
 
 #endif // CIRCT_DIALECT_MOORE_MOOREOPS

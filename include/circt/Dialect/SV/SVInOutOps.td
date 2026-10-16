@@ -11,9 +11,19 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifndef CIRCT_DIALECT_SV_SVINOUTOPS_TD
+#define CIRCT_DIALECT_SV_SVINOUTOPS_TD
+
+include "circt/Dialect/HW/HWAttributesNaming.td"
 include "circt/Dialect/HW/HWOpInterfaces.td"
+include "circt/Dialect/HW/HWTypes.td"
+include "circt/Dialect/SV/SVDialect.td"
+include "circt/Dialect/SV/SVTypes.td"
+include "circt/Support/ProceduralRegionTrait.td"
 include "circt/Types.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+include "mlir/IR/OpAsmInterface.td"
 
 // Note that net declarations like 'wire' should not appear in an always block.
 def WireOp : SVOp<"wire", [NonProceduralOp,
@@ -48,6 +58,44 @@ def WireOp : SVOp<"wire", [NonProceduralOp,
   let extraClassDeclaration = [{
     Type getElementType() {
       return llvm::cast<InOutType>(getResult().getType()).getElementType();
+    }
+  }];
+}
+
+def VarOp : SVOp<"var", [
+          DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>,
+          DeclareOpInterfaceMethods<InnerSymbol, ["getTargetResultIndex"]>,
+          VarElementConstraint<"init", "result">]> {
+  let summary = "Define a new `var` SystemVerilog variable";
+  let description = [{
+    Declare a SystemVerilog Variable Declaration of `var` type.
+    A variable is an abstraction of a data storage element.
+
+    See SV spec 6.8.
+  }];
+  let arguments = (ins
+    StrAttr:$name,
+    Optional<AnyType>:$init,
+    OptionalAttr<InnerSymAttr>:$inner_sym);
+  let results = (outs VarType:$result);
+
+  let skipDefaultBuilders = 1;
+  let builders = [
+    OpBuilder<(ins "::mlir::Type":$elementType,
+                    CArg<"::mlir::StringAttr", "::mlir::StringAttr()">:$name,
+                    CArg<"::circt::hw::InnerSymAttr", "::circt::hw::InnerSymAttr()">:$innerSym,
+                    CArg<"mlir::Value", "{}">:$init)>
+  ];
+
+  let assemblyFormat = [{
+    (`init` $init^)? (`sym` $inner_sym^)? `` custom<ImplicitSSAName>($name) attr-dict
+    `:` qualified(type($result))
+    custom<ImplicitVarInitType>(ref(type($result)), ref($init), type($init))
+  }];
+
+  let extraClassDeclaration = [{
+    Type getElementType() {
+      return getResult().getType().getElementType();
     }
   }];
 }
@@ -196,7 +244,7 @@ def IndexedPartSelectInOutOp : SVOp<"indexed_part_select_inout",
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results);
   }];
@@ -227,7 +275,7 @@ def StructFieldInOutOp : SVOp<"struct_field_inout",
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results);
   }];
@@ -268,3 +316,5 @@ def LogicOp : SVOp<"logic", [
     }
   }];
 }
+
+#endif // CIRCT_DIALECT_SV_SVINOUTOPS_TD

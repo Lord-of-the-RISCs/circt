@@ -10,13 +10,25 @@
 //
 //===----------------------------------------------------------------------===//
 
+#ifndef CIRCT_DIALECT_SV_SVSTATEMENTS_TD
+#define CIRCT_DIALECT_SV_SVSTATEMENTS_TD
+
+include "circt/Dialect/Emit/EmitOpInterfaces.td"
+include "circt/Dialect/HW/HWAttributesNaming.td"
+include "circt/Dialect/HW/HWOpInterfaces.td"
+include "circt/Dialect/HW/HWTypes.td"
+include "circt/Dialect/SV/SVAttributes.td"
+include "circt/Dialect/SV/SVDialect.td"
+include "circt/Dialect/SV/SVEnums.td"
+include "circt/Dialect/SV/SVTypes.td"
+include "circt/Support/ProceduralRegionTrait.td"
+include "mlir/Interfaces/CallInterfaces.td"
+include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/FunctionInterfaces.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/IR/EnumAttr.td"
 include "mlir/IR/OpAsmInterface.td"
 include "mlir/IR/RegionKindInterface.td"
-include "mlir/Interfaces/FunctionInterfaces.td"
-include "mlir/Interfaces/CallInterfaces.td"
-include "mlir/Interfaces/ControlFlowInterfaces.td"
-include "circt/Dialect/Emit/EmitOpInterfaces.td"
 
 //===----------------------------------------------------------------------===//
 // Control flow like-operations
@@ -47,6 +59,7 @@ def OrderedOutputOp : SVOp<"ordered", [SingleBlock, NoTerminator, NoRegionArgume
 def IfDefOp : SVOp<"ifdef", [
     NoRegionArguments,
     NonProceduralOp,
+    NonProceduralRegion,
     GraphRegionNoTerminator,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>
 ]> {
@@ -189,21 +202,6 @@ def IfOp : SVOp<"if", [SingleBlock, NoTerminator, NoRegionArguments,
     }
   }];
 }
-
-// Edge behavior enum for always block.  See SV Spec 9.4.2.
-
-/// AtPosEdge triggers on a rise from 0 to 1/X/Z, or X/Z to 1.
-def AtPosEdge: I32EnumAttrCase<"AtPosEdge", 0, "posedge">;
-/// AtNegEdge triggers on a drop from 1 to 0/X/Z, or X/Z to 0.
-def AtNegEdge: I32EnumAttrCase<"AtNegEdge", 1, "negedge">;
-/// AtEdge(v) is syntactic sugar for "AtPosEdge(v) or AtNegEdge(v)".
-def AtEdge   : I32EnumAttrCase<"AtEdge", 2, "edge">;
-
-def EventControlAttr : I32EnumAttr<"EventControl", "edge control trigger",
-                                   [AtPosEdge, AtNegEdge, AtEdge]> {
-  let cppNamespace = "circt::sv";
-}
-
 
 def AlwaysOp : SVOp<"always", [SingleBlock, NoTerminator, NoRegionArguments,
                                RecursiveMemoryEffects, RecursivelySpeculatable,
@@ -367,7 +365,9 @@ def ValidationQualifierTypeEnum: I32EnumAttr<"ValidationQualifierTypeEnum", "val
   let cppNamespace = "::circt::sv";
 }
 
-def ValidationQualifierTypeAttr: EnumAttr<SVDialect, ValidationQualifierTypeEnum, "validation_qualifier">;
+def ValidationQualifierTypeAttr: EnumAttr<SVDialect, ValidationQualifierTypeEnum, "validation_qualifier"> {
+  let assemblyFormat = "$value";
+}
 
 def CaseOp : SVOp<"case", [SingleBlock, NoTerminator, NoRegionArguments,
                            ProceduralRegion, ProceduralOp]> {
@@ -421,6 +421,18 @@ def AssignOp : SVOp<"assign", [InOutTypeConstraint<"src", "dest">,
     These occur in module scope.  See SV Spec 10.3.2.
   }];
   let arguments = (ins InOutType:$dest, InOutElementType:$src);
+  let results = (outs);
+  let assemblyFormat = "$dest `,` $src attr-dict `:` qualified(type($src))";
+}
+
+def VarAssignOp : SVOp<"var_assign", [VarTypeConstraint<"src", "dest">,
+                                      NonProceduralOp]> {
+  let summary = "Continuous assignment for a single driver variable";
+  let description = [{
+    A SystemVerilog assignment statement 'assign x = y;' to a variable.
+    These occur in module scope.  See SV Spec 10.3.2.
+  }];
+  let arguments = (ins VarType:$dest, VarElementType:$src);
   let results = (outs);
   let assemblyFormat = "$dest `,` $src attr-dict `:` qualified(type($src))";
 }
@@ -512,6 +524,19 @@ def AliasOp : SVOp<"alias"> {
   let hasVerifier = 1;
 }
 
+def WriteOp : SVOp<"write", [ProceduralOp]> {
+  let summary = "'$write' statement";
+
+  let arguments = (ins StrAttr:$format_string,
+                       Variadic<AnyType>:$substitutions);
+  let results = (outs);
+
+  let assemblyFormat = [{
+    $format_string attr-dict (`(` $substitutions^ `)` `:`
+    qualified(type($substitutions)))?
+  }];
+}
+
 def FWriteOp : SVOp<"fwrite", [ProceduralOp]> {
   let summary = "'$fwrite' statement";
 
@@ -544,7 +569,26 @@ def FFlushOp : SVOp<"fflush", [ProceduralOp]> {
   }];
 }
 
-def VerbatimOp : SVOp<"verbatim"> {
+def FCloseOp : SVOp<"fclose", [ProceduralOp]> {
+  let summary = "'$fclose' statement";
+
+  let description = [{
+    The $fclose system task closes the file associated with the specified file
+    descriptor.
+
+    See IEEE 1800-2023 Section 21.3.4.
+  }];
+
+  let arguments = (ins I32:$fd);
+  let results = (outs);
+
+  let assemblyFormat = "$fd attr-dict";
+}
+
+def VerbatimOp : SVOp<"verbatim", [
+    DeclareOpInterfaceMethods<InnerRefUserOpInterface>,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>
+]> {
   let summary = "Verbatim opaque text emitted inline.";
   let description = [{
     This operation produces opaque text inline in the SystemVerilog output.
@@ -705,14 +749,9 @@ def ExitOp : SVOp<"exit", [ProceduralOp]> {
 // Severity Message Tasks
 //===----------------------------------------------------------------------===//
 
-def FatalOp : SVOp<"fatal", [ProceduralOp]> {
-  let summary = "`$fatal` severity message task";
-  let description = [{
-    Generates a run-time fatal error which terminates the simulation with an
-    error code. Makes an implicit call to `$finish`, forwarding the `verbosity`
-    operand. If present, the optional message is printed with any additional
-    operands interpolated into the message string.
-  }];
+/// Base class for fatal message operations
+class FatalMessageOp<string mnemonic, list<Trait> traits = []> :
+    SVOp<mnemonic, traits> {
   let arguments = (ins
     VerbosityIntAttr:$verbosity,
     OptionalAttr<StrAttr>:$message, Variadic<AnyType>:$substitutions);
@@ -730,9 +769,31 @@ def FatalOp : SVOp<"fatal", [ProceduralOp]> {
   ];
 }
 
+def FatalProceduralOp : FatalMessageOp<"fatal.procedural", [ProceduralOp]> {
+  let summary = "`$fatal` severity message task (run-time)";
+  let description = [{
+    Generates a run-time fatal error which terminates the simulation with an
+    error code. Makes an implicit call to `$finish`, forwarding the `verbosity`
+    operand. See IEEE 1800-2023 section 20.10 for more information.
+    If present, the optional message is printed with any additional
+    operands interpolated into the message string.
+  }];
+}
+
+def FatalOp : FatalMessageOp<"fatal", [NonProceduralOp]> {
+  let summary = "`$fatal` severity message task (elaboration-time)";
+  let description = [{
+    Generates an elaboration-time fatal error which terminates the elaboration
+    with an error code. Makes an implicit call to `$finish`, forwarding the
+    `verbosity` operand. See IEEE 1800-2023 section 20.11 for more information.
+    If present, the optional message is printed with any additional
+    operands interpolated into the message string.
+  }];
+}
+
 /// Commonalities between `ErrorOp`, `WarningOp`, and `InfoOp`.
 class NonfatalMessageOp<string mnemonic, list<Trait> traits = []> :
-    SVOp<mnemonic, [ProceduralOp] # traits> {
+    SVOp<mnemonic, traits> {
   string messageDescription = [{
     If present, the optional message is printed with any additional operands
     interpolated into the message string.
@@ -751,25 +812,29 @@ class NonfatalMessageOp<string mnemonic, list<Trait> traits = []> :
   ];
 }
 
-def ErrorOp : NonfatalMessageOp<"error"> {
-  let summary = "`$error` severity message task";
-  let description = [{
-    This system task indicates a run-time error.
-  }] # messageDescription;
-}
+foreach severity = ["Error", "Warning", "Info"] in {
+  defvar severityLower = !tolower(severity);
 
-def WarningOp : NonfatalMessageOp<"warning"> {
-  let summary = "`$warning` severity message task";
-  let description = [{
-    This system task indicates a run-time warning.
-  }] # messageDescription;
-}
+  // Define procedural (run-time) severity message operations
+  def severity # "ProceduralOp" : NonfatalMessageOp<
+      severityLower # ".procedural", [ProceduralOp]> {
+    let summary = "`$" # severityLower # "` severity message task (run-time)";
+    let description = [{
+      This system task indicates a run-time }] # severityLower # [{. It must be
+      used within a procedural region (e.g., `initial`, `always` blocks).
+      See IEEE 1800-2023 section 20.10 for more information.
+    }] # messageDescription;
+  }
 
-def InfoOp : NonfatalMessageOp<"info"> {
-  let summary = "`$info` severity message task";
-  let description = [{
-    This system task indicates a message with no specific severity.
-  }] # messageDescription;
+  // Define non-procedural (elaboration-time) severity message operations
+  def severity # "Op" : NonfatalMessageOp<severityLower, [NonProceduralOp]> {
+    let summary = "`$" # severityLower # "` severity message task (elaboration-time)";
+    let description = [{
+      This system task indicates an elaboration-time }] # severityLower # [{. It must
+      be used outside of procedural regions and will be executed during elaboration.
+      See IEEE 1800-2023 section 20.11 for more information.
+    }] # messageDescription;
+  }
 }
 
 def DepositOp : SVOp<"nonstandard.deposit",
@@ -879,7 +944,7 @@ def MacroErrorOp : SVOp<"macro.error"> {
   }];
 }
 
-def MacroDeclOp : SVOp<"macro.decl", [Symbol]> {
+def MacroDeclOp : SVOp<"macro.decl", [SymbolName, SymbolVisibility, Symbol]> {
   let summary = "System verilog macro declaration";
 
   let description = [{
@@ -892,16 +957,20 @@ def MacroDeclOp : SVOp<"macro.decl", [Symbol]> {
     The verilog name is the spelling of the macro when emitting verilog.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name,
-                       OptionalAttr<StrArrayAttr>:$args,
-                       OptionalAttr<StrAttr>:$verilogName);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    OptionalAttr<StrArrayAttr>:$args,
+    OptionalAttr<StrAttr>:$verilogName);
   let results = (outs);
 
   let builders = [
     OpBuilder<(ins "StringRef":$name), [{
       return build($_builder, $_state,
                    ::mlir::StringAttr::get($_builder.getContext(), name),
-                   ::mlir::ArrayAttr{}, ::mlir::StringAttr{});
+                   /*sym_visibility=*/{},
+                   ::mlir::ArrayAttr{},
+                   ::mlir::StringAttr{});
     }]>
   ];
 
@@ -970,7 +1039,9 @@ def IncludeStyle
   let genSpecializedAttr = 0;
 }
 
-def IncludeStyleAttr : EnumAttr<SVDialect, IncludeStyle, "include_style">;
+def IncludeStyleAttr : EnumAttr<SVDialect, IncludeStyle, "include_style"> {
+  let assemblyFormat = "$value";
+}
 
 def IncludeOp : SVOp<"include"> {
   let summary = "preprocessor `include directive";
@@ -998,7 +1069,8 @@ def FuncDPIImportOp: SVOp<"func.dpi.import",
 }
 
 def FuncOp : SVOp<"func",
-     [IsolatedFromAbove, Symbol, OpAsmOpInterface, ProceduralRegion,
+     [IsolatedFromAbove, SymbolName, SymbolVisibility, Symbol, OpAsmOpInterface,
+      ProceduralRegion,
       DeclareOpInterfaceMethods<HWModuleLike>,
       DeclareOpInterfaceMethods<PortList>,
       FunctionOpInterface, HasParent<"mlir::ModuleOp">,
@@ -1019,6 +1091,7 @@ def FuncOp : SVOp<"func",
 
   let arguments = (ins
     SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
     TypeAttrOf<ModuleType>:$module_type,
     OptionalAttr<DictArrayAttr>:$per_argument_attrs,
     OptionalAttr<LocationArrayAttr>:$input_locs, // Null for actual definition.
@@ -1191,3 +1264,5 @@ def ReserveNamesOp : SVOp<"reserve_names", [
     $reservedNames attr-dict
   }];
 }
+
+#endif // CIRCT_DIALECT_SV_SVSTATEMENTS_TD

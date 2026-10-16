@@ -537,7 +537,7 @@ def PathOp : KanagawaOp<"path", [
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results);
 
@@ -554,7 +554,7 @@ def PathOp : KanagawaOp<"path", [
 // ===---------------------------------------------------------------------===//
 
 def DesignOp : KanagawaOp<"design", [
-  Symbol,
+  SymbolName, SymbolVisibility, Symbol,
   SingleBlock,
   InnerSymbolTable,
   NoTerminator,
@@ -563,7 +563,9 @@ def DesignOp : KanagawaOp<"design", [
 ]> {
   let summary = "All Kanagawa containers must be inside this op";
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
   let regions = (region SizedRegion<1>:$body);
 
   let assemblyFormat = [{
@@ -738,7 +740,7 @@ class PortLikeOp<string mnemonic, list<Trait> traits = []> :
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results) {
       Adaptor adaptor(operands, attrs, properties, regions);

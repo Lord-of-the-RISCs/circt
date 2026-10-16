@@ -20,7 +20,9 @@
 #include "circt/Dialect/HW/HWTypes.h"
 #include "circt/Dialect/HW/ModuleImplementation.h"
 #include "circt/Dialect/SV/SVAttributes.h"
+#include "circt/Dialect/SV/SVTypes.h"
 #include "circt/Support/CustomDirectiveImpl.h"
+#include "circt/Support/ProceduralRegionTrait.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Matchers.h"
@@ -55,20 +57,6 @@ bool sv::isExpression(Operation *op) {
              MacroRefExprOp, MacroRefExprSEOp>(op);
 }
 
-LogicalResult sv::verifyInProceduralRegion(Operation *op) {
-  if (op->getParentOp()->hasTrait<sv::ProceduralRegion>())
-    return success();
-  op->emitError() << op->getName() << " should be in a procedural region";
-  return failure();
-}
-
-LogicalResult sv::verifyInNonProceduralRegion(Operation *op) {
-  if (!op->getParentOp()->hasTrait<sv::ProceduralRegion>())
-    return success();
-  op->emitError() << op->getName() << " should be in a non-procedural region";
-  return failure();
-}
-
 /// Returns the operation registered with the given symbol name with the regions
 /// of 'symbolTableOp'. recurse through nested regions which don't contain the
 /// symboltable trait. Returns nullptr if no valid symbol was found.
@@ -79,12 +67,10 @@ static Operation *lookupSymbolInNested(Operation *symbolTableOp,
     return nullptr;
 
   // Look for a symbol with the given name.
-  StringAttr symbolNameId = StringAttr::get(symbolTableOp->getContext(),
-                                            SymbolTable::getSymbolAttrName());
   for (Block &block : region)
     for (Operation &nestedOp : block) {
-      auto nameAttr = nestedOp.getAttrOfType<StringAttr>(symbolNameId);
-      if (nameAttr && nameAttr.getValue() == symbol)
+      if (auto symbolOp = dyn_cast<mlir::SymbolOpInterface>(&nestedOp);
+          symbolOp && symbolOp.getName() == symbol)
         return &nestedOp;
       if (!nestedOp.hasTrait<OpTrait::SymbolTable>() &&
           nestedOp.getNumRegions()) {
@@ -105,6 +91,75 @@ verifyMacroIdentSymbolUses(Operation *op, FlatSymbolRefAttr attr,
   if (!isa<MacroDeclOp>(refOp))
     return op->emitError("must reference a macro declaration");
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// PackageOp and PackageExternOp
+//===----------------------------------------------------------------------===//
+
+template <typename Package>
+static LogicalResult verifyPackage(Package package) {
+  for (Operation &op : *package.getBodyBlock())
+    if (!isa<hw::TypedeclOp>(op))
+      return package.emitOpError(
+          "body may only contain hw.typedecl operations");
+  return success();
+}
+
+LogicalResult PackageOp::verify() { return verifyPackage(*this); }
+
+LogicalResult PackageExternOp::verify() {
+  if (auto name = getVerilogNameAttr()) {
+    if (name.getValue().empty())
+      return emitOpError("'verilogName' must be a non-empty string");
+  } else if (!isPublic()) {
+    return emitOpError("non-public packages require 'verilogName' to "
+                       "preserve their external name when renamed");
+  }
+  return verifyPackage(*this);
+}
+
+//===----------------------------------------------------------------------===//
+// VerbatimOp
+//===----------------------------------------------------------------------===//
+
+/// Helper function to verify inner refs in symbols array for verbatim ops.
+static LogicalResult verifyVerbatimSymbols(Operation *op, ArrayAttr symbols,
+                                           hw::InnerRefNamespace &ns) {
+  // Verify each symbol reference in the symbols array
+  for (auto symbol : symbols) {
+    if (auto innerRef = dyn_cast<hw::InnerRefAttr>(symbol)) {
+      if (!ns.lookup(innerRef))
+        return op->emitError() << "inner symbol reference " << innerRef
+                               << " could not be found";
+    }
+  }
+  return success();
+}
+
+/// Helper function to verify flat symbol refs in symbols array for verbatim
+/// ops.
+static LogicalResult
+verifyVerbatimFlatSymbolRefs(Operation *op, ArrayAttr symbols,
+                             SymbolTableCollection &symbolTable) {
+  for (auto symbol : symbols) {
+    if (auto flatRef = dyn_cast<FlatSymbolRefAttr>(symbol)) {
+      auto *referencedOp = symbolTable.lookupNearestSymbolFrom(op, flatRef);
+      if (!referencedOp)
+        return op->emitOpError("references nonexistent symbol '")
+               << flatRef.getValue() << "'";
+    }
+  }
+  return success();
+}
+
+LogicalResult VerbatimOp::verifyInnerRefs(hw::InnerRefNamespace &ns) {
+  return verifyVerbatimSymbols(getOperation(), getSymbols(), ns);
+}
+
+LogicalResult VerbatimOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyVerbatimFlatSymbolRefs(getOperation(), getSymbols(),
+                                      symbolTable);
 }
 
 //===----------------------------------------------------------------------===//
@@ -133,9 +188,29 @@ void VerbatimExprOp::getAsmResultNames(
   getVerbatimExprAsmResultNames(getOperation(), std::move(setNameFn));
 }
 
+LogicalResult VerbatimExprOp::verifyInnerRefs(hw::InnerRefNamespace &ns) {
+  return verifyVerbatimSymbols(getOperation(), getSymbols(), ns);
+}
+
+LogicalResult
+VerbatimExprOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyVerbatimFlatSymbolRefs(getOperation(), getSymbols(),
+                                      symbolTable);
+}
+
 void VerbatimExprSEOp::getAsmResultNames(
     function_ref<void(Value, StringRef)> setNameFn) {
   getVerbatimExprAsmResultNames(getOperation(), std::move(setNameFn));
+}
+
+LogicalResult VerbatimExprSEOp::verifyInnerRefs(hw::InnerRefNamespace &ns) {
+  return verifyVerbatimSymbols(getOperation(), getSymbols(), ns);
+}
+
+LogicalResult
+VerbatimExprSEOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  return verifyVerbatimFlatSymbolRefs(getOperation(), getSymbols(),
+                                      symbolTable);
 }
 
 //===----------------------------------------------------------------------===//
@@ -272,6 +347,23 @@ LogicalResult ConstantZOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// ConcatStrOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult ConcatStrOp::verify() {
+  // Concatenation of zero operands would emit invalid (`{}`) SystemVerilog.
+  if (getInputs().empty())
+    return emitError("sv.concat_str requires at least one operand");
+  return success();
+}
+
+OpFoldResult ConcatStrOp::fold(FoldAdaptor) {
+  if (getInputs().size() == 1)
+    return getInputs().front();
+  return {};
+}
+
+//===----------------------------------------------------------------------===//
 // LocalParamOp
 //===----------------------------------------------------------------------===//
 
@@ -287,6 +379,53 @@ LogicalResult LocalParamOp::verify() {
   return hw::checkParameterInContext(
       getValue(), (*this)->getParentOfType<hw::HWModuleOp>(), *this);
 }
+
+//===----------------------------------------------------------------------===//
+// VarOp
+//===----------------------------------------------------------------------===//
+
+static ParseResult parseImplicitVarInitType(
+    OpAsmParser &p, Type varType,
+    std::optional<OpAsmParser::UnresolvedOperand> &initValue, Type &initType) {
+  if (!initValue.has_value())
+    return success();
+
+  auto var = dyn_cast<VarType>(varType);
+  if (!var)
+    return p.emitError(p.getCurrentLocation(),
+                       "expected `!sv.var<T>` type for var");
+
+  initType = var.getElementType();
+  return success();
+}
+
+static void printImplicitVarInitType(OpAsmPrinter &p, Operation *op,
+                                     Type varType, Value initValue,
+                                     Type initType) {}
+
+void VarOp::build(OpBuilder &builder, OperationState &odsState,
+                  Type elementType, StringAttr name, hw::InnerSymAttr innerSym,
+                  Value initValue) {
+
+  auto &props = odsState.getOrAddProperties<Properties>();
+  props.name = name ? name : builder.getStringAttr("");
+  if (innerSym)
+    props.inner_sym = innerSym;
+  odsState.addTypes(VarType::get(elementType));
+  if (initValue)
+    odsState.addOperands(initValue);
+}
+
+/// Suggest a name for each result value based on the saved result names
+/// attribute.
+void VarOp::getAsmResultNames(OpAsmSetValueNameFn setNameFn) {
+  // If the var has an optional 'name' attribute, use it.
+  StringRef name = getName();
+  if (!name.empty())
+    setNameFn(getResult(), name);
+}
+
+std::optional<size_t> VarOp::getTargetResultIndex() { return 0; }
 
 //===----------------------------------------------------------------------===//
 // RegOp
@@ -457,6 +596,42 @@ LogicalResult IfDefOp::canonicalize(IfDefOp op, PatternRewriter &rewriter) {
 }
 
 //===----------------------------------------------------------------------===//
+// Helper functions
+//===----------------------------------------------------------------------===//
+
+void circt::sv::createNestedIfDefs(
+    ArrayRef<StringAttr> macroSymbols,
+    llvm::function_ref<void(StringAttr, std::function<void()>,
+                            std::function<void()>)>
+        ifdefCtor,
+    llvm::function_ref<void(size_t)> thenCtor,
+    llvm::function_ref<void()> defaultCtor) {
+
+  // Helper function to recursively build nested ifdefs
+  std::function<void(size_t)> buildNested = [&](size_t index) {
+    if (index >= macroSymbols.size()) {
+      // Base case: we've processed all macros, call the default
+      if (defaultCtor)
+        defaultCtor();
+      return;
+    }
+
+    // Create an ifdef for the current macro
+    ifdefCtor(
+        macroSymbols[index],
+        /*thenCtor=*/
+        [&, index]() {
+          if (thenCtor)
+            thenCtor(index);
+        },
+        /*elseCtor=*/
+        [&, index]() { buildNested(index + 1); });
+  };
+
+  buildNested(0);
+}
+
+//===----------------------------------------------------------------------===//
 // IfDefProceduralOp
 //===----------------------------------------------------------------------===//
 
@@ -585,7 +760,7 @@ LogicalResult IfOp::canonicalize(IfOp op, PatternRewriter &rewriter) {
   // region if the condition is a 2-state operation.  This changes x prop
   // behavior so it needs to be guarded.
   if (is2StateExpression(op.getCond())) {
-    auto cond = comb::createOrFoldNot(op.getLoc(), op.getCond(), rewriter);
+    auto cond = comb::createOrFoldNot(rewriter, op.getLoc(), op.getCond());
     op.setOperand(cond);
 
     auto *thenBlock = op.getThenBlock(), *elseBlock = op.getElseBlock();
@@ -1410,7 +1585,7 @@ void InterfaceOp::build(OpBuilder &builder, OperationState &result,
                         StringRef sym_name, std::function<void()> body) {
   OpBuilder::InsertionGuard guard(builder);
 
-  result.addAttribute(::SymbolTable::getSymbolAttrName(),
+  result.addAttribute(InterfaceOp::getSymNameAttrName(result.name),
                       builder.getStringAttr(sym_name));
   builder.createBlock(result.addRegion());
   if (body)
@@ -1475,7 +1650,7 @@ static void printModportStructs(OpAsmPrinter &p, Operation *,
 void InterfaceSignalOp::build(mlir::OpBuilder &builder,
                               ::mlir::OperationState &state, StringRef name,
                               mlir::Type type) {
-  build(builder, state, name, mlir::TypeAttr::get(type));
+  build(builder, state, name, /*sym_visibility=*/{}, mlir::TypeAttr::get(type));
 }
 
 void InterfaceModportOp::build(OpBuilder &builder, OperationState &state,
@@ -1491,7 +1666,8 @@ void InterfaceModportOp::build(OpBuilder &builder, OperationState &state,
   for (auto output : outputs)
     directions.push_back(ModportStructAttr::get(
         ctxt, outputDir, SymbolRefAttr::get(ctxt, output)));
-  build(builder, state, name, ArrayAttr::get(ctxt, directions));
+  build(builder, state, name, /*sym_visibility=*/{},
+        ArrayAttr::get(ctxt, directions));
 }
 
 std::optional<size_t> InterfaceInstanceOp::getTargetResultIndex() {
@@ -1760,7 +1936,7 @@ static Type getElementTypeOfWidth(Type type, int32_t width) {
 
 LogicalResult IndexedPartSelectInOutOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   Adaptor adaptor(operands, attrs, properties, regions);
   auto width = adaptor.getWidthAttr();
@@ -1813,7 +1989,7 @@ OpFoldResult IndexedPartSelectInOutOp::fold(FoldAdaptor) {
 
 LogicalResult IndexedPartSelectOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   Adaptor adaptor(operands, attrs, properties, regions);
   auto width = adaptor.getWidthAttr();
@@ -1843,7 +2019,7 @@ LogicalResult IndexedPartSelectOp::verify() {
 
 LogicalResult StructFieldInOutOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> loc, ValueRange operands,
-    DictionaryAttr attrs, mlir::OpaqueProperties properties,
+    DictionaryAttr attrs, mlir::PropertyRef properties,
     mlir::RegionRange regions, SmallVectorImpl<Type> &results) {
   Adaptor adaptor(operands, attrs, properties, regions);
   auto field = adaptor.getFieldAttr();
@@ -1953,7 +2129,8 @@ void BindOp::build(OpBuilder &builder, OperationState &odsState, StringAttr mod,
 void SVVerbatimSourceOp::print(OpAsmPrinter &p) {
   p << ' ';
 
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility = (*this)->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
 
@@ -1963,8 +2140,8 @@ void SVVerbatimSourceOp::print(OpAsmPrinter &p) {
   circt::printOptionalParameterList(p, *this, getParameters());
 
   // Print attributes using the helper function
-  SmallVector<StringRef> omittedAttrs = {SymbolTable::getSymbolAttrName(),
-                                         "parameters", visibilityAttrName};
+  SmallVector<StringRef> omittedAttrs = {getSymNameAttrName(), "parameters",
+                                         visibilityAttrName};
 
   p.printOptionalAttrDictWithKeyword((*this)->getAttrs(), omittedAttrs);
 }
@@ -1973,7 +2150,8 @@ ParseResult SVVerbatimSourceOp::parse(OpAsmParser &parser,
                                       OperationState &result) {
 
   // parse optional visibility
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   StringRef visibility;
   if (succeeded(parser.parseOptionalKeyword(&visibility,
                                             {"public", "private", "nested"}))) {
@@ -1983,7 +2161,7 @@ ParseResult SVVerbatimSourceOp::parse(OpAsmParser &parser,
 
   // Parse the symbol name
   StringAttr nameAttr;
-  if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(nameAttr, getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -2052,13 +2230,9 @@ SmallVector<hw::PortInfo> SVVerbatimModuleOp::getPortList() {
     DictionaryAttr attrs = portAttrs && i < portAttrs->size()
                                ? cast<DictionaryAttr>((*portAttrs)[i])
                                : DictionaryAttr::get(getContext());
-    hw::PortInfo::Direction dir =
-        port.dir == hw::ModulePort::Direction::Input
-            ? hw::PortInfo::Direction::Input
-            : (port.dir == hw::ModulePort::Direction::Output
-                   ? hw::PortInfo::Direction::Output
-                   : hw::PortInfo::Direction::InOut);
-    ports.push_back({{port.name, port.type, dir}, i, attrs, loc});
+    size_t argNum = moduleType.isOutput(i) ? moduleType.getOutputIdForPortId(i)
+                                           : moduleType.getInputIdForPortId(i);
+    ports.push_back({{port.name, port.type, port.dir}, argNum, attrs, loc});
   }
   return ports;
 }
@@ -2136,7 +2310,8 @@ void SVVerbatimModuleOp::setAllPortNames(ArrayRef<Attribute> names) {
 void SVVerbatimModuleOp::print(OpAsmPrinter &p) {
   p << ' ';
 
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility = (*this)->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
 
@@ -2149,9 +2324,12 @@ void SVVerbatimModuleOp::print(OpAsmPrinter &p) {
       p, emptyRegion, getModuleType(), getAllPortAttrs(), getAllPortLocs());
 
   SmallVector<StringRef> omittedAttrs = {
-      SymbolTable::getSymbolAttrName(),   SymbolTable::getVisibilityAttrName(),
-      getModuleTypeAttrName().getValue(), getPerPortAttrsAttrName().getValue(),
-      getPortLocsAttrName().getValue(),   getParametersAttrName().getValue()};
+      getSymNameAttrName(),
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName(),
+      getModuleTypeAttrName().getValue(),
+      getPerPortAttrsAttrName().getValue(),
+      getPortLocsAttrName().getValue(),
+      getParametersAttrName().getValue()};
 
   mlir::function_interface_impl::printFunctionAttributes(p, *this,
                                                          omittedAttrs);
@@ -2167,7 +2345,7 @@ ParseResult SVVerbatimModuleOp::parse(OpAsmParser &parser,
 
   // Parse the name as a symbol.
   StringAttr nameAttr;
-  if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(nameAttr, getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -2451,6 +2629,132 @@ LogicalResult GenerateCaseOp::verify() {
   return success();
 }
 
+//===----------------------------------------------------------------------===//
+// GenerateForOp
+//===----------------------------------------------------------------------===//
+
+// Parse attribute and also optional trailing type if there. This is needed
+// primarily for integer types as when given a type, they hapily parse without
+// consuming the colon type.
+static ParseResult parseTypedAttrWithFallback(OpAsmParser &parser,
+                                              TypedAttr &result, Type type) {
+  Attribute attr;
+  // Try parsing with the expected type (no type suffix).
+  if (succeeded(parser.parseCustomAttributeWithFallback(attr, type))) {
+    auto typedAttr = dyn_cast<TypedAttr>(attr);
+    if (!typedAttr || typedAttr.getType() != type) {
+      return parser.emitError(parser.getCurrentLocation(),
+                              "expected typed attribute with type ")
+             << type;
+    }
+
+    // We are being given a type to parse extra.
+    if (succeeded(parser.parseOptionalColon())) {
+      Type localType;
+      if (failed(parser.parseType(localType)) || localType != type)
+        return parser.emitError(parser.getCurrentLocation(),
+                                "expected typed attribute with type ")
+               << type;
+    }
+
+    result = typedAttr;
+    return success();
+  }
+
+  return failure();
+}
+
+// Parse the header and body of a generate for loop.
+static ParseResult parseGenerateFor(OpAsmParser &parser, TypedAttr &lowerBound,
+                                    TypedAttr &upperBound, TypedAttr &step,
+                                    StringAttr &inductionVarName,
+                                    StringAttr &genBlockName, Region &body) {
+  auto &builder = parser.getBuilder();
+
+  OpAsmParser::Argument inductionVariable;
+  if (parser.parseArgument(inductionVariable, /*allowType=*/true))
+    return parser.emitError(parser.getCurrentLocation(),
+                            "expected induction variable argument");
+
+  // Parse induction variable assignment.
+  if (parser.parseEqual())
+    return failure();
+
+  // Parse lower bound.
+  Type type = inductionVariable.type;
+  if (parseTypedAttrWithFallback(parser, lowerBound, type))
+    return failure();
+
+  if (parser.parseKeyword("to"))
+    return failure();
+
+  // Parse upper bound.
+  if (parseTypedAttrWithFallback(parser, upperBound, type))
+    return failure();
+
+  if (parser.parseKeyword("step"))
+    return failure();
+
+  // Parse step.
+  if (parseTypedAttrWithFallback(parser, step, type))
+    return failure();
+
+  if (parser.parseKeyword("name"))
+    return failure();
+
+  // Parse gen block name.
+  if (parser.parseCustomAttributeWithFallback(
+          genBlockName, parser.getBuilder().getType<NoneType>()))
+    return failure();
+
+  // Store the induction variable name if it's not a number.
+  if (!isdigit(inductionVariable.ssaName.name.front()))
+    inductionVarName =
+        builder.getStringAttr(inductionVariable.ssaName.name.drop_front());
+
+  SmallVector<OpAsmParser::Argument, 1> regionArgs = {inductionVariable};
+  return parser.parseRegion(body, regionArgs);
+}
+
+// Print the header and body of a generate for loop.
+static void printGenerateFor(OpAsmPrinter &p, Operation *op,
+                             TypedAttr lowerBound, TypedAttr upperBound,
+                             TypedAttr step, StringAttr inductionVarName,
+                             StringAttr genBlockName, Region &body) {
+  auto forOp = cast<GenerateForOp>(op);
+  p << forOp.getInductionVar() << " : " << forOp.getInductionVar().getType()
+    << " = ";
+  p.printStrippedAttrOrType(lowerBound);
+  p << " to ";
+  p.printStrippedAttrOrType(upperBound);
+  p << " step ";
+  p.printStrippedAttrOrType(step);
+  p << " name ";
+  p.printAttributeWithoutType(genBlockName);
+  p << " ";
+  p.printRegion(body, /*printEntryBlockArgs=*/false,
+                /*printBlockTerminators=*/true);
+}
+
+LogicalResult GenerateForOp::verify() {
+  if (getBody().getBlocks().front().getNumArguments() != 1)
+    return emitOpError("must have exactly one block argument");
+  Type type = getLowerBound().getType();
+  if (getBody().getBlocks().front().getArgument(0).getType() != type)
+    return emitOpError("block argument type must match loop bounds type");
+  if (!isa<IntegerType>(type))
+    return emitOpError("loop bounds must be integer types");
+
+  return success();
+}
+
+void GenerateForOp::getAsmBlockArgumentNames(
+    mlir::Region &region, mlir::OpAsmSetValueNameFn setNameFn) {
+  auto *block = &region.front();
+  if (auto attr = getInductionVarNameAttr())
+    setNameFn(block->getArgument(0), attr);
+}
+
 ModportStructAttr ModportStructAttr::get(MLIRContext *context,
                                          ModportDirection direction,
                                          FlatSymbolRefAttr signal) {
@@ -2468,7 +2772,7 @@ ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
 
   // Parse the name as a symbol.
   StringAttr nameAttr;
-  if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(nameAttr, getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -2662,12 +2966,11 @@ SmallVector<hw::PortInfo> FuncOp::getPortList(bool excludeExplicitReturn) {
 void FuncOp::print(OpAsmPrinter &p) {
   FuncOp op = *this;
   // Print the operation and the function name.
-  auto funcName =
-      op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName())
-          .getValue();
+  auto funcName = op.getName();
   p << ' ';
 
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility = op->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
   p.printSymbolName(funcName);

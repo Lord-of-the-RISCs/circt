@@ -1,9 +1,9 @@
-; RUN: firtool %s --parse-only --select-instance-choice=Platform=ASIC | FileCheck %s
-; RUN: firtool %s --ir-fir --select-default-for-unspecified-instance-choice | FileCheck %s --check-prefixes=DEFAULT
-; RUN: firtool %s --ir-fir --select-instance-choice=Platform=FPGA | FileCheck %s --check-prefix=FPGA
-; RUN: firtool %s --ir-fir --select-instance-choice=Platform=ASIC | FileCheck %s --check-prefix=ASIC
+; RUN: firtool -domain-mode=disable %s --parse-only --select-instance-choice=Platform=ASIC | FileCheck %s
+; RUN: firtool -domain-mode=disable %s --ir-fir --select-default-for-unspecified-instance-choice | FileCheck %s --check-prefixes=DEFAULT
+; RUN: firtool -domain-mode=disable %s --ir-fir --select-instance-choice=Platform=FPGA | FileCheck %s --check-prefix=FPGA
+; RUN: firtool -domain-mode=disable %s --ir-fir --select-instance-choice=Platform=ASIC | FileCheck %s --check-prefix=ASIC
 
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 ; CHECK: firrtl.circuit "Foo"
 ; CHECK-SAME: select_inst_choice = ["Platform=ASIC"]
 circuit Foo:
@@ -75,7 +75,7 @@ circuit Foo:
     ; CHECK-SAME: alternatives @Platform {
     ; CHECK-SAME:   @FPGA -> @FPGATargetWithDomain,
     ; CHECK-SAME:   @ASIC -> @ASICTargetWithDomain
-    ; CHECK-SAME: } (in A: !firrtl.domain of @ClockDomain, in clock: !firrtl.clock domains [A])
+    ; CHECK-SAME: } (in A: !firrtl.domain<@ClockDomain()>, in clock: !firrtl.clock domains [A])
     ; DEFAULT: firrtl.instance inst @DefaultTargetWithDomain
     ; FPGA:    firrtl.instance inst @FPGATargetWithDomain
     ; ASIC:    firrtl.instance inst @ASICTargetWithDomain

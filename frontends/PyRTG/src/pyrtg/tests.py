@@ -3,10 +3,13 @@
 #  SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 from .base import ir
-from .core import CodeGenRoot, CodeGenObject
+from .core import CodeGenContext, CodeGenRoot, CodeGenObject
 from .rtg import rtg
 from .support import _FromCirctValue
 from .configs import PythonParam
+from .strings import String
+
+from typing import Union
 
 from types import SimpleNamespace
 
@@ -27,7 +30,9 @@ class Test(CodeGenRoot):
   def name(self) -> str:
     return self.test_func.__name__
 
-  def _codegen(self):
+  def _codegen(self, context: CodeGenContext):
+    self.context = context
+
     # Sort arguments by name
     params_sorted = self.config.get_params()
     params_sorted.sort(key=lambda param: param.get_name())
@@ -48,7 +53,7 @@ class Test(CodeGenRoot):
               param, PythonParam) else _FromCirctValue(arg)))
 
     with ir.InsertionPoint(block):
-      self.test_func(SimpleNamespace(new_config))
+      self.test_func(SimpleNamespace(**dict(new_config)))
 
 
 def test(config):
@@ -62,11 +67,13 @@ def test(config):
   return wrapper
 
 
-def embed_comment(comment: str) -> None:
+def embed_comment(comment: Union[str, String]) -> None:
   """
   Embeds a comment in the instruction stream.
   """
 
+  if not isinstance(comment, String):
+    comment = String(comment)
   rtg.CommentOp(comment)
 
 
@@ -78,9 +85,11 @@ def report_success() -> None:
   rtg.TestSuccessOp()
 
 
-def report_failure(message: str) -> None:
+def report_failure(message: Union[str, String]) -> None:
   """
   Exit this test and report a failure with the provided error message.
   """
 
+  if not isinstance(message, String):
+    message = String(message)
   rtg.TestFailureOp(message)

@@ -35,11 +35,16 @@ def ChannelSignalingValidReady : I32EnumAttrCase<"ValidReady", 0>;
 // FIFO interface with a read latency of zero. Very similiar to valid-ready, but
 // cannot assert ready if data is not available.
 def ChannelSignalingFIFO      : I32EnumAttrCase<"FIFO",      1>;
+// Valid-only signaling. Like ValidReady but without the ready backpressure
+// signal. Fire-and-forget: the sender asserts valid and the receiver must
+// accept the data.
+def ChannelSignalingValidOnly : I32EnumAttrCase<"ValidOnly",  2>;
 
 def ChannelSignaling : I32EnumAttr<
     "ChannelSignaling",
     "ESI channel wire signaling standard",
-    [ChannelSignalingValidReady, ChannelSignalingFIFO]>{
+    [ChannelSignalingValidReady, ChannelSignalingFIFO,
+     ChannelSignalingValidOnly]>{
   let cppNamespace = "::circt::esi";
 }
 
@@ -128,7 +133,7 @@ def SnoopValidReadyOp : ESI_Physical_Op<"snoop.vr", [InferTypeOpInterface]> {
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results);
   }];
@@ -158,7 +163,7 @@ def SnoopTransactionOp : ESI_Physical_Op<"snoop.xact", [InferTypeOpInterface]> {
                                           std::optional<Location> loc,
                                           ValueRange operands,
                                           DictionaryAttr attrs,
-                                          mlir::OpaqueProperties properties,
+                                          mlir::PropertyRef properties,
                                           mlir::RegionRange regions,
                                           SmallVectorImpl<Type> &results);
   }];
@@ -181,7 +186,7 @@ def WrapValidReadyOp : ESI_Op<"wrap.vr", [
   let arguments = (ins AnyType:$rawInput, I1:$valid);
   let results = (outs ChannelType:$chanOutput, I1:$ready);
   let hasCustomAssemblyFormat = 1;
-  let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
   let hasVerifier = 1;
 
   let builders = [
@@ -202,11 +207,17 @@ def UnwrapValidReadyOp : ESI_Op<"unwrap.vr", [
   let arguments = (ins ChannelType:$chanInput, I1:$ready);
   let results = (outs AnyType:$rawOutput, I1:$valid);
   let hasCustomAssemblyFormat = 1;
+  let hasCanonicalizeMethod = 1;
   let hasVerifier = 1;
 
   let builders = [
     OpBuilder<(ins "mlir::Value":$inChan, "mlir::Value":$ready)>
   ];
+
+  let extraClassDeclaration = [{
+    static LogicalResult mergeAndErase(UnwrapValidReadyOp, WrapValidReadyOp,
+                                       PatternRewriter&);
+  }];
 }
 
 def WrapFIFOOp : ESI_Op<"wrap.fifo", [
@@ -217,7 +228,6 @@ def WrapFIFOOp : ESI_Op<"wrap.fifo", [
   let arguments = (ins AnyType:$data, I1:$empty);
   let results = (outs ChannelType:$chanOutput, I1:$rden);
   let hasCanonicalizeMethod = true;
-  let hasFolder = true;
   let hasVerifier = 1;
 
   let assemblyFormat = [{
@@ -246,46 +256,49 @@ def UnwrapFIFOOp : ESI_Op<"unwrap.fifo", [
   }];
 }
 
-def ModportType:
-  Type<CPred<"llvm::isa<::circt::sv::ModportType>($_self)">, "sv.interface">;
-
-def WrapSVInterfaceOp: ESI_Op<"wrap.iface", [
+def WrapValidOnlyOp : ESI_Op<"wrap.vo", [
+    DeclareOpInterfaceMethods<InferTypeOpInterface>,
     DeclareOpInterfaceMethods<ChannelOpInterface>
   ]> {
-  let summary = "Wrap an SV interface into an ESI port";
+  let summary = "Wrap a value into an ESI port with valid-only signaling";
   let description = [{
-    Wrap a SystemVerilog interface into an ESI channel. Interface MUST look
-    like an interface produced by ESI meaning it MUST contain valid, ready,
-    and data signals. Any other signals will be discarded.
+    Wrap data with a valid bit into a ValidOnly ESI channel. Unlike
+    ValidReady, there is no ready backpressure signal. The sender fires
+    data whenever valid is asserted; the receiver must accept it.
   }];
 
-  let arguments = (ins ModportType:$interfaceSink);
-  let results = (outs ChannelType:$output);
+  let arguments = (ins AnyType:$rawInput, I1:$valid);
+  let results = (outs ChannelType:$chanOutput);
+  let hasCanonicalizeMethod = 1;
 
   let assemblyFormat = [{
-    $interfaceSink attr-dict `:` qualified(type($interfaceSink)) `->` qualified(type($output))
+    $rawInput `,` $valid attr-dict `:` type($rawInput)
   }];
-
-  let hasVerifier = 1;
 }
 
-def UnwrapSVInterfaceOp : ESI_Op<"unwrap.iface", [
+def UnwrapValidOnlyOp : ESI_Op<"unwrap.vo", [
+    DeclareOpInterfaceMethods<InferTypeOpInterface>,
     DeclareOpInterfaceMethods<ChannelOpInterface>
   ]> {
-  let summary = "Unwrap an SV interface from an ESI port";
+  let summary = "Unwrap a value from a valid-only ESI port";
   let description = [{
-    Unwrap an ESI channel into a SystemVerilog interface containing valid,
-    ready, and data signals.
+    Unwrap a ValidOnly channel into data and valid signals. There is no
+    ready input since ValidOnly has no backpressure.
   }];
 
-  let arguments = (ins ChannelType:$chanInput, ModportType:$interfaceSource);
-  let results = (outs);
+  let arguments = (ins ChannelType:$chanInput);
+  let results = (outs AnyType:$rawOutput, I1:$valid);
+  let hasCanonicalizeMethod = true;
+  let hasVerifier = 1;
 
   let assemblyFormat = [{
-    $chanInput `into` $interfaceSource attr-dict `:` `(` qualified(type($chanInput)) `,` qualified(type($interfaceSource)) `)`
+    $chanInput attr-dict `:` qualified(type($chanInput))
   }];
 
-  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    static LogicalResult mergeAndErase(UnwrapValidOnlyOp, WrapValidOnlyOp,
+                                       PatternRewriter&);
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -477,11 +490,15 @@ def WindowFieldType : ESI_Type<"WindowField"> {
     For lists, there are two possible encodings:
       - Parallel (default): a 'last' field to the struct to indicate that the
       end of the list is this frame.  If 'numItems' is specified for a list, a
-      '<fieldName>_size' (representing the number of valid items in the array)
-      field will be added to the struct.  When `<fieldName>_size` is less than
-      'numItems', `last` MUST be true meaning that all frames must be full
-      except for the last one. This format matches typical on-chip hardware
-      streaming interfaces but is terribly inefficient for serial links.
+      '<fieldName>_size' field will be added to the struct representing the
+      number of valid items in this frame, encoded as `(number of valid items -
+      1)`.  The number of valid items is always at least one, so a full frame
+      has `<fieldName>_size` == 'numItems' - 1 and the field is only
+      clog2('numItems') bits wide.  When `<fieldName>_size` is less than
+      'numItems' - 1 (i.e. the frame is not full), `last` MUST be true, meaning
+      that all frames must be full except for the last one. The parallel
+      encoding matches typical on-chip hardware streaming interfaces but is
+      terribly inefficient for serial links.
       - Serial (bulk transfer): in this encoding, there must be a 'header' frame
       immediately preceding the frame which contains the list field. That frame
       must include a special 'count' field which indicates how many items of the
@@ -491,6 +508,11 @@ def WindowFieldType : ESI_Type<"WindowField"> {
       the last transfer, the header should set the count to zero. This method
       allows for efficient transfers over serial links (no 'last' or '_size'
       fields) without requiring knowledge of the total list size up front.
+
+    Note: list types with zero bitwidth are supported merely so one does not
+    have to special case elsewhere. It is not recommended to actually use them
+    as there is no special casing here either: in the serial encoding, N data
+    frames will still be transmitted!
   }];
   let mnemonic = "window.field";
 
@@ -507,7 +529,7 @@ def WindowFieldType : ESI_Type<"WindowField"> {
   let genVerifyDecl = 1;
 }
 
-def WrapWindow : ESI_Physical_Op<"window.wrap", [Pure]> {
+def WrapWindow : ESI_Physical_Op<"window.wrap", [Pure, OperatesOnESITypes]> {
   let summary = "wrap a union into a data window";
 
   let arguments = (ins AnyType:$frame);
@@ -523,6 +545,7 @@ def WrapWindow : ESI_Physical_Op<"window.wrap", [Pure]> {
 
 def UnwrapWindow : ESI_Physical_Op<"window.unwrap", [
       Pure,
+      OperatesOnESITypes,
       DeclareOpInterfaceMethods<InferTypeOpInterface>
   ]> {
   let summary = "unwrap a data window into a union";

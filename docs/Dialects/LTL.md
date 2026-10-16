@@ -160,22 +160,59 @@ Sequence and property expressions in SVAs can specify a clock with respect to wh
 - `@(negedge clk) seqOrProp`. **Trigger on high-to-low clock edge.** Equivalent to `ltl.clock %seqOrProp, negedge %clk`.
 - `@(edge clk) seqOrProp`. **Trigger on any clock edge.** Equivalent to `ltl.clock %seqOrProp, edge %clk`.
 
+#### Atomic clocking
+
+An `i1` can be introduced as a one-cycle sequence sampled on an explicit clock with `ltl.clocked_atom`:
+
+```mlir
+ltl.clocked_atom %input, posedge %clock : i1
+```
+
+This operation is the explicitly clocked form of a boolean atom. It does not create a clocking scope for a sequence or property tree; it only records the clocking event used to sample `%input` and returns an `!ltl.sequence`.
+
+For example, `ltl.clocked_atom %a, posedge %clk : i1` represents the atomic sequence `a` sampled on the rising edge of `%clk`.
+
+#### Delay clocking
+
+`ltl.delay` takes the delayed input first, followed by the delay window:
+
+```
+ltl.delay %input, <delay>[, <length>]
+```
+
+For explicitly clocked delays, use `ltl.clocked_delay`:
+
+```
+ltl.clocked_delay %input, <edge> %clock, <delay>[, <length>]
+```
+
+`%clock` is an `i1` value (e.g. a module clock); `<edge>` is `posedge`, `negedge`, or `edge`. For example, `ltl.clocked_delay %s, posedge %clk, 3` means `%s` must hold 3 cycles later on `%clk` rising edges.
+
+`ltl.delay` is unclocked and may be resolved by an enclosing `ltl.clock` or by the `InferLTLClocks` pass. `ltl.clock` globally associates a sequence/property with a clock/edge; `ltl.clocked_delay` carries an explicit per-delay clock.
+
+Examples:
+
+```mlir
+ltl.delay %s, 3
+ltl.delay %s, 3, 0
+ltl.clocked_delay %s, posedge %clk, 3, 0
+```
+
 
 ### Disable Iff
 
-Properties in SVA can have a disable condition attached, which allows for preemptive resets to be expressed. If the disable condition is true at any time during the evaluation of a property, the property is considered disabled. (See IEEE 1800-2017 end of section 16.12 "Declaring properties".) This maps to the `ltl.disable` operation.
+Properties in SVA can have a disable condition attached, which allows for preemptive resets to be expressed. If the disable condition is true at any time during the evaluation of a property, the property is considered disabled. (See IEEE 1800-2017 end of section 16.12 "Declaring properties".)
 
-- `disable iff (expr) prop`. **Disable condition.** Equivalent to `ltl.disable %prop if %expr`.
+Since disable conditions cannot be nested (in fact, it is illegal to have a disable condition on any property which is instantiated in the definition of another), disable conditions can be implemented using the `enable` argument of the `verif.assert` and `verif.assume` operations. (See [Verif](./Verif.md#operations) dialect.)
 
-Note that SVAs only allow for entire properties to be disabled, at the point at which they are passed to an assert, assume, or cover statement. It is explicitly forbidden to define a property with a `disable iff` clause and then using it within another property. For example, the following is forbidden:
+- `assert property (disable iff (expr) prop);`. **Assertion with disable condition.** Equivalent to:
+```mlir
+%1 = moore.not %cond : <l1>
+%2 = moore.logic_to_int %1 : <i1>
+%cond_neg = moore.to_builtin_int %2 : i1
+verif.assert %prop if %cond_neg : i1
 ```
-property p0; disable iff (cond) a |-> b; endproperty
-property p1; eventually p0; endproperty
-```
-In this example, `p1` refers to property `p0`, which is illegal in SVA since `p0` itself defines a disable condition.
-
-In contrast, the LTL dialect explicitly allows for properties to be disabled at arbitrary points, and disabled properties to be used in other properties. Since a disabled nested property also disables the parent property, the IR can always be rewritten into a form where there is only one `disable iff` condition at the root of a property expression.  
-  
+where the `logic_to_int` conversion is only necessary if `%cond` is 4-valued.
 ## Mapping SVA to CIRCT dialects  
   
 Knowing how to map SVA constructs to CIRCT is important to allow these to expressed correctly in any front-end. Here you will find a non-exhaustive list of conversions from SVA to CIRCT dialects.  
@@ -183,26 +220,41 @@ Knowing how to map SVA constructs to CIRCT is important to allow these to expres
 - **properties**: `!ltl.property`.    
 - **sequences**: `!ltl.sequence`.  
   
-- **`disable iff (cond)`**:  `ltl.disable %prop if %cond`
+- **`assert property (disable iff (cond) expr);`**: 
+```mlir
+%1 = moore.not %cond : <l1>
+%2 = moore.logic_to_int %1 : <i1>
+%cond_neg = moore.to_builtin_int %2 : i1
+verif.assert %expr if %cond_neg : i1
+```
+
+where the `logic_to_int` conversion is only necessary if `%cond` is 4-valued.
+
 - **local variables**: Not currently possible to encode.  
 
 - **`$rose(a)`**: 
 ```mlir
-%1 = ltl.compreg %a, %clock : i1
+%1 = seq.compreg %a, %clock : i1
 %rose = comb.icmp bin ult %1, %a : i1  
 ```  
 
 - **`$fell(a)`**: 
 ```mlir
-%1 = ltl.compreg %a, %clock : i1
+%1 = seq.compreg %a, %clock : i1
 %fell = comb.icmp bin ugt %a, %1 : i1
 ```    
 
 - **`$stable(a)`**:
 ```mlir
-%1 = ltl.compreg %a, %clock : i1
-%rose = comb.icmp bin eq %a, %1 : i1
+%1 = seq.compreg %a, %clock : i1
+%stable = comb.icmp bin eq %a, %1 : i1
 ``` 
+
+- **`$changed(a)`**:
+```mlir
+%1 = seq.compreg %a, %clock : i1
+%changed = comb.icmp bin ne %a, %1 : i1
+```
 
 - **`$past(a, n)`**: 
 ```mlir
@@ -211,11 +263,95 @@ Knowing how to map SVA constructs to CIRCT is important to allow these to expres
 %1 = seq.shiftreg n, %a, %clk, %true, powerOn %zero : i1
 ``` 
 
-> The following functions are not yet supported by CIRCT:  
-> - **`$onehot(a)`**  
-> - **`$onehot0(a)`**  
-> - **`$isunknown(a)`**  
-> - **`$countones(a)`**     
+- **`$isunknown(a)`**:
+```mlir
+// For 1-bit 'a'
+%x = moore.constant 1'bx : <l1>
+%isunknown = moore.case_eq %a, %x : i1
+
+// For multi-bit 'a'
+%reduced = moore.reduce_xor %a : <l1>
+%x = moore.constant 1'bx : <l1>
+%isunknown = moore.case_eq %reduced, %x : i1
+```
+
+- **`$onehot0(a)`**:
+For 2-state input `%a` (where `%a` has type `iN`):
+
+```mlir
+%one = hw.constant 1 : iN
+%sub = comb.sub %a, %one : iN
+%and = comb.and %a, %sub : iN
+%zero = hw.constant 0 : iN
+%onehot0 = comb.icmp eq %and, %zero : iN
+```
+
+For 4-state input `%a` (where `%a` has type `!moore.lN`):
+First, `%a` is checked for unknown values (equivalent to `$isunknown(a)`). If
+any bits are unknown, the result is `1'b0`. Otherwise, it uses the 2-state
+lowering above on the coerced 2-state value:
+
+```mlir
+%isunknown = ... // see $isunknown lowering
+%coerced_a = moore.logic_to_int %a
+%int_a = moore.to_builtin_int %coerced_a
+%onehot0_2state = ... // 2-state lowering on %int_a
+%zero = hw.constant 0 : i1
+%onehot0 = comb.mux %isunknown, %zero, %onehot0_2state : i1
+```
+
+- **`$onehot(a)`**:
+For 2-state input `%a` (where `%a` has type `iN`):
+
+```mlir
+%one = hw.constant 1 : iN
+%sub = comb.sub %a, %one : iN
+%and = comb.and %a, %sub : iN
+%zero = hw.constant 0 : iN
+%onehot0 = comb.icmp eq %and, %zero : iN
+%notzero = comb.icmp ne %a, %zero : iN
+%onehot = comb.and %onehot0, %notzero : i1
+```
+
+For 4-state input `%a` (where `%a` has type `!moore.lN`):
+First, `%a` is checked for unknown values (equivalent to `$isunknown(a)`). If
+any bits are unknown, the result is `1'b0`. Otherwise, it uses the 2-state
+lowering above on the coerced 2-state value:
+
+```mlir
+%isunknown = ... // see $isunknown lowering
+%coerced_a = moore.logic_to_int %a
+%int_a = moore.to_builtin_int %coerced_a
+%onehot_2state = ... // 2-state lowering on %int_a
+%zero = hw.constant 0 : i1
+%onehot = comb.mux %isunknown, %zero, %onehot_2state : i1
+```
+
+- **`$countones(a)`**:
+For 2-state input `%a` (where `%a` has type `iN`):
+The popcount is computed by extracting each bit, zero-extending to
+`iM` (where `M = ceil(log2(N+1))`), and summing them:
+
+```mlir
+// For an 8-bit input, M=4 and padding is i3:
+%b0 = comb.extract %a from 0 : (i8) -> i1
+%ext0 = comb.concat %zeros3, %b0 : i3, i1
+%b1 = comb.extract %a from 1 : (i8) -> i1
+%ext1 = comb.concat %zeros3, %b1 : i3, i1
+%sum = comb.add %ext0, %ext1 : i4
+// ... for each bit
+```
+
+For 4-state input `%a` (where `%a` has type `!moore.lN`):
+x/z bits do not match logic value 1 and are excluded from the count. The value
+is coerced to 2-state (`logic_to_int` maps x/z to 0) and then the 2-state
+lowering is applied:
+
+```mlir
+%coerced_a = moore.logic_to_int %a
+%int_a = moore.to_builtin_int %coerced_a
+%countones = ... // 2-state lowering on %int_a
+```
   
   
 - **`a ##n b`**:   
@@ -349,8 +485,15 @@ ltl.not %s1 : !ltl.sequence
 %res = ltl.not %impl : !ltl.property  
 ```
 
-- **`strong(s)`**: default for coverpoints, not supported in other cases.
-- **`weak(s)`**: default for assert and assume, not supported for cover.  
+- **`strong(s)`**: 
+```mlir
+ltl.strong %s : !ltl.sequence  
+```  
+
+- **`weak(s)`**:
+```mlir
+ltl.weak %s : !ltl.sequence  
+```  
 
 - **`nexttime p`**:   
 ```mlir

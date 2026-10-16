@@ -13,6 +13,7 @@ add_circt_conversion_library(CIRCTMooreToCore
   CIRCTHW
   CIRCTLLHD
   CIRCTMoore
+  CIRCTSV
   CIRCTSim
   CIRCTVerif
   CIRCTTransforms
@@ -24,4 +25,5 @@ add_circt_conversion_library(CIRCTMooreToCore
   MLIRSCFToControlFlow
   MLIRSideEffectInterfaces
   MLIRTransforms
+  MLIRUBDialect
 )

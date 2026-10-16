@@ -663,25 +663,55 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
     // CHECK-NEXT:     sv.if [[TMP2]] {
     // CHECK-NEXT:       [[ASSERT_VERBOSE_COND:%.+]] = sv.macro.ref.expr @ASSERT_VERBOSE_COND_
     // CHECK-NEXT:       sv.if [[ASSERT_VERBOSE_COND]] {
-    // CHECK-NEXT:         sv.error "assert1 %d, %d"(%value, %false) : i42, i1
+    // CHECK-NEXT:         sv.error.procedural "assert1 %d, %d"(%value, %false) : i42, i1
     // CHECK-NEXT:       }
     // CHECK-NEXT:       [[STOP_COND:%.+]] = sv.macro.ref.expr @STOP_COND_
     // CHECK-NEXT:       sv.if [[STOP_COND]] {
-    // CHECK-NEXT:         sv.fatal
+    // CHECK-NEXT:         sv.fatal.procedural
     // CHECK-NEXT:       }
     // CHECK-NEXT:     }
     // CHECK-NEXT:     sv.if [[TMP4]] {
     // CHECK-NEXT:       [[ASSERT_VERBOSE_COND:%.+]] = sv.macro.ref.expr @ASSERT_VERBOSE_COND_
     // CHECK-NEXT:       sv.if [[ASSERT_VERBOSE_COND]] {
-    // CHECK-NEXT:         sv.error "assert2 %d"([[SIGNEDVAL]]) : i24
+    // CHECK-NEXT:         sv.error.procedural "assert2 %d"([[SIGNEDVAL]]) : i24
     // CHECK-NEXT:       }
     // CHECK-NEXT:       [[STOP_COND:%.+]] = sv.macro.ref.expr @STOP_COND_
     // CHECK-NEXT:       sv.if [[STOP_COND]] {
-    // CHECK-NEXT:         sv.fatal
+    // CHECK-NEXT:         sv.fatal.procedural
     // CHECK-NEXT:       }
     // CHECK-NEXT:     }
     // CHECK-NEXT:   }
     // CHECK-NEXT: }
+  }
+
+  // CHECK-LABEL: hw.module private @VerificationSpecialFormatString
+  firrtl.module private @VerificationSpecialFormatString(
+    in %clock: !firrtl.clock,
+    in %cond: !firrtl.uint<1>,
+    in %enable: !firrtl.uint<1>,
+    in %value: !firrtl.uint<42>,
+    in %value2: !firrtl.sint<24>,
+    in %i0: !firrtl.uint<0>
+  ) {
+    // Test special substitutions
+    // CHECK:      %[[TIME:.+]] = sv.system.time
+    // CHECK-NEXT: %[[TIME_SAMPLED:.+]] = sv.system.sampled %[[TIME]]
+    // CHECK:      sv.assert.concurrent posedge
+    // CHECK-SAME: message "Time: %0t"(%[[TIME_SAMPLED]]) : i64
+    %time = firrtl.fstring.time : !firrtl.fstring
+    firrtl.assert %clock, %cond, %enable, "Time: {{}}"(%time) : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1>, !firrtl.fstring {isConcurrent = true}
+
+    // CHECK:      sv.assume %cond, immediate message "Module: %m"
+    %hier = firrtl.fstring.hierarchicalmodulename : !firrtl.fstring
+    firrtl.assume %clock, %cond, %enable, "Module: {{}}"(%hier) : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1>, !firrtl.fstring
+
+
+    // CHECK: %[[TIME:.+]] = sv.system.time
+    // CHECK:      sv.if %ASSERT_VERBOSE_COND_ {
+    // CHECK-NEXT:   sv.error.procedural "In %m at %0t, value = %d"(%[[TIME]], %value) : i64, i42
+    %time2 = firrtl.fstring.time : !firrtl.fstring
+    %hier2 = firrtl.fstring.hierarchicalmodulename : !firrtl.fstring
+    firrtl.assert %clock, %cond, %enable, "In {{}} at {{}}, value = %d"(%hier2, %time2, %value) : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1>, !firrtl.fstring, !firrtl.fstring, !firrtl.uint<42> {format = "ifElseFatal", isConcurrent = true}
   }
 
   firrtl.module private @bar(in %io_cpu_flush: !firrtl.uint<1>) { }
@@ -774,8 +804,8 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
     firrtl.connect %out, %2 : !firrtl.uint<1>, !firrtl.uint<1>
   }
 
-  // CHECK-LABEL: hw.module private @Analog(inout %a1 : i1, inout %b1 : i1,
-  // CHECK:                          inout %c1 : i1, out outClock : !seq.clock) {
+  // CHECK-LABEL: hw.module private @Analog(in %a1 : !hw.inout<i1>, in %b1 : !hw.inout<i1>,
+  // CHECK:                          in %c1 : !hw.inout<i1>, out outClock : !seq.clock) {
   // CHECK-NEXT:   %0 = sv.read_inout %c1 : !hw.inout<i1>
   // CHECK-NEXT:   %1 = sv.read_inout %b1 : !hw.inout<i1>
   // CHECK-NEXT:   %2 = sv.read_inout %a1 : !hw.inout<i1>
@@ -830,7 +860,7 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
 
   // CHECK-LABEL:  hw.module private @SimpleEnum(in %source : i2, out sink : i2) {
   // CHECK-NEXT:    %valid = sv.localparam {value = 0 : i2} : i2
-  // CHECK-NEXT:    %0 = comb.icmp bin eq %source, %valid : i2 
+  // CHECK-NEXT:    %0 = comb.icmp bin eq %source, %valid : i2
   // CHECK-NEXT:    hw.output %source : i2
   // CHECK-NEXT:  }
   firrtl.module private @SimpleEnum(in %source: !firrtl.enum<valid: uint<0>, ready: uint<0>, data: uint<0>>,
@@ -895,6 +925,35 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
                                        out %sink: !firrtl.enum<a: uint<2>, b: uint<1>, c: uint<32>>) {
     %0 = firrtl.enumcreate a (%input) : (!firrtl.uint<2>) -> !firrtl.enum<a: uint<2>, b: uint<1>, c: uint<32>>
     firrtl.matchingconnect %sink, %0 : !firrtl.enum<a: uint<2>, b: uint<1>, c: uint<32>>
+  }
+
+  // Test for https://github.com/llvm/circt/issues/7388
+  // enumcreate with a zero-width input on a data enum should not crash.
+  // CHECK-LABEL: hw.module private @DataEnumCreateZeroWidth(out sink : !hw.struct<tag: i1, body: !hw.union<Some: i8, None: i0>>) {
+  // CHECK-NEXT:   %c0_i0 = hw.constant 0 : i0
+  // CHECK-NEXT:   %None = sv.localparam {value = true} : i1
+  // CHECK-NEXT:   %0 = hw.union_create "None", %c0_i0 : !hw.union<Some: i8, None: i0>
+  // CHECK-NEXT:   %1 = hw.struct_create (%None, %0) : !hw.struct<tag: i1, body: !hw.union<Some: i8, None: i0>>
+  // CHECK-NEXT:   hw.output %1 : !hw.struct<tag: i1, body: !hw.union<Some: i8, None: i0>>
+  // CHECK-NEXT: }
+  firrtl.module private @DataEnumCreateZeroWidth(
+      out %sink: !firrtl.enum<Some: uint<8>, None: uint<0>>) {
+    %c0_ui0 = firrtl.constant 0 : !firrtl.uint<0>
+    %0 = firrtl.enumcreate None(%c0_ui0) : (!firrtl.uint<0>) -> !firrtl.enum<Some: uint<8>, None: uint<0>>
+    firrtl.matchingconnect %sink, %0 : !firrtl.enum<Some: uint<8>, None: uint<0>>
+  }
+
+  // Test for https://github.com/llvm/circt/issues/7388
+  // istag on a zero-width enum (single variant, zero-width data) should not
+  // crash. The tag check is trivially true.
+  // CHECK-LABEL: hw.module private @IsTagZeroWidthEnum(out o : i1) {
+  // CHECK-NEXT:   %true = hw.constant true
+  // CHECK-NEXT:   hw.output %true : i1
+  // CHECK-NEXT: }
+  firrtl.module private @IsTagZeroWidthEnum(
+      in %e: !firrtl.enum<A: uint<0>>, out %o: !firrtl.uint<1>) {
+    %0 = firrtl.istag %e A : !firrtl.enum<A: uint<0>>
+    firrtl.matchingconnect %o, %0 : !firrtl.uint<1>
   }
 
   // CHECK-LABEL: IsInvalidIssue572
@@ -1420,6 +1479,28 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
     // CHECK-NEXT: hw.output %a : !hw.array<3xi1>
   }
 
+  // Bundle and vector creates with zero-bit operands must still produce well
+  // formed `hw.struct_create` / `hw.array_create` operations whose operand
+  // counts match the lowered aggregate type.  Use a deeply nested zero-width
+  // field (`bundle<a: bundle<b: vector<uint<0>, 2>>>`) so the recursion in
+  // `getZeroAttributeForType` is exercised at multiple levels.
+  // CHECK-LABEL: hw.module @MergeBundleZeroWidth
+  firrtl.module @MergeBundleZeroWidth(in %i: !firrtl.uint<8>, out %o: !firrtl.bundle<foo: bundle<a: bundle<b: vector<uint<0>, 2>>>, t: uint<8>>) {
+    %z = firrtl.aggregateconstant [[[0 : ui0, 0 : ui0]]] : !firrtl.bundle<a: bundle<b: vector<uint<0>, 2>>>
+    %0 = firrtl.bundlecreate %z, %i : (!firrtl.bundle<a: bundle<b: vector<uint<0>, 2>>>, !firrtl.uint<8>) -> !firrtl.bundle<foo: bundle<a: bundle<b: vector<uint<0>, 2>>>, t: uint<8>>
+    firrtl.matchingconnect %o, %0 : !firrtl.bundle<foo: bundle<a: bundle<b: vector<uint<0>, 2>>>, t: uint<8>>
+    // CHECK:               %[[ZAGG:.+]] = hw.aggregate_constant
+    // CHECK{LITERAL}-SAME: [[[0 : i0, 0 : i0]]] : !hw.struct<a: !hw.struct<b: !hw.array<2xi0>>>
+    // CHECK-NEXT:          %[[B:.+]] = hw.struct_create (%[[ZAGG]], %i) : !hw.struct<foo: !hw.struct<a: !hw.struct<b: !hw.array<2xi0>>>, t: i8>
+  }
+
+  // CHECK-LABEL: hw.module @MergeVectorZeroWidth
+  firrtl.module @MergeVectorZeroWidth(in %i: !firrtl.uint<0>, out %o: !firrtl.vector<uint<0>, 2>) {
+    %0 = firrtl.vectorcreate %i, %i : (!firrtl.uint<0>, !firrtl.uint<0>) -> !firrtl.vector<uint<0>, 2>
+    firrtl.matchingconnect %o, %0 : !firrtl.vector<uint<0>, 2>
+    // CHECK:      %[[V:.+]] = hw.aggregate_constant {{.*}} : !hw.array<2xi0>
+  }
+
   // CHECK-LABEL: hw.module @aggregateconstant
   firrtl.module @aggregateconstant(out %out : !firrtl.bundle<a: vector<vector<uint<8>, 2>, 2>, b: vector<vector<uint<8>, 2>, 2>>) {
     %0 = firrtl.aggregateconstant [[[0 : ui8, 1: ui8], [2 : ui8, 3: ui8]], [[4: ui8, 5: ui8], [6: ui8, 7:ui8]]] :
@@ -1467,7 +1548,7 @@ firrtl.circuit "Simple"   attributes {annotations = [{class =
     %result_iOut = firrtl.instance iOut @AnalogOutModA(out a: !firrtl.analog<8>)
     firrtl.attach %a, %result_iIn, %result_iOut : !firrtl.analog<8>, !firrtl.analog<8>, !firrtl.analog<8>
   }
-  // CHECK-LABEL: hw.module @AnalogMergeTwoWithPort(inout %a : i8) {
+  // CHECK-LABEL: hw.module @AnalogMergeTwoWithPort(in %a : !hw.inout<i8>) {
   // CHECK-NEXT:    hw.instance "iIn" @AnalogInModA(a: %a: !hw.inout<i8>) -> ()
   // CHECK-NEXT:    hw.instance "iOut" @AnalogOutModA(a: %a: !hw.inout<i8>) -> ()
   // CHECK-NEXT:    hw.output
@@ -1832,13 +1913,13 @@ firrtl.circuit "Foo" {
   }
   // CHECK: verif.formal @MyTest1
   // CHECK-SAME: {hello = 42 : i64} {
-  // CHECK-NEXT: [[A:%.+]] = verif.symbolic_value : i42
-  // CHECK-NEXT: hw.instance "Foo" @Foo(a: [[A]]: i42) -> (z: i42)
+  // CHECK-NEXT: %a = verif.symbolic_value : i42
+  // CHECK-NEXT: hw.instance "Foo" @Foo(a: %a: i42) -> (z: i42)
   firrtl.formal @MyTest1, @Foo {hello = 42 : i64}
   // CHECK: verif.formal @MyTest2
   // CHECK-SAME: {world = "abc"} {
-  // CHECK-NEXT: [[A:%.+]] = verif.symbolic_value : i42
-  // CHECK-NEXT: hw.instance "Foo" @Foo(a: [[A]]: i42) -> (z: i42)
+  // CHECK-NEXT: %a = verif.symbolic_value : i42
+  // CHECK-NEXT: hw.instance "Foo" @Foo(a: %a: i42) -> (z: i42)
   firrtl.formal @MyTest2, @Foo {world = "abc"}
 }
 
@@ -1898,5 +1979,117 @@ firrtl.circuit "Foo" {
     // CHECK: dbg.variable "d", [[TMP]]#1 : i1337
     dbg.variable "c", %c : !firrtl.uint<42>
     dbg.variable "d", %d : !firrtl.uint<1337>
+  }
+}
+
+// -----
+
+// Test that externalRequirements is transferred from
+// firrtl.extmodule to hw.module.extern during lowering.
+firrtl.circuit "ExternalRequirements" {
+  // CHECK-LABEL: hw.module.extern @ExtMod()
+  // CHECK-SAME: circt.external_requirements = ["lib1", "lib2"]
+  firrtl.extmodule @ExtMod() attributes {
+    externalRequirements = ["lib1", "lib2"]
+  }
+  firrtl.module @ExternalRequirements() {
+    firrtl.instance ext @ExtMod()
+  }
+}
+
+// -----
+
+// Test that instance_choice is lowered
+firrtl.circuit "InstanceChoiceTest" {
+  // CHECK-NOT: firrtl.option
+  // CHECK-NOT: firrtl.option_case
+  sv.macro.decl @targets$Opt$FPGA
+  sv.macro.decl @targets$Opt$ASIC
+  sv.macro.decl @targets$Power$Low
+  firrtl.option @Opt {
+    firrtl.option_case @FPGA { case_macro = @targets$Opt$FPGA }
+    firrtl.option_case @ASIC { case_macro = @targets$Opt$ASIC }
+  }
+
+  firrtl.option @Power {
+    firrtl.option_case @Low { case_macro = @targets$Power$Low }
+  }
+
+  sv.macro.decl @targets$Opt$InstanceChoiceUnit$inst
+  sv.macro.decl @targets$Power$InstanceChoiceTest$inst
+
+  firrtl.module private @ModuleDefault(in %in: !firrtl.uint<8>, out %out: !firrtl.uint<8>) {
+    firrtl.matchingconnect %out, %in : !firrtl.uint<8>
+  }
+
+  firrtl.module private @ModuleFPGA(in %in: !firrtl.uint<8>, out %out: !firrtl.uint<8>) {
+    firrtl.matchingconnect %out, %in : !firrtl.uint<8>
+  }
+
+  firrtl.module private @Bar() {}
+  firrtl.module private @Baz() {}
+
+  // CHECK-LABEL: hw.module @InstanceChoiceUnit
+  firrtl.module @InstanceChoiceUnit(in %in: !firrtl.uint<8>, out %out: !firrtl.uint<8>) {
+    // CHECK:      %[[WIRE:.+]] = sv.wire
+    // CHECK:      %[[READ:.+]] = sv.read_inout %[[WIRE]]
+    // CHECK:      sv.ifdef @targets$Opt$FPGA {
+    // CHECK-NEXT:   sv.ifdef @targets$Opt$ASIC {
+    // CHECK-NEXT:     sv.error "Multiple instance choice options defined for option 'Opt': 'targets$Opt$FPGA' and 'targets$Opt$ASIC'"
+    // CHECK-NEXT:   }
+    // CHECK:        %{{.+}} = hw.instance "inst_FPGA" sym @{{.+}} @ModuleFPGA
+    // CHECK-NEXT:   sv.assign %[[WIRE]]
+    // CHECK-NEXT:   sv.macro.def @targets$Opt$InstanceChoiceUnit$inst
+    // CHECK-SAME:   ([#hw.innerNameRef<@InstanceChoiceUnit::@{{.+}}>])
+    // CHECK-NEXT: } else {
+    // CHECK-NEXT:   sv.ifdef @targets$Opt$ASIC {
+    // CHECK:          hw.instance "inst_ASIC"
+    // CHECK:        } else {
+    // CHECK-NEXT:     sv.error "Required instance choice option 'Opt' not selected, must define one of: 'targets$Opt$FPGA', 'targets$Opt$ASIC'"
+    // CHECK-NEXT:   }
+    // CHECK-NEXT: }
+    // CHECK: hw.output %[[READ]]
+    %inst_in, %inst_out = firrtl.instance_choice inst {instance_macro = @targets$Opt$InstanceChoiceUnit$inst} @ModuleDefault alternatives @Opt
+                          { @FPGA -> @ModuleFPGA, @ASIC -> @ModuleDefault } (in in: !firrtl.uint<8>, out out: !firrtl.uint<8>)
+    firrtl.matchingconnect %inst_in, %in : !firrtl.uint<8>
+    firrtl.matchingconnect %out, %inst_out : !firrtl.uint<8>
+  }
+
+  // CHECK-LABEL: hw.module @InstanceChoiceTest
+  firrtl.module @InstanceChoiceTest(in %in: !firrtl.uint<8>, out %out: !firrtl.uint<8>) {
+    %inst_in, %inst_out = firrtl.instance inst @InstanceChoiceUnit (in in: !firrtl.uint<8>, out out: !firrtl.uint<8>)
+
+    firrtl.matchingconnect %inst_in, %in : !firrtl.uint<8>
+    firrtl.matchingconnect %out, %inst_out : !firrtl.uint<8>
+    firrtl.instance_choice inst {instance_macro = @targets$Power$InstanceChoiceTest$inst} @Bar alternatives @Power { @Low -> @Baz } ()
+  }
+}
+
+// -----
+
+firrtl.circuit "RegInitial" {
+  // CHECK-LABEL: hw.module @RegInitial
+  firrtl.module @RegInitial(in %clock: !firrtl.clock, in %reset: !firrtl.uint<1>,
+                            in %d: !firrtl.uint<8>, out %q: !firrtl.uint<8>) {
+    // CHECK: seq.firreg %d clock %clock preset 5 : i8
+    %r = firrtl.reg %clock {initial = 5 : ui8} : !firrtl.clock, !firrtl.uint<8>
+    firrtl.matchingconnect %r, %d : !firrtl.uint<8>
+
+    %c7 = firrtl.constant 7 : !firrtl.uint<8>
+    // CHECK: seq.firreg {{.*}} clock %clock reset sync %reset, {{.*}} preset 0 : i8
+    %s = firrtl.regreset %clock, %reset, %c7 {initial = 0 : ui8} : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<8>, !firrtl.uint<8>
+
+    firrtl.matchingconnect %q, %r : !firrtl.uint<8>
+  }
+
+  // Signed register with a negative initial value. The bit pattern is preserved
+  // as an unsigned preset on the lowered seq.firreg (si8 -1 -> i8 255).
+  // CHECK-LABEL: hw.module @RegInitialSigned
+  firrtl.module @RegInitialSigned(in %clock: !firrtl.clock,
+                                  in %d: !firrtl.sint<8>, out %q: !firrtl.sint<8>) {
+    // CHECK: seq.firreg %d clock %clock preset 255 : i8
+    %t = firrtl.reg %clock {initial = -1 : si8} : !firrtl.clock, !firrtl.sint<8>
+    firrtl.matchingconnect %t, %d : !firrtl.sint<8>
+    firrtl.matchingconnect %q, %t : !firrtl.sint<8>
   }
 }

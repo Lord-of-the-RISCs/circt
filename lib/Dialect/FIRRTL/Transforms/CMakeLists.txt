@@ -1,6 +1,7 @@
 add_circt_dialect_library(CIRCTFIRRTLTransforms
   AddSeqMemPorts.cpp
   AnnotateInputOnlyModules.cpp
+  PopulateInstanceChoiceSymbols.cpp
   AssignOutputDirs.cpp
   BlackBoxReader.cpp
   CheckCombLoops.cpp
@@ -15,9 +16,11 @@ add_circt_dialect_library(CIRCTFIRRTLTransforms
   ExtractInstances.cpp
   FinalizeIR.cpp
   FlattenMemory.cpp
+  FullReset.cpp
   GrandCentral.cpp
   IMConstProp.cpp
   IMDeadCodeElim.cpp
+  InferDomains.cpp
   InferReadWrite.cpp
   InferResets.cpp
   InferWidths.cpp
@@ -40,10 +43,10 @@ add_circt_dialect_library(CIRCTFIRRTLTransforms
   LowerMemory.cpp
   LowerOpenAggs.cpp
   LowerSignatures.cpp
+  LowerSizeOf.cpp
   LowerTypes.cpp
   LowerXMR.cpp
   MaterializeDebugInfo.cpp
-  MemToRegOfVec.cpp
   MergeConnections.cpp
   ModuleInliner.cpp
   ModuleSummary.cpp
@@ -54,14 +57,13 @@ add_circt_dialect_library(CIRCTFIRRTLTransforms
   ProbesToSignals.cpp
   RandomizeRegisterInit.cpp
   RegisterOptimizer.cpp
-  RemoveUnusedPorts.cpp
   ResolvePaths.cpp
   ResolveTraces.cpp
   SFCCompat.cpp
   SpecializeLayers.cpp
   SpecializeOption.cpp
+  StripDomains.cpp
   VBToBV.cpp
-  Vectorization.cpp
 
   DEPENDS
   CIRCTFIRRTLTransformsIncGen

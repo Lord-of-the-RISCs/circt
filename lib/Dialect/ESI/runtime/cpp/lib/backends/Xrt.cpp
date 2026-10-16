@@ -32,20 +32,38 @@ using namespace esi::backends::xrt;
 
 /// Parse the connection std::string and instantiate the accelerator. Connection
 /// std::string format:
-///  <xclbin>[:<device_id>]
-/// wherein <device_id> is in BDF format.
+///  <xclbin>[SEP<device_id>]
+/// wherein <device_id> is in BDF format (e.g. "0000:3b:00.1").
+/// SEP is ':' on Unix and ';' on Windows to avoid conflicts with Windows drive
+/// letters (e.g. "C:\path\to.xclbin") and BDF colons.
 std::unique_ptr<AcceleratorConnection>
 XrtAccelerator::connect(Context &ctxt, std::string connectionString) {
   std::string xclbin;
   std::string device_id;
 
-  size_t colon = connectionString.find(':');
-  if (colon == std::string::npos) {
+#ifdef _WIN32
+  constexpr char SEP = ';';
+#else
+  constexpr char SEP = ':';
+#endif
+
+  size_t sep = connectionString.find(SEP);
+  if (sep == std::string::npos) {
     xclbin = connectionString;
   } else {
-    xclbin = connectionString.substr(0, colon);
-    device_id = connectionString.substr(colon + 1);
+    xclbin = connectionString.substr(0, sep);
+    device_id = connectionString.substr(sep + 1);
   }
+
+  // Validate that both parts are non-empty when present.
+  if (xclbin.empty())
+    throw std::runtime_error(
+        std::string("connection string must be of the form ") + "'<xclbin>[" +
+        SEP + "<device_id>]': xclbin path cannot be empty");
+  if (sep != std::string::npos && device_id.empty())
+    throw std::runtime_error(
+        std::string("connection string must be of the form ") + "'<xclbin>[" +
+        SEP + "<device_id>]': device_id cannot be empty");
 
   return make_unique<XrtAccelerator>(ctxt, xclbin, device_id);
 }
@@ -112,7 +130,7 @@ public:
       : MMIO(conn, idPath, clients), ip(ip) {}
 
   uint64_t read(uint32_t addr) const override {
-    std::lock_guard<std::mutex> lock(m);
+    std::lock_guard<std::mutex> lock(mmioCmdLock);
 
     // Write the address to the indirect location register.
     xrt_write(IndirectLocation, addr);
@@ -128,7 +146,7 @@ public:
     return ret;
   }
   void write(uint32_t addr, uint64_t data) override {
-    std::lock_guard<std::mutex> lock(m);
+    std::lock_guard<std::mutex> lock(mmioCmdLock);
 
     // Write the address to the indirect location register.
     xrt_write(IndirectLocation, addr);
@@ -158,7 +176,6 @@ public:
 
 private:
   ::xrt::ip &ip;
-  mutable std::mutex m;
 };
 } // namespace
 
@@ -193,8 +210,17 @@ public:
 
   std::unique_ptr<HostMemRegion>
   allocate(std::size_t size, HostMem::Options opts) const override {
-    return std::unique_ptr<HostMemRegion>(
-        new XrtHostMemRegion(device, size, opts, memoryGroup));
+    if (size == 0)
+      return nullptr;
+    try {
+      return std::unique_ptr<HostMemRegion>(
+          new XrtHostMemRegion(device, size, opts, memoryGroup));
+    } catch (const std::exception &e) {
+      getConnection().getLogger().error(
+          "xrt_hostmem", "Failed to allocate " + std::to_string(size) +
+                             " bytes of host memory: " + e.what());
+      return nullptr;
+    }
   }
 
 private:

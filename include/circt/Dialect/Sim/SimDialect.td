@@ -16,6 +16,8 @@
 include "mlir/IR/DialectBase.td"
 
 def SimDialect : Dialect {
+  // TODO: Migrate custom assembly formats to prop-dict.
+  let useStrictPropertiesInAssemblyFormat = 0;
   let name = "sim";
   let cppNamespace = "::circt::sim";
 
@@ -24,7 +26,10 @@ def SimDialect : Dialect {
     The `sim` dialect is intented to model simulator-specific operations.
   }];
 
-  let dependentDialects = ["circt::hw::HWDialect"];
+  let dependentDialects = [
+    "circt::hw::HWDialect",
+    "circt::seq::SeqDialect"
+  ];
 
   let useDefaultAttributePrinterParser = 0;
   let useDefaultTypePrinterParser = 1;

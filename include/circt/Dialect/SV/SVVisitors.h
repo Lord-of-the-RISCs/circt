@@ -32,21 +32,22 @@ public:
             IndexedPartSelectInOutOp, IndexedPartSelectOp, StructFieldInOutOp,
             ConstantXOp, ConstantZOp, ConstantStrOp, MacroRefExprOp,
             MacroRefExprSEOp, UnpackedArrayCreateOp, UnpackedOpenArrayCastOp,
-            SFormatFOp,
+            SFormatFOp, ConcatStrOp,
             // Declarations.
-            RegOp, WireOp, LogicOp, LocalParamOp, XMROp, XMRRefOp,
+            RegOp, WireOp, VarOp, LogicOp, LocalParamOp, XMROp, XMRRefOp,
             // Control flow.
             OrderedOutputOp, IfDefOp, IfDefProceduralOp, IfOp, AlwaysOp,
             AlwaysCombOp, AlwaysFFOp, InitialOp, CaseOp,
             // Other Statements.
-            AssignOp, BPAssignOp, PAssignOp, ForceOp, ReleaseOp, AliasOp,
-            FWriteOp, FFlushOp, SystemFunctionOp, VerbatimOp, MacroRefOp,
-            FuncCallOp, FuncCallProceduralOp, ReturnOp, IncludeOp, MacroErrorOp,
+            AssignOp, VarAssignOp, BPAssignOp, PAssignOp, ForceOp, ReleaseOp,
+            AliasOp, WriteOp, FWriteOp, FFlushOp, FCloseOp, SystemFunctionOp,
+            VerbatimOp, MacroRefOp, FuncCallOp, FuncCallProceduralOp, ReturnOp,
+            IncludeOp, MacroErrorOp,
             // Type declarations.
-            InterfaceOp, SVVerbatimSourceOp, InterfaceSignalOp,
-            InterfaceModportOp, InterfaceInstanceOp, GetModportOp,
-            AssignInterfaceSignalOp, ReadInterfaceSignalOp, MacroDeclOp,
-            MacroDefOp, FuncOp, FuncDPIImportOp,
+            PackageOp, PackageExternOp, InterfaceOp, SVVerbatimSourceOp,
+            InterfaceSignalOp, InterfaceModportOp, InterfaceInstanceOp,
+            GetModportOp, AssignInterfaceSignalOp, ReadInterfaceSignalOp,
+            MacroDeclOp, MacroDefOp, FuncOp, FuncDPIImportOp,
             // Verification statements.
             AssertOp, AssumeOp, CoverOp, AssertConcurrentOp, AssumeConcurrentOp,
             CoverConcurrentOp, AssertPropertyOp, AssumePropertyOp,
@@ -56,11 +57,12 @@ public:
             // Simulator control tasks
             StopOp, FinishOp, ExitOp,
             // Severity message tasks
-            FatalOp, ErrorOp, WarningOp, InfoOp,
+            FatalProceduralOp, FatalOp, ErrorProceduralOp, WarningProceduralOp,
+            InfoProceduralOp, ErrorOp, WarningOp, InfoOp,
             // Memory loading tasks
             ReadMemOp,
             // Generate statements
-            GenerateOp, GenerateCaseOp,
+            GenerateOp, GenerateCaseOp, GenerateForOp,
             // For statements
             ForOp,
             // Sampled value functiions
@@ -94,6 +96,7 @@ public:
   // Declarations
   HANDLE(RegOp, Unhandled);
   HANDLE(WireOp, Unhandled);
+  HANDLE(VarOp, Unhandled);
   HANDLE(LogicOp, Unhandled);
   HANDLE(LocalParamOp, Unhandled);
   HANDLE(XMROp, Unhandled);
@@ -115,6 +118,7 @@ public:
   HANDLE(UnpackedArrayCreateOp, Unhandled);
   HANDLE(UnpackedOpenArrayCastOp, Unhandled);
   HANDLE(SFormatFOp, Unhandled);
+  HANDLE(ConcatStrOp, Unhandled);
 
   // Control flow.
   HANDLE(OrderedOutputOp, Unhandled);
@@ -129,13 +133,16 @@ public:
 
   // Other Statements.
   HANDLE(AssignOp, Unhandled);
+  HANDLE(VarAssignOp, Unhandled);
   HANDLE(BPAssignOp, Unhandled);
   HANDLE(PAssignOp, Unhandled);
   HANDLE(ForceOp, Unhandled);
   HANDLE(ReleaseOp, Unhandled);
   HANDLE(AliasOp, Unhandled);
+  HANDLE(WriteOp, Unhandled);
   HANDLE(FWriteOp, Unhandled);
   HANDLE(FFlushOp, Unhandled);
+  HANDLE(FCloseOp, Unhandled);
   HANDLE(SystemFunctionOp, Unhandled);
   HANDLE(FuncCallProceduralOp, Unhandled);
   HANDLE(FuncCallOp, Unhandled);
@@ -146,6 +153,8 @@ public:
   HANDLE(MacroErrorOp, Unhandled);
 
   // Type declarations.
+  HANDLE(PackageOp, Unhandled);
+  HANDLE(PackageExternOp, Unhandled);
   HANDLE(InterfaceOp, Unhandled);
   HANDLE(SVVerbatimSourceOp, Unhandled);
   HANDLE(InterfaceInstanceOp, Unhandled);
@@ -179,7 +188,11 @@ public:
   HANDLE(ExitOp, Unhandled);
 
   // Severity message tasks
+  HANDLE(FatalProceduralOp, Unhandled);
   HANDLE(FatalOp, Unhandled);
+  HANDLE(ErrorProceduralOp, Unhandled);
+  HANDLE(WarningProceduralOp, Unhandled);
+  HANDLE(InfoProceduralOp, Unhandled);
   HANDLE(ErrorOp, Unhandled);
   HANDLE(WarningOp, Unhandled);
   HANDLE(InfoOp, Unhandled);
@@ -190,6 +203,7 @@ public:
   // Generate statements
   HANDLE(GenerateOp, Unhandled);
   HANDLE(GenerateCaseOp, Unhandled);
+  HANDLE(GenerateForOp, Unhandled);
 
   // For loop.
   HANDLE(ForOp, Unhandled);

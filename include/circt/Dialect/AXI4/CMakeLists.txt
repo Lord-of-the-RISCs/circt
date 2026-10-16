@@ -1,0 +1,22 @@
+add_circt_dialect(AXI4 axi4)
+add_circt_doc(AXI4Ops Dialects/AXI4Ops -gen-op-doc -dialect axi4)
+add_circt_doc(AXI4Attributes Dialects/AXI4Attributes -gen-attrdef-doc -dialect axi4)
+add_circt_doc(AXI4Types Dialects/AXI4Types -gen-typedef-doc -dialect axi4)
+add_circt_doc(AXI4 Dialects/AXI4Enums -gen-enum-doc -dialect axi4)
+
+set(LLVM_TARGET_DEFINITIONS AXI4.td)
+mlir_tablegen(AXI4Enums.h.inc -gen-enum-decls)
+mlir_tablegen(AXI4Enums.cpp.inc -gen-enum-defs)
+add_public_tablegen_target(MLIRAXI4EnumsIncGen)
+add_dependencies(circt-headers MLIRAXI4EnumsIncGen)
+
+mlir_tablegen(AXI4Attributes.h.inc -gen-attrdef-decls -attrdefs-dialect=axi4)
+mlir_tablegen(AXI4Attributes.cpp.inc -gen-attrdef-defs -attrdefs-dialect=axi4)
+add_public_tablegen_target(MLIRAXI4AttributesIncGen)
+add_dependencies(circt-headers MLIRAXI4AttributesIncGen)
+
+set(LLVM_TARGET_DEFINITIONS AXI4Passes.td)
+mlir_tablegen(AXI4Passes.h.inc -gen-pass-decls)
+add_public_tablegen_target(CIRCTAXI4TransformsIncGen)
+add_dependencies(circt-headers CIRCTAXI4TransformsIncGen)
+add_circt_doc(AXI4Passes AXI4Passes -gen-pass-doc)

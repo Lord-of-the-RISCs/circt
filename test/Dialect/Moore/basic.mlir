@@ -5,6 +5,11 @@ moore.module @Empty() {
   // CHECK: moore.output
 }
 
+// CHECK-LABEL: moore.module @EmptyWithAttrs() attributes {sv.attributes = [#sv.attribute<"foo">]}
+moore.module @EmptyWithAttrs() attributes {sv.attributes = [#sv.attribute<"foo">]} {
+  // CHECK: moore.output
+}
+
 // CHECK-LABEL: moore.module @Ports
 moore.module @Ports(
   // CHECK-SAME: in %a : !moore.string
@@ -135,6 +140,10 @@ moore.module @Expressions(
   in %d: !moore.l32,
   // CHECK-SAME: in [[X:%[^:]+]] : !moore.i1
   in %x: !moore.i1,
+  // CHECK-SAME: in [[BA:%[^:]+]] : i1
+  in %ba : i1,
+  // CHECK-SAME: in [[BB:%[^:]+]] : i32
+  in %bb : i32,
 
   // CHECK-SAME: in [[ARRAY1:%[^:]+]] : !moore.uarray<4 x i8>
   in %array1: !moore.uarray<4 x i8>,
@@ -185,8 +194,6 @@ moore.module @Expressions(
   // CHECK: moore.constant b1010XZ : l8
   moore.constant b1010XZ : l8
 
-  // CHECK: moore.conversion [[A]] : !moore.i32 -> !moore.l32
-  moore.conversion %a : !moore.i32 -> !moore.l32
   // CHECK: moore.packed_to_sbv [[STRUCT1]] : struct<{a: i32, b: i32}>
   moore.packed_to_sbv %struct1 : struct<{a: i32, b: i32}>
   // CHECK: moore.sbv_to_packed [[C]] : struct<{u: l16, v: l16}>
@@ -195,8 +202,14 @@ moore.module @Expressions(
   moore.logic_to_int %c : l32
   // CHECK: moore.int_to_logic [[A]] : i32
   moore.int_to_logic %a : i32
-  // CHECK: moore.to_builtin_bool [[X]] : i1
-  moore.to_builtin_bool %x : i1
+  // CHECK: moore.to_builtin_int [[X]] : i1
+  moore.to_builtin_int %x : i1
+  // CHECK: moore.to_builtin_int [[A]] : i32
+  moore.to_builtin_int %a : i32
+  // CHECK: moore.from_builtin_int [[BA]] : i1
+  moore.from_builtin_int %ba : i1
+  // CHECK: moore.from_builtin_int [[BB]] : i32
+  moore.from_builtin_int %bb : i32
 
   // CHECK: moore.neg [[A]] : i32
   moore.neg %a : i32
@@ -432,6 +445,11 @@ func.func @FormatStrings(%arg0: !moore.format_string, %arg1: !moore.i42, %arg2: 
   moore.fmt.real float %arg2, align right fieldWidth 12 : f32
   // CHECK: moore.fmt.real exponential %arg3, align right fracDigits 5 : f64
   moore.fmt.real exponential %arg3, align right fracDigits 5 : f64
+
+  // CHECK: moore.fmt.hier_path
+  moore.fmt.hier_path
+  // CHECK: moore.fmt.hier_path escaped
+  moore.fmt.hier_path escaped
   return
 }
 
@@ -463,11 +481,53 @@ func.func @SeverityAndDisplayBuiltins(%arg0: !moore.format_string) {
 }
 
 // CHECK-LABEL: func.func @MathBuiltins
-func.func @MathBuiltins(%arg0: !moore.i32, %arg1: !moore.l42) {
+func.func @MathBuiltins(%arg0: !moore.i32, %arg1: !moore.l42, %arg2: !moore.f64) {
   // CHECK: moore.builtin.clog2 %arg0 : i32
   moore.builtin.clog2 %arg0 : i32
   // CHECK: moore.builtin.clog2 %arg1 : l42
   moore.builtin.clog2 %arg1 : l42
+    // CHECK: moore.builtin.ln %arg2 : f64
+  moore.builtin.ln %arg2 : f64
+  // CHECK: moore.builtin.log10 %arg2 : f64
+  moore.builtin.log10 %arg2 : f64
+  // CHECK: moore.fpow %arg2, %arg2 : f64
+  moore.fpow %arg2, %arg2 : f64
+  // CHECK: moore.builtin.exp %arg2 : f64
+  moore.builtin.exp %arg2 : f64
+  // CHECK: moore.builtin.sqrt %arg2 : f64
+  moore.builtin.sqrt %arg2 : f64
+  // CHECK: moore.builtin.floor %arg2 : f64
+  moore.builtin.floor %arg2 : f64
+  // CHECK: moore.builtin.ceil %arg2 : f64
+  moore.builtin.ceil %arg2 : f64
+  // CHECK: moore.builtin.sin %arg2 : f64
+  moore.builtin.sin %arg2 : f64
+  // CHECK: moore.builtin.cos %arg2 : f64
+  moore.builtin.cos %arg2 : f64
+  // CHECK: moore.builtin.tan %arg2 : f64
+  moore.builtin.tan %arg2 : f64
+  // CHECK: moore.builtin.asin %arg2 : f64
+  moore.builtin.asin %arg2 : f64
+  // CHECK: moore.builtin.acos %arg2 : f64
+  moore.builtin.acos %arg2 : f64
+  // CHECK: moore.builtin.atan %arg2 : f64
+  moore.builtin.atan %arg2 : f64
+  // CHECK: moore.builtin.atan2 %arg2, %arg2 : f64
+  moore.builtin.atan2 %arg2, %arg2  : f64
+  // CHECK: moore.builtin.hypot %arg2, %arg2 : f64
+  moore.builtin.hypot %arg2, %arg2  : f64
+  // CHECK: moore.builtin.sinh %arg2 : f64
+  moore.builtin.sinh %arg2 : f64
+  // CHECK: moore.builtin.cosh %arg2 : f64
+  moore.builtin.cosh %arg2 : f64
+  // CHECK: moore.builtin.tanh %arg2 : f64
+  moore.builtin.tanh %arg2 : f64
+  // CHECK: moore.builtin.asinh %arg2 : f64
+  moore.builtin.asinh %arg2 : f64
+  // CHECK: moore.builtin.acosh %arg2 : f64
+  moore.builtin.acosh %arg2 : f64
+  // CHECK: moore.builtin.atanh %arg2 : f64
+  moore.builtin.atanh %arg2 : f64
   return
 }
 
@@ -531,5 +591,56 @@ func.func @StringConversion(%a: !moore.i32, %b: !moore.string) {
   moore.int_to_string %a : i32
   // CHECK: moore.string_to_int [[B]] : i32
   moore.string_to_int %b : i32
+  return
+}
+
+// CHECK-LABEL: func.func @StringOperations
+func.func @StringOperations(%arg0 : !moore.string, %arg1 : !moore.string) {
+  // CHECK: moore.string.concat ()
+  moore.string.concat ()
+  // CHECK: moore.string.concat (%arg0)
+  moore.string.concat (%arg0)
+  // CHECK: moore.string.concat (%arg0, %arg1)
+  moore.string.concat (%arg0, %arg1)
+  // CHECK: moore.string.len %arg0
+  moore.string.len %arg0
+
+  return
+}
+
+// CHECK-LABEL: moore.coroutine @myTask(%arg0: !moore.ref<l1>)
+moore.coroutine @myTask(%arg0: !moore.ref<l1>) {
+  // CHECK: moore.wait_event
+  moore.wait_event {
+    %0 = moore.read %arg0 : <l1>
+    moore.detect_event posedge %0 : l1
+  }
+  // CHECK: moore.return
+  moore.return
+}
+
+// CHECK-LABEL: moore.coroutine private @privateTask()
+moore.coroutine private @privateTask() {
+  moore.return
+}
+
+moore.module @CoroutineCallTest() {
+  %clk = moore.variable : <l1>
+  moore.procedure initial {
+    // CHECK: moore.call_coroutine @myTask(%clk) : (!moore.ref<l1>) -> ()
+    moore.call_coroutine @myTask(%clk) : (!moore.ref<l1>) -> ()
+    moore.return
+  }
+  moore.output
+}
+
+// CHECK-LABEL: func.func @ReadMemOps
+func.func @ReadMemOps(%arg0: !moore.string, %arg1: !moore.ref<uarray<16 x l8>>, %arg2: !moore.ref<queue<l8, 0>>, %arg3: !moore.i32) {
+  // CHECK: moore.builtin.readmem hex %arg0, %arg1 {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<uarray<16 x l8>>
+  moore.builtin.readmem hex %arg0, %arg1 {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<uarray<16 x l8>>
+  // CHECK: moore.builtin.readmem bin %arg0, %arg1 start = %arg3 finish = %arg3 slice[%arg3, %arg3] {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !moore.ref<uarray<16 x l8>>
+  moore.builtin.readmem bin %arg0, %arg1 start = %arg3 finish = %arg3 slice[%arg3, %arg3] {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !moore.ref<uarray<16 x l8>>
+  // CHECK: moore.builtin.readmem hex %arg0, %arg2 {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<queue<l8, 0>>
+  moore.builtin.readmem hex %arg0, %arg2 {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<queue<l8, 0>>
   return
 }

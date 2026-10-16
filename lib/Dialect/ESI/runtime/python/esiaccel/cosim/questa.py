@@ -19,18 +19,20 @@ class Questa(Simulator):
       sources: SourceFiles,
       run_dir: Path,
       debug: bool,
+      save_waveform: bool = False,
       run_stdout_callback: Optional[Callable[[str], None]] = None,
       run_stderr_callback: Optional[Callable[[str], None]] = None,
       compile_stdout_callback: Optional[Callable[[str], None]] = None,
       compile_stderr_callback: Optional[Callable[[str], None]] = None,
       make_default_logs: bool = True,
-      macro_definitions: Optional[Dict[str, str]] = None,
+      macro_definitions: Optional[Dict[str, Optional[str]]] = None,
       # An optional list of questa error codes to suppress
       suppressed_questa_errors: Optional[List[int]] = None):
     super().__init__(
         sources=sources,
         run_dir=run_dir,
         debug=debug,
+        save_waveform=save_waveform,
         run_stdout_callback=run_stdout_callback,
         run_stderr_callback=run_stderr_callback,
         compile_stdout_callback=compile_stdout_callback,
@@ -66,14 +68,15 @@ class Questa(Simulator):
     else:
       suppressed_questa_errors_cmd = ""
 
+    acc_flag = " +acc" if self.debug else ""
     for src in sources:
       cmds.append(
-          f"vlog -incr +acc -sv {macro_definitions_cmd} {suppressed_questa_errors_cmd} +define+TOP_MODULE={self.sources.top}"
+          f"vlog -incr{acc_flag} -sv {macro_definitions_cmd} {suppressed_questa_errors_cmd} +define+TOP_MODULE={self.sources.top}"
           f" +define+SIMULATION {src.as_posix()}")
-    cmds.append(f"vopt -incr driver -o driver_opt +acc")
+    cmds.append(f"vopt -incr driver -o driver_opt{acc_flag}")
     return cmds
 
-  def compile_commands(self) -> List[List[str]]:
+  def compile_commands(self) -> List[Simulator.CompileStep]:
     with open("compile.do", "w") as f:
       for cmd in self.internal_compile_commands():
         f.write(cmd)
@@ -129,13 +132,29 @@ class Questa(Simulator):
           inner_command: str,
           gui: bool = False,
           server_only: bool = False) -> int:
-    """Override the Simulator.run() to add a soft link in the run directory (to
+    """Override the Simulator.run() to add a link in the run directory (to
     the work directory) before running vsim the usual way."""
 
-    # Create a soft link to the work directory.
+    # Ensure the work library is accessible from run_dir. Compiles run in a
+    # different directory (e.g. a cached class compile) so we need a link/copy
+    # so vsim can find it.
     workDir = self.run_dir / "work"
-    if not workDir.exists():
-      os.symlink(Path(os.getcwd()) / "work", workDir)
+    compiledWork = Path(os.getcwd()) / "work"
+    if not workDir.exists() and compiledWork.exists():
+      if os.name == "nt":
+        # os.symlink requires elevated privileges on Windows; use a junction
+        # (which doesn't need them) so compiled outputs remain shared.
+        import subprocess as _sp
+        _sp.run(
+            ["cmd", "/c", "mklink", "/J",
+             str(workDir),
+             str(compiledWork)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+      else:
+        os.symlink(compiledWork, workDir, target_is_directory=True)
 
     # Run the simulation.
     return super().run(inner_command, gui, server_only=server_only)

@@ -33,7 +33,6 @@
 using namespace circt;
 using namespace seq;
 using hw::HWModuleOp;
-using llvm::MapVector;
 
 namespace circt {
 #define GEN_PASS_DEF_LOWERSEQTOSV
@@ -46,6 +45,7 @@ struct SeqToSVPass : public impl::LowerSeqToSVBase<SeqToSVPass> {
   using LowerSeqToSVBase<SeqToSVPass>::lowerToAlwaysFF;
   using LowerSeqToSVBase<SeqToSVPass>::disableRegRandomization;
   using LowerSeqToSVBase<SeqToSVPass>::emitSeparateAlwaysBlocks;
+  using LowerSeqToSVBase<SeqToSVPass>::emitPresetAsInlineInit;
   using LowerSeqToSVBase<SeqToSVPass>::LowerSeqToSVBase;
   using LowerSeqToSVBase<SeqToSVPass>::numSubaccessRestored;
 };
@@ -319,7 +319,7 @@ public:
         rewriter, loc, llvm::SmallVector<sv::EventControl>{},
         llvm::SmallVector<Value>{}, [&]() {
           sv::IfOp::create(
-              rewriter, loc, comb::createOrFoldNot(loc, clk, rewriter), [&]() {
+              rewriter, loc, comb::createOrFoldNot(rewriter, loc, clk), [&]() {
                 sv::PAssignOp::create(rewriter, loc, enableLatch, enable);
               });
         });
@@ -623,9 +623,9 @@ void SeqToSVPass::runOnOperation() {
         auto &state = moduleAndState.second;
         auto module = state.module;
         SeqToSVTypeConverter typeConverter;
-        FirRegLowering regLowering(typeConverter, module, pathTable,
-                                   disableRegRandomization,
-                                   emitSeparateAlwaysBlocks);
+        FirRegLowering regLowering(
+            typeConverter, module, pathTable, disableRegRandomization,
+            emitSeparateAlwaysBlocks, emitPresetAsInlineInit);
         regLowering.lower();
         if (regLowering.needsRegRandomization()) {
           if (!disableRegRandomization) {

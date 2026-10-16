@@ -6,7 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This file defines the ExpandWhens pass.
+// This file defines the ExpandWhens pass.  This pass resolves last-connect
+// semantics and ensures that all values (except domain types) are connected
+// to exactly once.  Domain types are exempt from initialization checking and
+// are handled by the InferDomains pass.
 //
 //===----------------------------------------------------------------------===//
 
@@ -19,6 +22,7 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 namespace circt {
 namespace firrtl {
@@ -35,6 +39,18 @@ using namespace firrtl;
 static void mergeBlock(Block &destination, Block::iterator insertPoint,
                        Block &source) {
   destination.getOperations().splice(insertPoint, source.getOperations());
+}
+
+/// Return true if the value is an invalid value or a subelement of one.
+static bool isInvalidValue(Value value) {
+  while (auto *op = value.getDefiningOp()) {
+    if (isa<InvalidValueOp>(op))
+      return true;
+    if (!isa<SubindexOp, SubfieldOp>(op))
+      return false;
+    value = op->getOperand(0);
+  }
+  return false;
 }
 
 /// This is a stack of hashtables, if lookup fails in the top-most hashtable,
@@ -204,6 +220,11 @@ public:
     // Recurse through a bundle and declare each leaf sink node.
     std::function<void(Type, Flow, bool)> declare = [&](Type type, Flow flow,
                                                         bool local) {
+      // Domain types are exempt from initialization checking and will be
+      // handled by the InferDomains pass.
+      if (type_isa<DomainType>(type))
+        return;
+
       // If this is a class type, recurse to each of the fields.
       if (auto classType = type_dyn_cast<ClassType>(type)) {
         if (local) {
@@ -272,11 +293,9 @@ public:
     auto fusedLoc =
         b.getFusedLoc({loc, whenTrueConn->getLoc(), whenFalseConn->getLoc()});
     auto whenTrue = getConnectedValue(whenTrueConn);
-    auto trueIsInvalid =
-        isa_and_nonnull<InvalidValueOp>(whenTrue.getDefiningOp());
+    auto trueIsInvalid = isInvalidValue(whenTrue);
     auto whenFalse = getConnectedValue(whenFalseConn);
-    auto falseIsInvalid =
-        isa_and_nonnull<InvalidValueOp>(whenFalse.getDefiningOp());
+    auto falseIsInvalid = isInvalidValue(whenFalse);
     // If one of the branches of the mux is an invalid value, we optimize the
     // mux to be the non-invalid value.  This optimization can only be
     // performed while lowering when-ops into muxes, and would not be legal as
@@ -337,7 +356,8 @@ public:
     foreachSubelement(builder, op.getResult(), fn);
   }
 
-  void visitDecl(InstanceOp op) {
+  template <typename OpTy>
+  void visitInstanceDecl(OpTy op) {
     // Track any instance inputs which need to be connected to for init
     // coverage.
     for (const auto &result : llvm::enumerate(op.getResults()))
@@ -346,6 +366,9 @@ public:
       else
         declareSinks(result.value(), Flow::Sink);
   }
+
+  void visitDecl(InstanceOp op) { visitInstanceDecl(op); }
+  void visitDecl(InstanceChoiceOp op) { visitInstanceDecl(op); }
 
   void visitDecl(ObjectOp op) {
     declareSinks(op, Flow::Source, /*local=*/true);
@@ -694,6 +717,15 @@ void WhenOpVisitor::visitStmt(WhenOp whenOp) {
 
 // NOLINTNEXTLINE(misc-no-recursion)
 void WhenOpVisitor::visitStmt(LayerBlockOp layerBlockOp) {
+  // Operations created inside a layerblock are not accessible in sibling
+  // layerblocks. Snapshot the LTL op caches before entering and restore them
+  // afterward so that ops created inside one layerblock are not reused by a
+  // sibling, which would cause dominance violations. Parent-scope cached ops
+  // remain available inside the layerblock since they dominate it.
+  llvm::SaveAndRestore savedLTLAndOps(createdLTLAndOps);
+  llvm::SaveAndRestore savedLTLImplicationOps(createdLTLImplicationOps);
+  llvm::SaveAndRestore savedLTLClockOps(createdLTLClockOps);
+
   process(*layerBlockOp.getBody());
 }
 

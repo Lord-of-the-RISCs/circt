@@ -27,7 +27,7 @@ void MachineOp::build(OpBuilder &builder, OperationState &state, StringRef name,
                       StringRef initialStateName, FunctionType type,
                       ArrayRef<NamedAttribute> attrs,
                       ArrayRef<DictionaryAttr> argAttrs) {
-  state.addAttribute(mlir::SymbolTable::getSymbolAttrName(),
+  state.addAttribute(MachineOp::getSymNameAttrName(state.name),
                      builder.getStringAttr(name));
   state.addAttribute(MachineOp::getFunctionTypeAttrName(state.name),
                      TypeAttr::get(type));
@@ -53,6 +53,11 @@ void MachineOp::build(OpBuilder &builder, OperationState &state, StringRef name,
 /// Get the initial state of the machine.
 StateOp MachineOp::getInitialStateOp() {
   return dyn_cast_or_null<StateOp>(lookupSymbol(getInitialState()));
+}
+
+size_t MachineOp::getNumStates() {
+  auto stateOps = getBody().getOps<StateOp>();
+  return std::distance(stateOps.begin(), stateOps.end());
 }
 
 StringAttr MachineOp::getArgName(size_t i) {
@@ -175,42 +180,24 @@ LogicalResult MachineOp::verify() {
   return success();
 }
 
-SmallVector<::circt::hw::PortInfo> MachineOp::getPortList() {
+SmallVector<hw::PortInfo> MachineOp::getPortList() {
   SmallVector<hw::PortInfo> ports;
-  auto argNames = getArgNames();
-  auto argTypes = getFunctionType().getInputs();
-  for (unsigned i = 0, e = argTypes.size(); i < e; ++i) {
-    bool isInOut = false;
-    auto type = argTypes[i];
-
-    if (auto inout = dyn_cast<hw::InOutType>(type)) {
-      isInOut = true;
-      type = inout.getElementType();
+  auto fnType = getFunctionType();
+  auto addPorts = [&](TypeRange types, std::optional<ArrayAttr> names,
+                      hw::ModulePort::Direction dir, StringRef prefix) {
+    for (auto [i, type] : llvm::enumerate(types)) {
+      StringAttr name = (names && i < names->size())
+                            ? cast<StringAttr>((*names)[i])
+                            : StringAttr::get(getContext(), prefix + Twine(i));
+      ports.push_back({{name, type, dir}, static_cast<size_t>(i), {}, {}});
     }
+  };
 
-    auto direction = isInOut ? hw::ModulePort::Direction::InOut
-                             : hw::ModulePort::Direction::Input;
+  addPorts(fnType.getInputs(), getArgNames(), hw::ModulePort::Direction::Input,
+           "input");
+  addPorts(fnType.getResults(), getResNames(),
+           hw::ModulePort::Direction::Output, "output");
 
-    ports.push_back(
-        {{argNames ? cast<StringAttr>((*argNames)[i])
-                   : StringAttr::get(getContext(), Twine("input") + Twine(i)),
-          type, direction},
-         i,
-         {},
-         {}});
-  }
-
-  auto resultNames = getResNames();
-  auto resultTypes = getFunctionType().getResults();
-  for (unsigned i = 0, e = resultTypes.size(); i < e; ++i) {
-    ports.push_back({{resultNames ? cast<StringAttr>((*resultNames)[i])
-                                  : StringAttr::get(getContext(),
-                                                    Twine("output") + Twine(i)),
-                      resultTypes[i], hw::ModulePort::Direction::Output},
-                     i,
-                     {},
-                     {}});
-  }
   return ports;
 }
 
@@ -318,7 +305,8 @@ void StateOp::build(OpBuilder &builder, OperationState &state,
   fsm::OutputOp::create(builder, state.location);
   Region *transitions = state.addRegion();
   transitions->push_back(new Block());
-  state.addAttribute("sym_name", builder.getStringAttr(stateName));
+  state.addAttribute(StateOp::getSymNameAttrName(state.name),
+                     builder.getStringAttr(stateName));
 }
 
 void StateOp::build(OpBuilder &builder, OperationState &state,
@@ -330,7 +318,8 @@ void StateOp::build(OpBuilder &builder, OperationState &state,
   fsm::OutputOp::create(builder, state.location, outputs);
   Region *transitions = state.addRegion();
   transitions->push_back(new Block());
-  state.addAttribute("sym_name", builder.getStringAttr(stateName));
+  state.addAttribute(StateOp::getSymNameAttrName(state.name),
+                     builder.getStringAttr(stateName));
 }
 
 SetVector<StateOp> StateOp::getNextStates() {
@@ -552,6 +541,15 @@ void ReturnOp::setOperand(Value value) {
 /// Get the targeted variable operation. This returns null on invalid IR.
 VariableOp UpdateOp::getVariableOp() {
   return getVariable().getDefiningOp<VariableOp>();
+}
+
+LogicalResult UpdateOp::canonicalize(UpdateOp op, PatternRewriter &rewriter) {
+  // Remove no-op updates that update a variable to itself
+  if (op.getVariable() == op.getValue()) {
+    rewriter.eraseOp(op);
+    return success();
+  }
+  return failure();
 }
 
 LogicalResult UpdateOp::verify() {

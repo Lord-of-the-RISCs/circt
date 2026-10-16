@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "circt/Analysis/FIRRTLInstanceInfo.h"
 #include "circt/Dialect/FIRRTL/FIRRTLAnnotationHelper.h"
 #include "circt/Dialect/FIRRTL/FIRRTLAnnotations.h"
 #include "circt/Dialect/FIRRTL/FIRRTLDialect.h"
@@ -20,13 +21,15 @@
 #include "circt/Dialect/HW/InnerSymbolNamespace.h"
 #include "circt/Dialect/OM/OMAttributes.h"
 #include "circt/Dialect/OM/OMOps.h"
+#include "circt/Support/ConversionPatternSet.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "llvm/ADT/DepthFirstIterator.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 
 namespace circt {
@@ -39,41 +42,8 @@ namespace firrtl {
 using namespace mlir;
 using namespace circt;
 using namespace circt::firrtl;
-using namespace circt::om;
 
 namespace {
-
-static bool shouldCreateClassImpl(igraph::InstanceGraphNode *node) {
-  auto moduleLike = node->getModule<FModuleLike>();
-  if (!moduleLike)
-    return false;
-
-  if (isa<firrtl::ClassLike>(moduleLike.getOperation()))
-    return true;
-
-  // Always create a class for public modules.
-  if (moduleLike.isPublic())
-    return true;
-
-  // Create a class for modules with property ports.
-  bool hasClassPorts = llvm::any_of(moduleLike.getPorts(), [](PortInfo port) {
-    return isa<PropertyType>(port.type);
-  });
-
-  if (hasClassPorts)
-    return true;
-
-  // Create a class for modules that instantiate classes or modules with
-  // property ports.
-  for (auto *instance : *node) {
-    if (auto op = instance->getInstance<FInstanceLike>())
-      for (auto result : op->getResults())
-        if (type_isa<PropertyType>(result.getType()))
-          return true;
-  }
-
-  return false;
-}
 
 /// Helper class which holds a hierarchical path op reference and a pointer to
 /// to the targeted operation.
@@ -161,8 +131,9 @@ struct PathInfoTable {
     }
   }
 
-  // The table mapping DistinctAttrs to PathInfo structs.
-  DenseMap<DistinctAttr, PathInfo> table;
+  // The table mapping DistinctAttrs to PathInfo structs.  This will be iterated
+  // over, so ensure stability.
+  llvm::MapVector<DistinctAttr, PathInfo> table;
 
 private:
   // Module name attributes indicating modules whose base path input should
@@ -214,6 +185,7 @@ private:
                              SymbolTable &symbolTable);
 
   // Predicate to check if a module-like needs a Class to be created.
+  bool shouldCreateClass(igraph::ModuleOpInterface modOp);
   bool shouldCreateClass(StringAttr modName);
 
   // Create an OM Class op from a FIRRTL Class op.
@@ -226,7 +198,8 @@ private:
                       const PathInfoTable &pathInfoTable);
   void lowerClass(om::ClassOp classOp, FModuleLike moduleLike,
                   const PathInfoTable &pathInfoTable);
-  void lowerClassExtern(ClassExternOp classExternOp, FModuleLike moduleLike);
+  void lowerClassExtern(om::ClassExternOp classExternOp,
+                        FModuleLike moduleLike);
 
   // Update Object instantiations in a FIRRTL Module or OM Class.
   LogicalResult updateInstances(Operation *op, InstanceGraph &instanceGraph,
@@ -244,11 +217,21 @@ private:
       Operation *op, const PathInfoTable &pathInfoTable,
       const DenseMap<StringAttr, firrtl::ClassType> &classTypeTable);
 
-  // State to memoize repeated calls to shouldCreateClass.
-  DenseMap<StringAttr, bool> shouldCreateClassMemo;
+  // Cached pointer to the InstanceInfo analysis, set in runOnOperation.
+  InstanceInfo *instanceInfo = nullptr;
+
+  // Cached pointer to the InstanceGraph analysis, set in runOnOperation.
+  InstanceGraph *instanceGraph = nullptr;
 
   // State used while creating the optional 'ports' list of RtlPort objects.
   SmallVector<RtlPortsInfo> rtlPortsToCreate;
+
+  // Store of already created external classes.  External modules are not
+  // modules, but specific instantiations of a module with a given
+  // parameterization.  When this is happening, two external modules will have
+  // the same `defname`.  This is a mechanism to ensure we don't create the same
+  // external class twice.
+  DenseMap<StringAttr, om::ClassLike> externalClassMap;
 };
 
 struct PathTracker {
@@ -755,9 +738,18 @@ LogicalResult LowerClassesPass::processPaths(
     PathInfoTable &pathInfoTable, SymbolTable &symbolTable) {
   auto circuit = getOperation();
 
-  // Collect the path declarations and owning modules.
+  // Collect the path declarations, owning modules, and containing modules.  An
+  // owning module is the lowest `FModuleOp` ancestor of a path.  This can be
+  // null if there are multiple lowest ancestors.  The containing module is the
+  // exact `FModuleLike` op that is the parent op of the path.  This may be a
+  // class op.
+  //
+  // Store one path op for each containing module, purely for diagnostic
+  // purposes if we need to generate an error.
   OwningModuleCache owningModuleCache(instanceGraph);
   DenseMap<DistinctAttr, FModuleOp> owningModules;
+  DenseMap<DistinctAttr, StringAttr> containingModules;
+  DenseMap<StringAttr, PathOp> containingModuleToPathOp;
   std::vector<Operation *> declarations;
   auto result = circuit.walk([&](Operation *op) {
     if (auto pathOp = dyn_cast<PathOp>(op)) {
@@ -779,6 +771,13 @@ LogicalResult LowerClassesPass::processPaths(
             << owningModule.getModuleNameAttr();
         return WalkResult::interrupt();
       }
+      // Record the FModuleLike that physically contains this path op.
+      auto container = pathOp->getParentOfType<FModuleLike>();
+      assert(container && "path op with a non-null owning module must be "
+                          "inside an FModuleLike");
+      auto containerName = container.getModuleNameAttr();
+      containingModules.try_emplace(target, containerName);
+      containingModuleToPathOp.try_emplace(containerName, pathOp);
     }
     return WalkResult::advance();
   });
@@ -790,45 +789,149 @@ LogicalResult LowerClassesPass::processPaths(
                               pathInfoTable, symbolTable, owningModules)))
     return failure();
 
-  // For each module that will be passing through a base path, compute its
-  // descendants that need this base path passed through.
-  for (auto rootModule : pathInfoTable.getAltBasePathRoots()) {
-    InstanceGraphNode *node = instanceGraph.lookup(rootModule);
+  // ---------------------------------------------------------------------------
+  // Update FModuleLikes with alt base passthrough information.  The end result
+  // of this is that every path from every alt base path root to the path op
+  // user gets marked for a new port.
+  //
+  // For each alt base path root, R, do a DFS to determine the descendant
+  // modules that it instantiates.  Then, do a reverse DFS from the containing
+  // FModuleLike for each path op P, only visiting descendants of R.
+  //
+  // There are two main error cases to consider:
+  //
+  //   1. a path is unreachable from its root,
+  //   2. a module along the path from a path to a root is instantiated by any
+  //      module that is unreachable from the root.
+  //
+  // As an example, the following shows both of these errors cases. R1 and R2
+  // are roots in module A.  P1 is a path in module C referencing R1.  P2 is a
+  // path in module D referencing R2.  The instantiation of module C by X and B
+  // by Y are both illegal by case (2).  Module D is illegal by case (1).
+  //
+  //                      X <-+
+  //                           \
+  //     A { R1, R2 } <-- B <-- C { P1(R1) }
+  //                     /
+  //                Y <-+
+  //
+  //                            D { P2(R2) }
+  //
+  // See `lower-classes-errors.mlir` for the circuit above.
+  // ---------------------------------------------------------------------------
+  // Step 1: Populate a map of R -> [P].
+  llvm::MapVector<StringAttr, SetVector<StringAttr>> rootToContainingMods;
+  for (const auto &[distinctAttr, pathInfo] : pathInfoTable.table) {
+    if (!pathInfo.altBasePathModule)
+      continue;
+    auto it = containingModules.find(distinctAttr);
+    assert(it != containingModules.end() &&
+           "path info entry with non-null altBasePathModule must have a "
+           "recorded containing FModuleLike");
+    rootToContainingMods[pathInfo.altBasePathModule].insert(it->second);
+  }
 
-    // Do a depth first traversal of the instance graph from rootModule,
-    // looking for descendants that need to be passed through.
-    auto start = llvm::df_begin(node);
-    auto end = llvm::df_end(node);
-    auto it = start;
-    while (it != end) {
-      // Nothing to do for the root module.
-      if (it == start) {
-        ++it;
+  // Step 2: Mark all paths for each (R, P) pair.  Accumulate errors.
+  InstancePathCache instancePathCache(instanceGraph);
+  bool failed = false;
+  for (auto &[altRoot, containingMods] : rootToContainingMods) {
+    InstanceGraphNode *rootNode = instanceGraph.lookup(altRoot);
+
+    // Step 2.a: For each P, use InstancePathCache to get all paths from R down
+    // to P.  An empty result means P is not reachable from R (error case 1).
+    // Collect the set of all InstanceGraphNodes that appear on any path.
+    SetVector<InstanceGraphNode *> markedNodes;
+    markedNodes.insert(rootNode);
+    // Track one reachable containing module to use as error attribution for
+    // case (2).  Any reachable P will do.
+    PathOp reachablePathOp;
+    for (StringAttr start : containingMods) {
+      auto startMod = instanceGraph.lookup(start)->getModule<FModuleLike>();
+      auto paths = instancePathCache.getRelativePaths(startMod, rootNode);
+
+      // Report error case (1): P is not reachable from R.
+      if (paths.empty()) {
+        PathOp pathOp = containingModuleToPathOp.lookup(start);
+        assert(pathOp && "every containing module name recorded in "
+                         "rootToContainingMods must have a representative "
+                         "path op");
+        auto diag = pathOp->emitOpError()
+                    << "in module " << start
+                    << " cannot be lowered because the module is not reachable "
+                       "from module "
+                    << altRoot << " which contains the target";
+        auto *pathInfoIt = pathInfoTable.table.find(pathOp.getTargetAttr());
+        assert(pathInfoIt != pathInfoTable.table.end() &&
+               pathInfoIt->second.loc.has_value() &&
+               "a path op being processed here must have a PathInfo entry "
+               "with a recorded tracked-op location");
+        diag.attachNote(pathInfoIt->second.loc.value())
+            << "path targets this operation in module " << altRoot;
+        failed = true;
         continue;
       }
 
-      // If we aren't creating a class for this child, skip this hierarchy.
-      if (!shouldCreateClass(
-              it->getModule<FModuleLike>().getModuleNameAttr())) {
-        it = it.skipChildren();
-        continue;
+      // Record this as a reachable P for use in case (2) error attribution.
+      if (!reachablePathOp)
+        reachablePathOp = containingModuleToPathOp.lookup(start);
+
+      // Collect every module that appears on any path from R to P into
+      // markedNodes, and mark each for alt base path passthrough.
+      InstanceGraphNode *startNode = instanceGraph.lookup(start);
+      if (markedNodes.insert(startNode))
+        pathInfoTable.addAltBasePathPassthrough(
+            startNode->getModule().getModuleNameAttr(), altRoot);
+      for (auto path : paths) {
+        for (auto inst : path) {
+          auto *node = instanceGraph.lookup(
+              inst->getParentOfType<FModuleLike>().getModuleNameAttr());
+          if (markedNodes.insert(node))
+            pathInfoTable.addAltBasePathPassthrough(
+                node->getModule().getModuleNameAttr(), altRoot);
+        }
       }
+    }
 
-      // If we are at a leaf, nothing to do.
-      if (it->begin() == it->end()) {
-        ++it;
+    // Step 2.b: Check error case (2): walk every marked node and report any
+    // use whose parent is outside the marked set.
+    if (!reachablePathOp)
+      continue;
+    auto *pathInfoIt =
+        pathInfoTable.table.find(reachablePathOp.getTargetAttr());
+    assert(pathInfoIt != pathInfoTable.table.end() &&
+           pathInfoIt->second.loc.has_value() &&
+           "a path op being processed here must have a PathInfo entry "
+           "with a recorded tracked-op location");
+    StringAttr containing =
+        reachablePathOp->getParentOfType<FModuleLike>().getModuleNameAttr();
+    for (InstanceGraphNode *node : markedNodes) {
+      if (node == rootNode)
         continue;
+      for (InstanceRecord *use : node->uses()) {
+        if (markedNodes.contains(use->getParent()))
+          continue;
+        auto diag = reachablePathOp->emitOpError()
+                    << "in module " << containing
+                    << " cannot be lowered because there is an instantiation "
+                       "of module "
+                    << use->getTarget()->getModule().getModuleNameAttr()
+                    << " in module "
+                    << use->getParent()->getModule().getModuleNameAttr()
+                    << " which is not instantiated by module " << altRoot
+                    << " which contains the target";
+        diag.attachNote(pathInfoIt->second.loc.value())
+            << "the path op targets this operation in module " << altRoot;
+        diag.attachNote(use->getInstance()->getLoc())
+            << "the problematic instantiation of module "
+            << use->getTarget()->getModule().getModuleNameAttr()
+            << " in module "
+            << use->getParent()->getModule().getModuleNameAttr() << " is here";
+        failed = true;
       }
-
-      // Track state for this passthrough.
-      StringAttr passthroughModule = it->getModule().getModuleNameAttr();
-      pathInfoTable.addAltBasePathPassthrough(passthroughModule, rootModule);
-
-      ++it;
     }
   }
 
-  return success();
+  return failure(failed);
 }
 
 /// Lower FIRRTL Class and Object ops to OM Class and Object ops
@@ -839,28 +942,17 @@ void LowerClassesPass::runOnOperation() {
   // Get the CircuitOp.
   CircuitOp circuit = getOperation();
 
-  // Get the InstanceGraph and SymbolTable.
-  InstanceGraph &instanceGraph = getAnalysis<InstanceGraph>();
+  // Get the InstanceGraph, InstanceInfo, and SymbolTable.
+  instanceGraph = &getAnalysis<InstanceGraph>();
+  instanceInfo = &getAnalysis<InstanceInfo>();
   SymbolTable &symbolTable = getAnalysis<SymbolTable>();
 
   hw::InnerSymbolNamespaceCollection namespaces;
   HierPathCache cache(circuit, symbolTable);
 
-  // Fill `shouldCreateClassMemo`.
-  for (auto *node : instanceGraph)
-    if (auto moduleLike = node->getModule<firrtl::FModuleLike>())
-      shouldCreateClassMemo.insert({moduleLike.getModuleNameAttr(), false});
-
-  parallelForEach(circuit.getContext(), instanceGraph,
-                  [&](igraph::InstanceGraphNode *node) {
-                    if (auto moduleLike = node->getModule<FModuleLike>())
-                      shouldCreateClassMemo[moduleLike.getModuleNameAttr()] =
-                          shouldCreateClassImpl(node);
-                  });
-
   // Rewrite all path annotations into inner symbol targets.
   PathInfoTable pathInfoTable;
-  if (failed(processPaths(instanceGraph, namespaces, cache, pathInfoTable,
+  if (failed(processPaths(*instanceGraph, namespaces, cache, pathInfoTable,
                           symbolTable))) {
     signalPassFailure();
     return;
@@ -868,17 +960,26 @@ void LowerClassesPass::runOnOperation() {
 
   LoweringState loweringState;
 
-  // Create new OM Class ops serially.
+  // Create new OM Class ops serially while tracking modules that need port
+  // erasure.
   DenseMap<StringAttr, firrtl::ClassType> classTypeTable;
-  for (auto *node : instanceGraph) {
+  SmallVector<FModuleLike> modulesToErasePortsFrom;
+  for (auto *node : *instanceGraph) {
     auto moduleLike = node->getModule<firrtl::FModuleLike>();
     if (!moduleLike)
       continue;
 
-    if (shouldCreateClass(moduleLike.getModuleNameAttr())) {
+    if (shouldCreateClass(moduleLike)) {
       auto omClass = createClass(moduleLike, pathInfoTable, intraPassMutex);
       auto &classLoweringState = loweringState.classLoweringStateTable[omClass];
-      classLoweringState.moduleLike = moduleLike;
+      // For external modules with the same defname, the same omClass is reused.
+      // Only set moduleLike if not already set, to avoid overwriting.
+      if (!classLoweringState.moduleLike)
+        classLoweringState.moduleLike = moduleLike;
+
+      // Track this module for port erasure if it's not a ClassLike.
+      if (!isa<firrtl::ClassLike>(moduleLike.getOperation()))
+        modulesToErasePortsFrom.push_back(moduleLike);
 
       // Find the module instances under the current module with metadata. These
       // ops will be converted to om objects by this pass. Create a hierarchical
@@ -891,7 +992,7 @@ void LowerClassesPass::runOnOperation() {
           continue;
         // Get the referenced module.
         auto module = instance->getTarget()->getModule<FModuleLike>();
-        if (module && shouldCreateClass(module.getModuleNameAttr())) {
+        if (module && shouldCreateClass(module)) {
           auto targetSym = getInnerRefTo(
               {inst, 0}, [&](FModuleLike module) -> hw::InnerSymbolNamespace & {
                 return namespaces[module];
@@ -905,7 +1006,8 @@ void LowerClassesPass::runOnOperation() {
 
       if (auto classLike =
               dyn_cast<firrtl::ClassLike>(moduleLike.getOperation()))
-        classTypeTable[classLike.getNameAttr()] = classLike.getInstanceType();
+        classTypeTable[classLike.getModuleNameAttr()] =
+            classLike.getInstanceType();
     }
   }
 
@@ -917,13 +1019,24 @@ void LowerClassesPass::runOnOperation() {
                                          pathInfoTable);
                         });
 
+  // Erase property ports from all modules that had classes created.  This must
+  // be done separately because multiple modules can share the same class (e.g.,
+  // external modules with the same defname).
+  for (auto moduleLike : modulesToErasePortsFrom) {
+    BitVector portsToErase(moduleLike.getNumPorts());
+    for (unsigned i = 0, e = moduleLike.getNumPorts(); i < e; ++i)
+      if (isa<PropertyType>(moduleLike.getPortType(i)))
+        portsToErase.set(i);
+    moduleLike.erasePorts(portsToErase);
+  }
+
   // Completely erase Class module-likes, and remove from the InstanceGraph.
   for (auto &[omClass, state] : loweringState.classLoweringStateTable) {
     if (isa<firrtl::ClassLike>(state.moduleLike.getOperation())) {
-      InstanceGraphNode *node = instanceGraph.lookup(state.moduleLike);
+      InstanceGraphNode *node = instanceGraph->lookup(state.moduleLike);
       for (auto *use : llvm::make_early_inc_range(node->uses()))
         use->erase();
-      instanceGraph.erase(node);
+      instanceGraph->erase(node);
       state.moduleLike.erase();
     }
   }
@@ -937,7 +1050,7 @@ void LowerClassesPass::runOnOperation() {
   // Update Object creation ops in Classes or Modules in parallel.
   if (failed(
           mlir::failableParallelForEach(ctx, objectContainers, [&](auto *op) {
-            return updateInstances(op, instanceGraph, loweringState,
+            return updateInstances(op, *instanceGraph, loweringState,
                                    pathInfoTable, intraPassMutex);
           })))
     return signalPassFailure();
@@ -961,9 +1074,12 @@ void LowerClassesPass::runOnOperation() {
 }
 
 // Predicate to check if a module-like needs a Class to be created.
+bool LowerClassesPass::shouldCreateClass(igraph::ModuleOpInterface modOp) {
+  return instanceInfo->moduleContainsProperties(modOp);
+}
+
 bool LowerClassesPass::shouldCreateClass(StringAttr modName) {
-  // Return a memoized result.
-  return shouldCreateClassMemo.at(modName);
+  return shouldCreateClass(instanceGraph->lookup(modName)->getModule());
 }
 
 void checkAddContainingModulePorts(bool hasContainingModule, OpBuilder builder,
@@ -1062,11 +1178,14 @@ om::ClassLike LowerClassesPass::createClass(FModuleLike moduleLike,
     formalParamNames.push_back(kPortsName);
 
   // Take the name from the FIRRTL Class or Module to create the OM Class name.
-  StringRef className = moduleLike.getName();
+  StringRef className = moduleLike.getModuleName();
+  StringAttr baseClassNameAttr = moduleLike.getModuleNameAttr();
 
   // Use the defname for external modules.
-  if (auto externMod = dyn_cast<FExtModuleOp>(moduleLike.getOperation()))
+  if (auto externMod = dyn_cast<FExtModuleOp>(moduleLike.getOperation())) {
     className = externMod.getExtModuleName();
+    baseClassNameAttr = externMod.getExtModuleNameAttr();
+  }
 
   // If the op is a Module or ExtModule, the OM Class would conflict with the HW
   // Module, so give it a suffix. There is no formal ABI for this yet.
@@ -1077,12 +1196,21 @@ om::ClassLike LowerClassesPass::createClass(FModuleLike moduleLike,
   om::ClassLike loweredClassOp;
   if (isa<firrtl::ExtClassOp, firrtl::FExtModuleOp>(
           moduleLike.getOperation())) {
-    loweredClassOp = convertExtClass(moduleLike, builder, className + suffix,
-                                     formalParamNames, hasContainingModule);
+    // External modules are "deduplicated" via their defname.  Don't create a
+    // new external class if we've already created one for this defname.
+    auto [it, inserted] = externalClassMap.insert({baseClassNameAttr, {}});
+    if (inserted)
+      it->getSecond() = convertExtClass(moduleLike, builder, className + suffix,
+                                        formalParamNames, hasContainingModule);
+    loweredClassOp = it->getSecond();
   } else {
     loweredClassOp = convertClass(moduleLike, builder, className + suffix,
                                   formalParamNames, hasContainingModule);
   }
+
+  SymbolTable::setSymbolVisibility(
+      loweredClassOp,
+      cast<mlir::SymbolOpInterface>(moduleLike.getOperation()).getVisibility());
 
   return loweredClassOp;
 }
@@ -1130,7 +1258,7 @@ void LowerClassesPass::lowerClass(om::ClassOp classOp, FModuleLike moduleLike,
   Block *moduleBody = &moduleLike->getRegion(0).front();
   Block *classBody = &classOp->getRegion(0).emplaceBlock();
   // Every class created from a module gets a base path as its first parameter.
-  auto basePathType = BasePathType::get(&getContext());
+  auto basePathType = om::BasePathType::get(&getContext());
   auto unknownLoc = UnknownLoc::get(&getContext());
   classBody->addArgument(basePathType, unknownLoc);
 
@@ -1190,24 +1318,18 @@ void LowerClassesPass::lowerClass(om::ClassOp classOp, FModuleLike moduleLike,
   OpBuilder builder = OpBuilder::atBlockEnd(classOp.getBodyBlock());
   classOp.addNewFieldsOp(builder, fieldLocs, fieldValues);
 
-  // If the module-like is a Class, it will be completely erased later.
-  // Otherwise, erase just the property ports and ops.
-  if (!isa<firrtl::ClassLike>(moduleLike.getOperation())) {
-    // Erase property typed ports.
-    moduleLike.erasePorts(portsToErase);
-  }
+  // Port erasure for the `moduleLike` is handled centrally in `runOnOperation`.
 }
 
-void LowerClassesPass::lowerClassExtern(ClassExternOp classExternOp,
+void LowerClassesPass::lowerClassExtern(om::ClassExternOp classExternOp,
                                         FModuleLike moduleLike) {
   // Construct the OM Class body.
   // Add a block arguments for each input property.
   // Add a class.extern.field op for each output.
-  BitVector portsToErase(moduleLike.getNumPorts());
   Block *classBody = &classExternOp.getRegion().emplaceBlock();
 
   // Every class gets a base path as its first parameter.
-  classBody->addArgument(BasePathType::get(&getContext()),
+  classBody->addArgument(om::BasePathType::get(&getContext()),
                          UnknownLoc::get(&getContext()));
 
   for (unsigned i = 0, e = moduleLike.getNumPorts(); i < e; ++i) {
@@ -1219,17 +1341,9 @@ void LowerClassesPass::lowerClassExtern(ClassExternOp classExternOp,
     auto direction = moduleLike.getPortDirection(i);
     if (direction == Direction::In)
       classBody->addArgument(type, loc);
-
-    // In case this is a Module, remember to erase this port.
-    portsToErase.set(i);
   }
 
-  // If the module-like is a Class, it will be completely erased later.
-  // Otherwise, erase just the property ports and ops.
-  if (!isa<firrtl::ClassLike>(moduleLike.getOperation())) {
-    // Erase property typed ports.
-    moduleLike.erasePorts(portsToErase);
-  }
+  // Port erasure for the `moduleLike` is handled centrally in `runOnOperation`.
 }
 
 // Helper to update an Object instantiation. FIRRTL Object instances are
@@ -1405,7 +1519,7 @@ updateInstanceInClass(InstanceOp firrtlInstance, hw::HierPathOp hierPath,
   auto referencedModule =
       firrtlInstance.getReferencedModule<FModuleLike>(instanceGraph);
 
-  StringRef moduleName = referencedModule.getName();
+  StringRef moduleName = referencedModule.getModuleName();
 
   // Use the defname for external modules.
   if (auto externMod = dyn_cast<FExtModuleOp>(referencedModule.getOperation()))
@@ -1435,13 +1549,10 @@ updateInstanceInClass(InstanceOp firrtlInstance, hw::HierPathOp hierPath,
     if (!isa<PropertyType>(result.getType()))
       continue;
 
-    // The path to the field is just this output's name.
-    auto objectFieldPath = builder.getArrayAttr({FlatSymbolRefAttr::get(
-        firrtlInstance.getPortNameAttr(result.getResultNumber()))});
-
     // Create the field access.
-    auto objectField = ObjectFieldOp::create(
-        builder, object.getLoc(), result.getType(), object, objectFieldPath);
+    auto objectField = om::ObjectFieldOp::create(
+        builder, object.getLoc(), result.getType(), object,
+        firrtlInstance.getPortNameAttr(result.getResultNumber()));
 
     result.replaceAllUsesWith(objectField);
   }
@@ -1467,7 +1578,7 @@ updateInstanceInModule(InstanceOp firrtlInstance, InstanceGraph &instanceGraph,
     return success();
 
   // Create a new instance with the property ports removed.
-  InstanceOp newInstance =
+  auto newInstance =
       firrtlInstance.cloneWithErasedPortsAndReplaceUses(portsToErase);
 
   // Replace the instance in the instance graph. This is called from multiple
@@ -1612,6 +1723,19 @@ struct BoolConstantOpConversion : public OpConversionPattern<BoolConstantOp> {
   }
 };
 
+struct PropertyAssertOpConversion
+    : public OpConversionPattern<firrtl::PropertyAssertOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(firrtl::PropertyAssertOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<om::PropertyAssertOp>(
+        op, adaptor.getCondition(), adaptor.getMessage());
+    return success();
+  }
+};
+
 struct DoubleConstantOpConversion
     : public OpConversionPattern<DoubleConstantOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1721,6 +1845,38 @@ struct IntegerShlOpConversion
     return success();
   }
 };
+
+struct StringConcatOpConversion
+    : public OpConversionPattern<firrtl::StringConcatOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(firrtl::StringConcatOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<om::StringConcatOp>(op, adaptor.getOperands());
+    return success();
+  }
+};
+
+struct PropEqOpConversion : public OpConversionPattern<firrtl::PropEqOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(firrtl::PropEqOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<om::PropEqOp>(op, adaptor.getLhs(),
+                                              adaptor.getRhs());
+    return success();
+  }
+};
+
+template <typename FIRRTLOp, typename OMOp>
+static LogicalResult binaryOpConversion(FIRRTLOp op,
+                                        typename FIRRTLOp::Adaptor adaptor,
+                                        ConversionPatternRewriter &rewriter) {
+  rewriter.replaceOpWithNewOp<OMOp>(op, adaptor.getLhs(), adaptor.getRhs());
+  return success();
+}
 
 struct PathOpConversion : public OpConversionPattern<firrtl::PathOp> {
 
@@ -1860,7 +2016,7 @@ struct AnyCastOpConversion : public OpConversionPattern<ObjectAnyRefCastOp> {
   LogicalResult
   matchAndRewrite(ObjectAnyRefCastOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    rewriter.replaceOpWithNewOp<AnyCastOp>(op, adaptor.getInput());
+    rewriter.replaceOpWithNewOp<om::AnyCastOp>(op, adaptor.getInput());
     return success();
   }
 };
@@ -1894,25 +2050,23 @@ struct ObjectSubfieldOpConversion
     if (element.direction == Direction::In)
       return failure();
 
-    auto field = FlatSymbolRefAttr::get(element.name);
-    auto path = rewriter.getArrayAttr({field});
     auto type = typeConverter->convertType(element.type);
     rewriter.replaceOpWithNewOp<om::ObjectFieldOp>(op, type, adaptor.getInput(),
-                                                   path);
+                                                   element.name);
     return success();
   }
 
   const DenseMap<StringAttr, firrtl::ClassType> &classTypeTable;
 };
 
-struct ClassFieldsOpConversion : public OpConversionPattern<ClassFieldsOp> {
+struct ClassFieldsOpConversion : public OpConversionPattern<om::ClassFieldsOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(ClassFieldsOp op, OpAdaptor adaptor,
+  matchAndRewrite(om::ClassFieldsOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    rewriter.replaceOpWithNewOp<ClassFieldsOp>(op, adaptor.getOperands(),
-                                               adaptor.getFieldLocsAttr());
+    rewriter.replaceOpWithNewOp<om::ClassFieldsOp>(op, adaptor.getOperands(),
+                                                   adaptor.getFieldLocsAttr());
     return success();
   }
 };
@@ -1981,11 +2135,11 @@ struct ClassExternOpSignatureConversion
   }
 };
 
-struct ObjectFieldOpConversion : public OpConversionPattern<ObjectFieldOp> {
+struct ObjectFieldOpConversion : public OpConversionPattern<om::ObjectFieldOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(ObjectFieldOp op, OpAdaptor adaptor,
+  matchAndRewrite(om::ObjectFieldOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     // Replace the object field with a new object field of the appropriate
     // result type based on the type converter.
@@ -1993,8 +2147,8 @@ struct ObjectFieldOpConversion : public OpConversionPattern<ObjectFieldOp> {
     if (!type)
       return failure();
 
-    rewriter.replaceOpWithNewOp<ObjectFieldOp>(op, type, adaptor.getObject(),
-                                               adaptor.getFieldPathAttr());
+    rewriter.replaceOpWithNewOp<om::ObjectFieldOp>(
+        op, type, adaptor.getObject(), adaptor.getFieldAttr());
 
     return success();
   }
@@ -2018,6 +2172,20 @@ struct UnrealizedConversionCastOpConversion
   }
 };
 
+struct UnknownValueOpConversion : public OpConversionPattern<UnknownValueOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(UnknownValueOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto convertedType = typeConverter->convertType(op.getType());
+    if (!convertedType)
+      return failure();
+    rewriter.replaceOpWithNewOp<om::UnknownValueOp>(op, convertedType);
+    return success();
+  }
+};
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -2031,7 +2199,7 @@ static void populateConversionTarget(ConversionTarget &target) {
       [](Operation *op) { return !op->getParentOfType<om::ClassLike>(); });
 
   // OM dialect operations are legal if they don't use FIRRTL types.
-  target.addDynamicallyLegalDialect<OMDialect>([](Operation *op) {
+  target.addDynamicallyLegalDialect<om::OMDialect>([](Operation *op) {
     auto containsFIRRTLType = [](Type type) {
       return type
           .walk([](Type type) {
@@ -2072,13 +2240,14 @@ static void populateConversionTarget(ConversionTarget &target) {
 
 static void populateTypeConverter(TypeConverter &converter) {
   // Convert FIntegerType to IntegerType.
-  converter.addConversion(
-      [](IntegerType type) { return OMIntegerType::get(type.getContext()); });
+  converter.addConversion([](IntegerType type) {
+    return om::OMIntegerType::get(type.getContext());
+  });
   converter.addConversion([](FIntegerType type) {
     // The actual width of the IntegerType doesn't actually get used; it will be
     // folded away by the dialect conversion infrastructure to the type of the
     // APSIntAttr used in the FIntegerConstantOp.
-    return OMIntegerType::get(type.getContext());
+    return om::OMIntegerType::get(type.getContext());
   });
 
   // Convert FIRRTL StringType to OM StringType.
@@ -2159,7 +2328,7 @@ static void populateTypeConverter(TypeConverter &converter) {
 }
 
 static void populateRewritePatterns(
-    RewritePatternSet &patterns, TypeConverter &converter,
+    ConversionPatternSet &patterns, TypeConverter &converter,
     const PathInfoTable &pathInfoTable,
     const DenseMap<StringAttr, firrtl::ClassType> &classTypeTable) {
   patterns.add<FIntegerConstantOpConversion>(converter, patterns.getContext());
@@ -2179,13 +2348,20 @@ static void populateRewritePatterns(
   patterns.add<ListCreateOpConversion>(converter, patterns.getContext());
   patterns.add<ListConcatOpConversion>(converter, patterns.getContext());
   patterns.add<BoolConstantOpConversion>(converter, patterns.getContext());
+  patterns.add<PropertyAssertOpConversion>(converter, patterns.getContext());
   patterns.add<DoubleConstantOpConversion>(converter, patterns.getContext());
   patterns.add<IntegerAddOpConversion>(converter, patterns.getContext());
   patterns.add<IntegerMulOpConversion>(converter, patterns.getContext());
   patterns.add<IntegerShrOpConversion>(converter, patterns.getContext());
   patterns.add<IntegerShlOpConversion>(converter, patterns.getContext());
+  patterns.add<StringConcatOpConversion>(converter, patterns.getContext());
+  patterns.add<PropEqOpConversion>(converter, patterns.getContext());
+  patterns.add(binaryOpConversion<firrtl::BoolAndOp, om::IntegerAndOp>);
+  patterns.add(binaryOpConversion<firrtl::BoolOrOp, om::IntegerOrOp>);
+  patterns.add(binaryOpConversion<firrtl::BoolXorOp, om::IntegerXorOp>);
   patterns.add<UnrealizedConversionCastOpConversion>(converter,
                                                      patterns.getContext());
+  patterns.add<UnknownValueOpConversion>(converter, patterns.getContext());
 }
 
 // Convert to OM ops and types in Classes or Modules.
@@ -2198,7 +2374,7 @@ LogicalResult LowerClassesPass::dialectConversion(
   TypeConverter typeConverter;
   populateTypeConverter(typeConverter);
 
-  RewritePatternSet patterns(&getContext());
+  ConversionPatternSet patterns(&getContext(), typeConverter);
   populateRewritePatterns(patterns, typeConverter, pathInfoTable,
                           classTypeTable);
 

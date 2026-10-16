@@ -101,7 +101,7 @@ static LogicalResult verifyUniqueNamesInRegion(
 
 static hw::ModulePort::Direction getDirection(Type type) {
   return TypeSwitch<Type, hw::ModulePort::Direction>(type)
-      .Case<InOutType>([](auto ty) { return hw::ModulePort::Direction::InOut; })
+      .Case<InOutType>([](auto ty) { return hw::ModulePort::Direction::Input; })
       .Case<InputType>([](auto ty) { return hw::ModulePort::Direction::Input; })
       .Case<OutputType>(
           [](auto ty) { return hw::ModulePort::Direction::Output; });
@@ -118,11 +118,15 @@ SCModuleOp::getPortsOfDirection(hw::ModulePort::Direction direction) {
 
 SmallVector<::circt::hw::PortInfo> SCModuleOp::getPortList() {
   SmallVector<hw::PortInfo> ports;
+  size_t inputIdx = 0, outputIdx = 0;
   for (int i = 0, e = getNumArguments(); i < e; ++i) {
     hw::PortInfo info;
+    auto argType = getArgument(i).getType();
     info.name = cast<StringAttr>(getPortNames()[i]);
-    info.type = getSignalBaseType(getArgument(i).getType());
-    info.dir = getDirection(info.type);
+    info.type = getSignalBaseType(argType);
+    info.dir = getDirection(argType);
+    info.argNum = info.dir == hw::ModulePort::Direction::Output ? outputIdx++
+                                                                : inputIdx++;
     ports.push_back(info);
   }
   return ports;
@@ -130,11 +134,7 @@ SmallVector<::circt::hw::PortInfo> SCModuleOp::getPortList() {
 
 mlir::Region *SCModuleOp::getCallableRegion() { return &getBody(); }
 
-StringRef SCModuleOp::getModuleName() {
-  return (*this)
-      ->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName())
-      .getValue();
-}
+StringRef SCModuleOp::getModuleName() { return getSymName(); }
 
 ParseResult SCModuleOp::parse(OpAsmParser &parser, OperationState &result) {
 
@@ -143,7 +143,8 @@ ParseResult SCModuleOp::parse(OpAsmParser &parser, OperationState &result) {
 
   // Parse the name as a symbol.
   StringAttr moduleName;
-  if (parser.parseSymbolName(moduleName, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(moduleName,
+                             SCModuleOp::getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -189,7 +190,8 @@ void SCModuleOp::print(OpAsmPrinter &p) {
   p << ' ';
 
   // Print the visibility of the module.
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility =
           getOperation()->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
@@ -220,12 +222,12 @@ ArrayRef<Type> SCModuleOp::getResultTypes() {
 }
 
 static Type wrapPortType(Type type, hw::ModulePort::Direction direction) {
-  if (auto inoutTy = dyn_cast<hw::InOutType>(type))
-    type = inoutTy.getElementType();
-
+  if (auto inoutTy = dyn_cast<hw::InOutType>(type)) {
+    assert(direction == hw::ModulePort::Direction::Input &&
+           "inout ports must be inputs");
+    return InOutType::get(inoutTy.getElementType());
+  }
   switch (direction) {
-  case hw::ModulePort::Direction::InOut:
-    return InOutType::get(type);
   case hw::ModulePort::Direction::Input:
     return InputType::get(type);
   case hw::ModulePort::Direction::Output:
@@ -245,7 +247,7 @@ void SCModuleOp::build(OpBuilder &odsBuilder, OperationState &odsState,
   odsState.addAttribute(getFunctionTypeAttrName(odsState.name),
                         TypeAttr::get(moduleType));
 
-  odsState.addAttribute(SymbolTable::getSymbolAttrName(), name);
+  odsState.addAttribute(SCModuleOp::getSymNameAttrName(odsState.name), name);
   region->push_back(new Block);
   region->addArguments(
       portTypes,
@@ -320,7 +322,7 @@ LogicalResult SCModuleOp::verifyRegions() {
   return verifyUniqueNamesInRegion(getOperation(), getPortNames(), attachNote);
 }
 
-CtorOp SCModuleOp::getOrCreateCtor() {
+CtorOp SCModuleOp::getOrCreateCtor(OpBuilder &builder) {
   CtorOp ctor;
   getBody().walk([&](Operation *op) {
     if ((ctor = dyn_cast<CtorOp>(op)))
@@ -332,7 +334,8 @@ CtorOp SCModuleOp::getOrCreateCtor() {
   if (ctor)
     return ctor;
 
-  auto builder = OpBuilder(getBody());
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(getBodyBlock(), getBodyBlock()->begin());
   return CtorOp::create(builder, getLoc());
 }
 
@@ -847,7 +850,7 @@ void FuncOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                    ArrayRef<NamedAttribute> attrs,
                    ArrayRef<DictionaryAttr> argAttrs) {
   odsState.addAttribute(getArgNamesAttrName(odsState.name), argNames);
-  odsState.addAttribute(SymbolTable::getSymbolAttrName(),
+  odsState.addAttribute(FuncOp::getSymNameAttrName(odsState.name),
                         odsBuilder.getStringAttr(name));
   odsState.addAttribute(FuncOp::getFunctionTypeAttrName(odsState.name),
                         TypeAttr::get(type));
@@ -888,7 +891,7 @@ ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
 
   // Parse the name as a symbol.
   StringAttr nameAttr;
-  if (parser.parseSymbolName(nameAttr, SymbolTable::getSymbolAttrName(),
+  if (parser.parseSymbolName(nameAttr, FuncOp::getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -925,7 +928,8 @@ ParseResult FuncOp::parse(OpAsmParser &parser, OperationState &result) {
   // Disallow attributes that are inferred from elsewhere in the attribute
   // dictionary.
   for (StringRef disallowed :
-       {SymbolTable::getVisibilityAttrName(), SymbolTable::getSymbolAttrName(),
+       {mlir::SymbolOpInterface::getDefaultVisibilityAttrName(),
+        FuncOp::getSymNameAttrName(result.name).getValue(),
         FuncOp::getFunctionTypeAttrName(result.name).getValue()}) {
     if (parsedAttributes.get(disallowed))
       return parser.emitError(attributeDictLocation, "'")
@@ -982,12 +986,11 @@ void FuncOp::print(OpAsmPrinter &p) {
   // need to elide more attributes
 
   // Print the operation and the function name.
-  auto funcName =
-      op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName())
-          .getValue();
+  auto funcName = cast<mlir::SymbolOpInterface>(op.getOperation()).getName();
   p << ' ';
 
-  StringRef visibilityAttrName = SymbolTable::getVisibilityAttrName();
+  StringRef visibilityAttrName =
+      mlir::SymbolOpInterface::getDefaultVisibilityAttrName();
   if (auto visibility = op->getAttrOfType<StringAttr>(visibilityAttrName))
     p << visibility.getValue() << ' ';
   p.printSymbolName(funcName);

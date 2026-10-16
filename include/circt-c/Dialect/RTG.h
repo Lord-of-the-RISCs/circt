@@ -80,16 +80,6 @@ MLIR_CAPI_EXPORTED MlirType rtgDictTypeGet(MlirContext ctxt,
                                            MlirAttribute const *entryNames,
                                            MlirType const *entryTypes);
 
-/// If the type is an RTG immediate.
-MLIR_CAPI_EXPORTED bool rtgTypeIsAImmediate(MlirType type);
-
-/// Creates an RTG immediate type in the context.
-MLIR_CAPI_EXPORTED MlirType rtgImmediateTypeGet(MlirContext ctx,
-                                                uint32_t width);
-
-/// Returns the width of the RTG immediate type.
-MLIR_CAPI_EXPORTED uint32_t rtgImmediateTypeGetWidth(MlirType type);
-
 /// Creates an RTG array type in the context.
 MLIR_CAPI_EXPORTED MlirType rtgArrayTypeGet(MlirType elementType);
 
@@ -98,6 +88,18 @@ MLIR_CAPI_EXPORTED bool rtgTypeIsAArray(MlirType type);
 
 /// Returns the element type of the RTG array.
 MLIR_CAPI_EXPORTED MlirType rtgArrayTypeGetElementType(MlirType type);
+
+/// If the type is an RTG map.
+MLIR_CAPI_EXPORTED bool rtgTypeIsAMap(MlirType type);
+
+/// Creates an RTG map type in the context.
+MLIR_CAPI_EXPORTED MlirType rtgMapTypeGet(MlirType keyType, MlirType valueType);
+
+/// Return the key type of the RTG map.
+MLIR_CAPI_EXPORTED MlirType rtgMapTypeGetKeyType(MlirType type);
+
+/// Return the value type of the RTG map.
+MLIR_CAPI_EXPORTED MlirType rtgMapTypeGetValueType(MlirType type);
 
 /// Creates an RTG tuple type in the context.
 MLIR_CAPI_EXPORTED MlirType rtgTupleTypeGet(MlirContext ctxt,
@@ -134,6 +136,21 @@ MLIR_CAPI_EXPORTED MlirType rtgMemoryBlockTypeGet(MlirContext ctx,
 /// Returns the address with of an RTG memory block type.
 MLIR_CAPI_EXPORTED uint32_t rtgMemoryBlockTypeGetAddressWidth(MlirType type);
 
+/// If the type is an RTG string.
+MLIR_CAPI_EXPORTED bool rtgTypeIsAString(MlirType type);
+
+/// Creates an RTG string type in the context.
+MLIR_CAPI_EXPORTED MlirType rtgStringTypeGet(MlirContext ctxt);
+
+/// If the type is an RTG continuation type.
+MLIR_CAPI_EXPORTED bool rtgTypeIsAContinuation(MlirType type);
+
+/// Creates an RTG continuation type with the given resume type.
+MLIR_CAPI_EXPORTED MlirType rtgContinuationTypeGet(MlirType resumeType);
+
+/// Returns the resume type of an RTG continuation type.
+MLIR_CAPI_EXPORTED MlirType rtgContinuationTypeGetResumeType(MlirType type);
+
 //===----------------------------------------------------------------------===//
 // Attribute API.
 //===----------------------------------------------------------------------===//
@@ -163,21 +180,6 @@ MLIR_CAPI_EXPORTED bool rtgAttrIsADefaultContextAttr(MlirAttribute attr);
 MLIR_CAPI_EXPORTED MlirAttribute rtgDefaultContextAttrGet(MlirContext ctxt,
                                                           MlirType type);
 
-/// Checks if the attribute is an RTG immediate attribute.
-MLIR_CAPI_EXPORTED bool rtgAttrIsAImmediate(MlirAttribute attr);
-
-/// Creates an RTG immediate attribute in the context with the given width and
-/// value.
-MLIR_CAPI_EXPORTED MlirAttribute rtgImmediateAttrGet(MlirContext ctx,
-                                                     uint32_t width,
-                                                     uint64_t value);
-
-/// Returns the width of the RTG immediate attribute.
-MLIR_CAPI_EXPORTED uint32_t rtgImmediateAttrGetWidth(MlirAttribute attr);
-
-/// Returns the value of the RTG immediate attribute.
-MLIR_CAPI_EXPORTED uint64_t rtgImmediateAttrGetValue(MlirAttribute attr);
-
 /// If the attribute is an RTG any context attribute.
 MLIR_CAPI_EXPORTED bool rtgAttrIsAAnyContextAttr(MlirAttribute attr);
 
@@ -201,6 +203,31 @@ rtgVirtualRegisterConfigAttrGetNumRegisters(MlirAttribute attr);
 /// config attribute.
 MLIR_CAPI_EXPORTED MlirAttribute
 rtgVirtualRegisterConfigAttrGetRegister(MlirAttribute attr, intptr_t index);
+
+/// Checks if the attribute is an RTG label attribute.
+MLIR_CAPI_EXPORTED bool rtgAttrIsALabel(MlirAttribute attr);
+
+/// Creates an RTG label attribute in the context with the given name.
+MLIR_CAPI_EXPORTED MlirAttribute rtgLabelAttrGet(MlirContext ctx,
+                                                 MlirStringRef name);
+
+/// Returns the name of the RTG label attribute.
+MLIR_CAPI_EXPORTED MlirStringRef rtgLabelAttrGetName(MlirAttribute attr);
+
+/// Checks if the attribute is an RTG map attribute.
+MLIR_CAPI_EXPORTED bool rtgAttrIsAMap(MlirAttribute attr);
+
+/// Creates an RTG map attribute in the context with the given entries.
+MLIR_CAPI_EXPORTED MlirAttribute rtgMapAttrGet(MlirContext ctx,
+                                               MlirType mapType,
+                                               intptr_t numEntries,
+                                               MlirAttribute const *keys,
+                                               MlirAttribute const *values);
+
+/// Looks up the value associated with the given key in the RTG map attribute.
+/// Returns a null attribute if the key is not found.
+MLIR_CAPI_EXPORTED MlirAttribute rtgMapAttrLookup(MlirAttribute attr,
+                                                  MlirAttribute key);
 
 #ifdef __cplusplus
 }

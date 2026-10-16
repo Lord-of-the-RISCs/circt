@@ -7,6 +7,7 @@ from __future__ import annotations
 from .common import Clock, Input, Output, Reset
 from .dialects import comb, msft, sv
 from .module import generator, modparams, Module, _BlockContext
+from .seq import Counter
 from .signals import ArraySignal, BitsSignal, BitVectorSignal, Signal
 from .signals import get_slice_bounds, _FromCirctValue
 from .support import get_user_loc
@@ -15,9 +16,10 @@ from .types import dim, Array, Bit, Bits, InOut, Type, UInt
 from .circt import ir
 from .circt.support import BackedgeBuilder
 from .circt.dialects import msft as raw_msft
+from .tracer import get_var_name
 
 import typing
-from typing import List, Optional, Union
+from typing import Callable, List, Optional, Union
 
 
 def NamedWire(type_or_value: Union[Type, Signal], name: str):
@@ -76,6 +78,9 @@ class AssignableSignal:
 def Wire(type: Type, name: str = None):
   """Declare a wire. Used to create backedges. Must assign exactly once. If
   'name' is specified, use 'NamedWire' instead."""
+
+  if name is None:
+    name = get_var_name(depth=1, skip_pycde=True)
 
   class WireValue(type._get_value_class(), AssignableSignal):
 
@@ -138,6 +143,9 @@ def Reg(type: Type,
         ce: Signal = None,
         name: str = None) -> Signal:
   """Declare a register. Must assign exactly once."""
+
+  if name is None:
+    name = get_var_name(depth=1, skip_pycde=True)
 
   class RegisterValue(type._get_value_class()):
 
@@ -227,6 +235,32 @@ def Mux(sel: BitVectorSignal, *data_inputs: typing.List[Signal]) -> Signal:
   return m
 
 
+def If(sel: BitVectorSignal, true_value: Union[Signal, Callable[[], Signal]],
+       false_value: Union[Signal, Callable[[], Signal]]) -> Signal:
+  """Create a two-way mux, selecting true_value when sel is high.
+
+  Branches may be signals or zero-argument callables that produce signals.
+  Callables are evaluated during elaboration; selection happens in hardware.
+  """
+  if callable(true_value):
+    true_value = true_value()
+  if callable(false_value):
+    false_value = false_value()
+
+  if sel.type.width != 1:
+    raise TypeError("'Sel' bit width must be clog2 of number of inputs")
+  if true_value.type != false_value.type:
+    raise TypeError("All data inputs must have the same type")
+
+  input_names = [
+      value.name if value.name is not None else f"in{idx}"
+      for idx, value in enumerate((false_value, true_value))
+  ]
+  result = comb.MuxOp(sel, true_value, false_value)
+  result.name = f"mux_{sel.name}_" + "_".join(input_names)
+  return result
+
+
 def SystolicArray(row_inputs: ArraySignal, col_inputs: ArraySignal, pe_builder):
   """Build a systolic array."""
 
@@ -253,29 +287,3 @@ def SystolicArray(row_inputs: ArraySignal, col_inputs: ArraySignal, pe_builder):
   dummy_op.operation.erase()
 
   return _FromCirctValue(array.peOutputs)
-
-
-@modparams
-def Counter(width: int):
-  """Construct a counter with the specified width. Increment the counter on the
-  if the increment signal is asserted."""
-
-  class Counter(Module):
-    clk = Clock()
-    rst = Reset()
-    clear = Input(Bits(1))
-    increment = Input(Bits(1))
-    out = Output(UInt(width))
-
-    @generator
-    def construct(ports):
-      count = Reg(UInt(width),
-                  clk=ports.clk,
-                  rst=ports.rst,
-                  rst_value=0,
-                  ce=ports.increment | ports.clear)
-      next = (count + 1).as_uint(width)
-      count.assign(Mux(ports.clear, next, UInt(width)(0)))
-      ports.out = count
-
-  return Counter

@@ -12,7 +12,7 @@
 
 #include "ImportVerilogInternals.h"
 #include "circt/Conversion/MooreToCore.h"
-#include "circt/Dialect/LLHD/Transforms/LLHDPasses.h"
+#include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Moore/MoorePasses.h"
 #include "circt/Dialect/Seq/SeqPasses.h"
 #include "circt/Transforms/Passes.h"
@@ -26,10 +26,13 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/Support/SourceMgr.h"
 
+#include "slang/analysis/AnalysisManager.h"
 #include "slang/diagnostics/DiagnosticClient.h"
+#include "slang/diagnostics/Diagnostics.h"
 #include "slang/driver/Driver.h"
 #include "slang/parsing/Preprocessor.h"
 #include "slang/syntax/SyntaxPrinter.h"
+#include "slang/syntax/SyntaxTree.h"
 #include "slang/util/VersionInfo.h"
 
 using namespace mlir;
@@ -66,12 +69,33 @@ static Location convertLocation(MLIRContext *context,
   return UnknownLoc::get(context);
 }
 
+/// Convert a slang `SourceRange` to an MLIR `Location`.
+static Location convertLocation(MLIRContext *context,
+                                const slang::SourceManager &sourceManager,
+                                slang::SourceRange range) {
+  auto start = range.start();
+  auto end = range.end();
+  if (start && start.buffer() != slang::SourceLocation::NoLocation.buffer()) {
+    auto fileName = sourceManager.getFileName(start);
+    auto startLine = sourceManager.getLineNumber(start);
+    auto startColumn = sourceManager.getColumnNumber(start);
+    if (end && end.buffer() == start.buffer()) {
+      auto endLine = sourceManager.getLineNumber(end);
+      auto endColumn = sourceManager.getColumnNumber(end);
+      return FileLineColRange::get(context, fileName, startLine, startColumn,
+                                   endLine, endColumn);
+    }
+    return FileLineColLoc::get(context, fileName, startLine, startColumn);
+  }
+  return UnknownLoc::get(context);
+}
+
 Location Context::convertLocation(slang::SourceLocation loc) {
   return ::convertLocation(getContext(), sourceManager, loc);
 }
 
 Location Context::convertLocation(slang::SourceRange range) {
-  return convertLocation(range.start());
+  return ::convertLocation(getContext(), sourceManager, range);
 }
 
 namespace {
@@ -84,8 +108,10 @@ public:
   void report(const slang::ReportedDiagnostic &diag) override {
     // Generate the primary MLIR diagnostic.
     auto &diagEngine = context->getDiagEngine();
-    auto mlirDiag = diagEngine.emit(convertLocation(diag.location),
-                                    getSeverity(diag.severity));
+    Location loc = !diag.ranges.empty() ? convertLocation(diag.ranges[0])
+                                        : convertLocation(diag.location);
+
+    auto mlirDiag = diagEngine.emit(loc, getSeverity(diag.severity));
     mlirDiag << diag.formattedMessage;
 
     // Append the name of the option that can be used to control this
@@ -117,6 +143,11 @@ public:
     return ::convertLocation(context, *sourceManager, loc);
   }
 
+  /// Convert a slang `SourceRange` to an MLIR `Location`.
+  Location convertLocation(slang::SourceRange range) const {
+    return ::convertLocation(context, *sourceManager, range);
+  }
+
   static DiagnosticSeverity getSeverity(slang::DiagnosticSeverity severity) {
     switch (severity) {
     case slang::DiagnosticSeverity::Fatal:
@@ -141,11 +172,6 @@ private:
 namespace llvm {
 template <>
 struct DenseMapInfo<slang::BufferID> {
-  static slang::BufferID getEmptyKey() { return slang::BufferID(); }
-  static slang::BufferID getTombstoneKey() {
-    return slang::BufferID(UINT32_MAX - 1, ""sv);
-    // UINT32_MAX is already used by `BufferID::getPlaceholder`.
-  }
   static unsigned getHashValue(slang::BufferID id) {
     return llvm::hash_value(id.getId());
   }
@@ -199,6 +225,8 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
   // source text in memory. At a later stage we'll want to extend slang's
   // SourceManager such that it can contain non-owned buffers. This will do
   // for now.
+  driver.sourceManager.setDisableProximatePaths(
+      !options.makeLocationPathsProximate);
   DenseSet<StringRef> seenBuffers;
   for (unsigned i = 0, e = sourceMgr.getNumBuffers(); i < e; ++i) {
     const llvm::MemoryBuffer *mlirBuffer = sourceMgr.getMemoryBuffer(i + 1);
@@ -216,6 +244,12 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
   for (const auto &libExt : options.libExts)
     driver.sourceLoader.addSearchExtension(libExt);
 
+  for (const auto &[i, f] : llvm::enumerate(options.libraryFiles)) {
+    // Include a space to avoid conflicts with explicitly-specified names.
+    auto libName = "library " + std::to_string(i);
+    driver.sourceLoader.addLibraryFiles(libName, f);
+  }
+
   for (const auto &includeDir : options.includeDirs)
     if (driver.sourceManager.addUserDirectories(includeDir))
       return failure();
@@ -225,6 +259,8 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
       return failure();
 
   // Populate the driver options.
+  driver.addStandardArgs();
+
   driver.options.excludeExts.insert(options.excludeExts.begin(),
                                     options.excludeExts.end());
   driver.options.ignoreDirectives = options.ignoreDirectives;
@@ -235,17 +271,17 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
   driver.options.librariesInheritMacros = options.librariesInheritMacros;
 
   driver.options.timeScale = options.timeScale;
-  driver.options.compilationFlags.emplace(
-      slang::ast::CompilationFlags::AllowUseBeforeDeclare,
-      options.allowUseBeforeDeclare);
-  driver.options.compilationFlags.emplace(
-      slang::ast::CompilationFlags::IgnoreUnknownModules,
-      options.ignoreUnknownModules);
-  driver.options.compilationFlags.emplace(
-      slang::ast::CompilationFlags::LintMode,
-      options.mode == ImportVerilogOptions::Mode::OnlyLint);
-  driver.options.compilationFlags.emplace(
-      slang::ast::CompilationFlags::DisableInstanceCaching, false);
+  driver.options
+      .compilationFlags[slang::ast::CompilationFlags::AllowUseBeforeDeclare] =
+      options.allowUseBeforeDeclare;
+  driver.options
+      .compilationFlags[slang::ast::CompilationFlags::IgnoreUnknownModules] =
+      options.ignoreUnknownModules;
+  driver.options.compilationFlags[slang::ast::CompilationFlags::LintMode] =
+      options.mode == ImportVerilogOptions::Mode::OnlyLint;
+  driver.options
+      .compilationFlags[slang::ast::CompilationFlags::DisableInstanceCaching] =
+      false;
   driver.options.topModules = options.topModules;
   driver.options.paramOverrides = options.paramOverrides;
 
@@ -253,6 +289,16 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
   driver.options.warningOptions = options.warningOptions;
 
   driver.options.singleUnit = options.singleUnit;
+
+  // Parse pass through options.
+  if (!options.slangArgs.empty()) {
+    SmallVector<const char *> slangArgs;
+    slangArgs.push_back("slang"); // dummy program name
+    for (const auto &arg : options.slangArgs)
+      slangArgs.push_back(arg.c_str());
+    if (!driver.parseCommandLine(slangArgs.size(), slangArgs.data()))
+      return failure();
+  }
 
   return success(driver.processOptions());
 }
@@ -265,9 +311,31 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
   bool parseSuccess = driver.parseAllSources();
   parseTimer.stop();
 
+  // If we were only supposed to parse the input, gather the parse diagnostics
+  // and report them here, then return without elaborating. This mirrors
+  // slang-driver's `--parse-only`: errors that only surface during elaboration
+  // or IR conversion (unknown modules, constraint blocks, ...) don't run, so
+  // this succeeds on such inputs while still flagging genuine syntax errors.
+  // The module is left empty.
+  if (options.mode == ImportVerilogOptions::Mode::OnlyParse) {
+    slang::Diagnostics parseDiags;
+    for (const auto &tree : driver.sourceLoader.getLibraryMaps())
+      parseDiags.append_range(tree->diagnostics());
+    for (const auto &tree : driver.syntaxTrees)
+      parseDiags.append_range(tree->diagnostics());
+    parseDiags.sort(driver.sourceManager);
+    driver.diagEngine.issue(parseDiags);
+    return success(parseSuccess && driver.diagEngine.getNumErrors() == 0);
+  }
+
   // Elaborate the input.
   auto compileTimer = ts.nest("Verilog elaboration");
   auto compilation = driver.createCompilation();
+
+  // Semantic analysis
+  auto analysisTimer = ts.nest("Semantic analysis");
+  driver.runAnalysis(*compilation);
+
   for (auto &diag : compilation->getAllDiagnostics())
     driver.diagEngine.issue(diag);
   if (!parseSuccess || driver.diagEngine.getNumErrors() > 0)
@@ -283,7 +351,7 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
   mlirContext
       ->loadDialect<moore::MooreDialect, hw::HWDialect, cf::ControlFlowDialect,
                     func::FuncDialect, verif::VerifDialect, ltl::LTLDialect,
-                    debug::DebugDialect>();
+                    debug::DebugDialect, sv::SVDialect>();
   auto conversionTimer = ts.nest("Verilog to dialect mapping");
   Context context(options, *compilation, module, driver.sourceManager);
   if (failed(context.convertCompilation()))
@@ -419,9 +487,13 @@ void circt::populateVerilogToMoorePipeline(OpPassManager &pm) {
   pm.addPass(mlir::createSymbolDCEPass());
 
   {
+    auto &anyPM = pm.nestAny();
+    anyPM.addPass(moore::createSimplifyRefsPass());
+  }
+
+  {
     // Perform module-specific transformations.
     auto &modulePM = pm.nest<moore::SVModuleOp>();
-    modulePM.addPass(moore::createLowerConcatRefPass());
     // TODO: Enable the following once it not longer interferes with @(...)
     // event control checks. The introduced dummy variables make the event
     // control observe a static local variable that never changes, instead of
@@ -466,7 +538,9 @@ void circt::populateLlhdToCorePipeline(
   // registers.
   auto &modulePM = pm.nest<hw::HWModuleOp>();
   // See https://github.com/llvm/circt/issues/8804.
-  // modulePM.addPass(mlir::createSROA());
+  if (options.sroa) {
+    modulePM.addPass(mlir::createSROA());
+  }
   modulePM.addPass(llhd::createMem2RegPass());
   modulePM.addPass(llhd::createHoistSignalsPass());
   modulePM.addPass(llhd::createDeseqPass());
@@ -498,5 +572,12 @@ void circt::populateLlhdToCorePipeline(
     modulePM.addPass(seq::createRegOfVecToMem());
     modulePM.addPass(mlir::createCSEPass());
     modulePM.addPass(mlir::createCanonicalizerPass());
+  }
+
+  if (options.inferClockPorts) {
+    pm.addPass(seq::createInferClockPorts());
+    auto &anyPM = pm.nestAny();
+    anyPM.addPass(mlir::createCSEPass());
+    anyPM.addPass(mlir::createCanonicalizerPass());
   }
 }

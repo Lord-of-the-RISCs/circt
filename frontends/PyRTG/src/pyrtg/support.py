@@ -24,6 +24,9 @@ def _FromCirctValue(value: ir.Value) -> Value:
   if isinstance(type, rtg.BagType):
     from .bags import Bag
     return Bag(value)
+  if isinstance(type, rtg.StringType):
+    from .strings import String
+    return String(value)
   if isinstance(type, rtg.SequenceType):
     from .sequences import Sequence
     return Sequence(value)
@@ -33,18 +36,18 @@ def _FromCirctValue(value: ir.Value) -> Value:
   if isinstance(type, ir.IndexType):
     from .integers import Integer
     return Integer(value)
-  if isinstance(type, ir.IntegerType) and type.width == 1:
-    from .integers import Bool
-    return Bool(value)
+  if isinstance(type, ir.IntegerType):
+    from .immediates import Immediate
+    return Immediate(type.width, value)
   if isinstance(type, rtgtest.IntegerRegisterType):
     from .resources import IntegerRegister
     return IntegerRegister(value)
+  if isinstance(type, rtgtest.FloatRegisterType):
+    from .resources import FloatRegister
+    return FloatRegister(value)
   if isinstance(type, rtgtest.CPUType):
     from .contexts import CPUCore
     return CPUCore(value)
-  if isinstance(type, rtg.ImmediateType):
-    from .immediates import Immediate
-    return Immediate(type.width, value)
   if isinstance(type, rtg.TupleType):
     from .tuples import Tuple
     return Tuple(value)
@@ -54,6 +57,9 @@ def _FromCirctValue(value: ir.Value) -> Value:
   if isinstance(type, rtg.MemoryBlockType):
     from .memories import MemoryBlock
     return MemoryBlock(value)
+  if isinstance(type, rtg.ContinuationType):
+    from .effects import Continuation
+    return Continuation(value)
   assert False, "Unsupported value"
 
 
@@ -74,18 +80,18 @@ def _FromCirctType(type: Union[ir.Type, Type]) -> Type:
   if isinstance(type, rtg.SetType):
     from .sets import SetType
     return SetType(_FromCirctType(type.element_type))
-  if isinstance(type, rtg.ImmediateType):
+  if isinstance(type, ir.IntegerType) and type.is_signless:
     from .immediates import ImmediateType
     return ImmediateType(type.width)
-  if isinstance(type, ir.IntegerType) and type.is_signless and type.width == 1:
-    from .integers import BoolType
-    return BoolType()
   if isinstance(type, ir.IndexType):
     from .integers import IntegerType
     return IntegerType()
   if isinstance(type, rtg.LabelType):
     from .labels import LabelType
     return LabelType()
+  if isinstance(type, rtg.StringType):
+    from .strings import StringType
+    return StringType()
   if isinstance(type, rtg.SequenceType):
     from .sequences import SequenceType
     return SequenceType(
@@ -108,6 +114,13 @@ def _FromCirctType(type: Union[ir.Type, Type]) -> Type:
   if isinstance(type, rtg.MemoryBlockType):
     from .memories import MemoryBlockType
     return MemoryBlockType(type.address_width)
+  if isinstance(type, rtg.ContinuationType):
+    from .effects import ContinuationType
+    resume = type.resume_type
+    if isinstance(resume, ir.NoneType):
+      from .effects import VoidType
+      return ContinuationType(VoidType())
+    return ContinuationType(_FromCirctType(resume))
   raise ValueError("unsupported type")
 
 

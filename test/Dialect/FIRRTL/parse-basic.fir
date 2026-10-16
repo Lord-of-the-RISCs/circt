@@ -1,6 +1,6 @@
 ; RUN: circt-translate -import-firrtl -verify-diagnostics -split-input-file %s | circt-opt | FileCheck %s
 
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 circuit MyModule :     ; CHECK: firrtl.circuit "MyModule"
 
   ; CHECK-LABEL: firrtl.module @MyModule(in %in: !firrtl.uint<8>, out %out: !firrtl.uint<8>) {
@@ -51,7 +51,7 @@ circuit MyModule :     ; CHECK: firrtl.circuit "MyModule"
   extmodule IntegerParamsModule :
     ; CHECK-SAME: a: ui32 = 1
     parameter a = 1
-    ; CHECK-SAME: b: ui40 = 4294967296
+    ; CHECK-SAME: b: ui64 = 4294967296
     parameter b = 4294967296
 
   ; Module to test type parsing.
@@ -177,6 +177,9 @@ circuit MyModule :     ; CHECK: firrtl.circuit "MyModule"
     node check_ar4 = asAsyncReset(reset_abstract)
     ; CHECK: firrtl.asAsyncReset %reset_async : (!firrtl.asyncreset) -> !firrtl.asyncreset
     node check_ar5 = asAsyncReset(reset_async)
+
+    ; CHECK: firrtl.asReset %reset : (!firrtl.uint<1>) -> !firrtl.reset
+    node check_r0 = asReset(reset)
 
     ; CHECK: firrtl.asClock %clock : (!firrtl.clock) -> !firrtl.clock
     node check_c0 = asClock(clock)
@@ -380,8 +383,8 @@ circuit MyModule :     ; CHECK: firrtl.circuit "MyModule"
     ; CHECK: firrtl.attach %a8, %a8, %a8 :
     attach (a8, a8, a8)
 
-    wire pred: UInt <1>
-    wire en: UInt <1>
+    wire pred: UInt<1>
+    wire en: UInt<1>
     connect pred, eq(i8, i8)
     connect en, not(reset)
     ; CHECK: firrtl.assert %clock, %pred, %en, "X equals Y when Z is valid" : !firrtl.clock, !firrtl.uint<1>, !firrtl.uint<1> {eventControl = 0 : i32, isConcurrent = false}
@@ -1089,6 +1092,43 @@ circuit MyModule :     ; CHECK: firrtl.circuit "MyModule"
    ; CHECK-NEXT: firrtl.ref.define %inst_rw2, %[[RWPROBE_RC2_IN_BOUNCE_2]]
     define inst_rw2 = rwprobe(rc2.in)
 
+   ; CHECK-NEXT: firrtl.wire sym [<@[[RCOA_RWPROBE_SYM:.+]],1,public>] interesting_name : !firrtl.openbundle<a: uint<1>, rw flip: rwprobe<uint<1>>>
+   ; CHECK: firrtl.instance rcoa
+   inst rcoa of RefsChildOpenAgg
+   ; CHECK: firrtl.ref.rwprobe <@Refs::@[[RCOA_RWPROBE_SYM]]>
+   wire inst_rcoa_a : RWProbe<UInt<1>>
+   define inst_rcoa_a = rwprobe(rcoa.in.a)
+
+  ; CHECK-LABEL: module private @RefsProbePostfix(
+  ; CHECK-SAME: in %agg: !firrtl.bundle<a: uint<1>, b: uint<2>> sym @[[AGG_SYM:[^,]+]],
+  module RefsProbePostfix :
+    input agg : { a : UInt<1>, b : UInt<2> }
+    input vec : UInt<3>[2]
+    output out_b : UInt<2>
+    output out_v : UInt<3>
+    output out_rw : UInt<2>
+    output p : Probe<UInt<2>>
+
+    ; CHECK-NEXT: %[[AGG_REF:.+]] = firrtl.ref.send %agg
+    ; CHECK-NEXT: %[[AGG_REF_B:.+]] = firrtl.ref.sub %[[AGG_REF]][1] : !firrtl.probe<
+    ; CHECK-NEXT: %[[READ_AGG_REF_B:.+]] = firrtl.ref.resolve %[[AGG_REF_B]]
+    ; CHECK-NEXT: firrtl.matchingconnect %out_b, %[[READ_AGG_REF_B]]
+    connect out_b, read(probe(agg).b)
+    ; CHECK-NEXT: %[[VEC_REF:.+]] = firrtl.ref.send %vec
+    ; CHECK-NEXT: %[[VEC_REF_0:.+]] = firrtl.ref.sub %[[VEC_REF]][0] : !firrtl.probe<
+    ; CHECK-NEXT: %[[READ_VEC_REF_0:.+]] = firrtl.ref.resolve %[[VEC_REF_0]]
+    ; CHECK-NEXT: firrtl.matchingconnect %out_v, %[[READ_VEC_REF_0]]
+    connect out_v, read(probe(vec)[0])
+    ; CHECK-NEXT: %[[AGG_RW:.+]] = firrtl.ref.rwprobe <@RefsProbePostfix::@[[AGG_SYM]]>
+    ; CHECK-NEXT: %[[AGG_RW_B:.+]] = firrtl.ref.sub %[[AGG_RW]][1] : !firrtl.rwprobe<
+    ; CHECK-NEXT: %[[READ_AGG_RW_B:.+]] = firrtl.ref.resolve %[[AGG_RW_B]]
+    ; CHECK-NEXT: firrtl.matchingconnect %out_rw, %[[READ_AGG_RW_B]]
+    connect out_rw, read(rwprobe(agg).b)
+    ; CHECK-NEXT: %[[AGG_REF2:.+]] = firrtl.ref.send %agg
+    ; CHECK-NEXT: %[[AGG_REF2_B:.+]] = firrtl.ref.sub %[[AGG_REF2]][1] : !firrtl.probe<
+    ; CHECK-NEXT: firrtl.ref.define %p, %[[AGG_REF2_B]]
+    define p = probe(agg).b
+
   ; CHECK-LABEL: module private @ForceRelease(
   module ForceRelease :
     input in : UInt<1>
@@ -1331,15 +1371,14 @@ circuit RadixEncodedIntegerLiterals:
     ; CHECK-NEXT: firrtl.connect %ou, %[[c_constCast]]
     ou <= UInt(0o052)
 
-    ; Note: this creates a second constant because the width of a parsed
-    ; constant is dependent on the overestimation of LLVM::StringRef.
+    ; Decimal literals use a wider constant than the other radices.
     ;
     ; CHECK:      %[[c42_ui8:[-a-zA-Z_0-9]+]] = firrtl.constant 42
     ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[c42_ui8]]
     ; CHECK-NEXT: firrtl.connect %du0, %[[c_constCast]]
     du0 <= UInt(42)
 
-    ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[c42_ui8]]
+    ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[c42_ui7]]
     ; CHECK-NEXT: firrtl.connect %du1, %[[c_constCast]]
     du1 <= UInt(0d42)
 
@@ -1356,15 +1395,14 @@ circuit RadixEncodedIntegerLiterals:
     ; CHECK-NEXT: firrtl.connect %os, %[[c_constCast]]
     os <= SInt(-0o52)
 
-    ; Note: this creates a second constant because the width of a parsed
-    ; constant is dependent on the overestimation of LLVM::StringRef.
+    ; Decimal literals use a wider constant than the other radices.
     ;
     ; CHECK:      %[[cn42_si8:[-a-zA-Z_0-9]+]] = firrtl.constant -42
     ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[cn42_si8]]
     ; CHECK-NEXT: firrtl.connect %dus0, %[[c_constCast]]
     dus0 <= SInt(-42)
 
-    ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[cn42_si8]]
+    ; CHECK-NEXT: %[[c_constCast:[-a-zA-Z_0-9]+]] = firrtl.constCast %[[cn42_si7]]
     ; CHECK-NEXT: firrtl.connect %dus1, %[[c_constCast]]
     dus1 <= SInt(-0d42)
 
@@ -1478,7 +1516,7 @@ circuit Layers:
 
 ;// -----
 ; CHECK-LABEL: firrtl.circuit "BasicProps"
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 circuit BasicProps :
   public module BasicProps :
   ; CHECK-LABEL: module private @Integer
@@ -1501,6 +1539,17 @@ circuit BasicProps :
     ; CHECK-NEXT: firrtl.propassign %false, %1 : !firrtl.bool
     propassign true, Bool(true)
     propassign false, Bool(false)
+
+  ; CHECK-LABEL: module private @PropAssert
+  module PropAssert :
+    input cond : Bool
+    ; CHECK: %[[TRUE:.+]] = firrtl.bool true
+    ; CHECK-NEXT: %[[MSG:.+]] = firrtl.string "always true"
+    ; CHECK-NEXT: firrtl.property_assert %[[TRUE]], %[[MSG]] : !firrtl.bool
+    propassert Bool(true), String("always true")
+    ; CHECK-NEXT: %[[MSG:.+]] = firrtl.string "holds"
+    ; CHECK-NEXT: firrtl.property_assert %cond, %[[MSG]] : !firrtl.bool
+    propassert cond, String("holds")
 
   ; CHECK-LABEL: module private @Double
   module Double :
@@ -1610,6 +1659,16 @@ circuit BasicProps :
     propassign nested, List<List<String>>(List<String>(), List<String>(String("test")), List<String>())
 
 ;// -----
+FIRRTL version 6.0.0
+; CHECK-LABEL: firrtl.circuit "PropAsserts_6"
+circuit PropAsserts_6:
+  public module PropAsserts_6:
+    ; CHECK:      %[[TRUE:.+]] = firrtl.bool true
+    ; CHECK-NEXT: %[[MSG:.+]] = firrtl.string "foo"
+    ; CHECK-NEXT: firrtl.property_assert %[[TRUE]], %[[MSG]]
+    propassert Bool(true), "foo"
+
+;// -----
 FIRRTL version 4.0.0
 
 ; CHECK-LABEL: firrtl.circuit "IntegerArithmetic"
@@ -1639,6 +1698,43 @@ circuit IntegerArithmetic :
     propassign f, integer_shl(a, b)
 
 ;// -----
+FIRRTL version 7.0.0
+
+; CHECK-LABEL: firrtl.circuit "IntegerBitwise"
+circuit IntegerBitwise :
+  public module IntegerBitwise :
+    input a : Integer
+    input b : Integer
+    input c : Integer
+    output andResult : Integer
+    output orResult : Integer
+    output notResult : Integer
+    output nestedResult : Integer
+    output literalResult : Integer
+
+    ; CHECK: [[AND:%.+]] = firrtl.integer.and %a, %b
+    ; CHECK: firrtl.propassign %andResult, [[AND]]
+    propassign andResult, integer_and(a, b)
+
+    ; CHECK: [[OR:%.+]] = firrtl.integer.or %a, %b
+    ; CHECK: firrtl.propassign %orResult, [[OR]]
+    propassign orResult, integer_or(a, b)
+
+    ; CHECK: [[NOT:%.+]] = firrtl.integer.not %c
+    ; CHECK: firrtl.propassign %notResult, [[NOT]]
+    propassign notResult, integer_not(c)
+
+    ; CHECK: [[NEST_OR:%.+]] = firrtl.integer.or %a, %b
+    ; CHECK: [[NEST_NOT:%.+]] = firrtl.integer.not %c
+    ; CHECK: [[NEST_AND:%.+]] = firrtl.integer.and [[NEST_OR]], [[NEST_NOT]]
+    ; CHECK: firrtl.propassign %nestedResult, [[NEST_AND]]
+    propassign nestedResult, integer_and(integer_or(a, b), integer_not(c))
+
+    ; CHECK: [[LITERAL:%.+]] = firrtl.integer.and %{{.+}}, %{{.+}}
+    ; CHECK: firrtl.propassign %literalResult, [[LITERAL]]
+    propassign literalResult, integer_and(Integer(5), Integer(-2))
+
+;// -----
 FIRRTL version 4.0.0
 
 ; CHECK-LABEL: firrtl.circuit "PropertyListOps"
@@ -1651,6 +1747,70 @@ circuit PropertyListOps :
     ; CHECK: [[C:%.+]] = firrtl.list.concat %a, %b
     ; CHECK: firrtl.propassign %c, [[C]]
     propassign c, list_concat(a, b)
+
+;// -----
+FIRRTL version 6.0.0
+
+; CHECK-LABEL: firrtl.circuit "StringOps"
+circuit StringOps :
+  public module StringOps :
+    input a : String
+    input b : String
+    output c : String
+
+    ; CHECK: [[C:%.+]] = firrtl.string.concat %a, %b : !firrtl.string
+    ; CHECK: firrtl.propassign %c, [[C]]
+    propassign c, string_concat(a, b)
+
+;// -----
+FIRRTL version 6.0.0
+
+; CHECK-LABEL: firrtl.circuit "PropEq"
+circuit PropEq :
+  public module PropEq :
+    input a : String
+    input b : String
+    output eq : Bool
+
+    ; CHECK: [[EQ:%.+]] = firrtl.prop.eq %a, %b : !firrtl.string
+    ; CHECK: firrtl.propassign %eq, [[EQ]]
+    propassign eq, prop_eq(a, b)
+
+;// -----
+FIRRTL version 5.0.0
+
+circuit PropEqVersionError :
+  public module PropEqVersionError :
+    input a : String
+    input b : String
+    output c : String
+
+    ; expected-error @+1 {{property equality are a FIRRTL 6.0.0+ feature, but the specified FIRRTL version was 5.0.0}}
+    propassign c, prop_eq(a, b)
+
+;// -----
+FIRRTL version 7.0.0
+
+; CHECK-LABEL: firrtl.circuit "BoolBinaryOps"
+circuit BoolBinaryOps :
+  public module BoolBinaryOps :
+    input a : Bool
+    input b : Bool
+    output andOut : Bool
+    output orOut : Bool
+    output xorOut : Bool
+
+    ; CHECK: [[AND:%.+]] = firrtl.bool.and %a, %b
+    ; CHECK: firrtl.propassign %andOut, [[AND]]
+    propassign andOut, bool_and(a, b)
+
+    ; CHECK: [[OR:%.+]] = firrtl.bool.or %a, %b
+    ; CHECK: firrtl.propassign %orOut, [[OR]]
+    propassign orOut, bool_or(a, b)
+
+    ; CHECK: [[XOR:%.+]] = firrtl.bool.xor %a, %b
+    ; CHECK: firrtl.propassign %xorOut, [[XOR]]
+    propassign xorOut, bool_xor(a, b)
 
 ;// -----
 FIRRTL version 3.1.0
@@ -1684,7 +1844,7 @@ circuit WireOfProbesAndNames:
     wire probe : Probe<UInt<1>>
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 
 ; CHECK-LABEL: circuit "AnyRef"
 circuit AnyRef:
@@ -1745,7 +1905,7 @@ circuit LayerEnabledModule:
 
 ;// -----
 
-FIRRTL version 5.2.0
+FIRRTL version 6.0.0
 
 ; CHECK-LABEL: firrtl.circuit "KnownLayers"
 circuit KnownLayers:
@@ -1765,6 +1925,22 @@ circuit KnownLayers:
   ; CHECK-SAME: knownLayers = [@A, @B::@C]
   ; CHECK-SAME: layers = [@A, @B]
   extmodule ExtModuleWithKnownLayerAndEnabledLayers enablelayer A knownlayer A enablelayer B knownlayer B.C:
+
+  ; CHECK: firrtl.extmodule private @ExtModuleWithRequirements(in clk: !firrtl.clock)
+  ; CHECK-SAME: externalRequirements = ["libdv", "vcs>=202505"]
+  extmodule ExtModuleWithRequirements requires "libdv", "vcs>=202505":
+    input clk: Clock
+
+  ; Test multiple requires keywords (like knownlayer)
+  ; CHECK: firrtl.extmodule private @ExtModuleWithMultipleRequires()
+  ; CHECK-SAME: externalRequirements = ["lib1", "lib2", "lib3"]
+  extmodule ExtModuleWithMultipleRequires requires "lib1" requires "lib2", "lib3":
+
+  ; Test intermixed knownlayer and requires
+  ; CHECK: firrtl.extmodule private @ExtModuleWithKnownLayersAndRequires()
+  ; CHECK-SAME: externalRequirements = ["libfoo", "libbar"]
+  ; CHECK-SAME: knownLayers = [@A, @B]
+  extmodule ExtModuleWithKnownLayersAndRequires knownlayer A requires "libfoo" knownlayer B requires "libbar":
 
   public module KnownLayers enablelayer A enablelayer B.C:
     ; CHECK: firrtl.instance ext1 interesting_name @ExtModuleWithKnownLayers()
@@ -1952,7 +2128,7 @@ circuit Foo:
     d_map = {a = 42, b = "hello", c = [9001], d = {foo = 1337}}
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 ; CHECK-LABEL: circuit "Foo"
 circuit Foo:
 
@@ -2064,7 +2240,7 @@ circuit Foo:
     b <= a
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 ; CHECK-LABEL: firrtl.circuit "Contracts"
 circuit Contracts:
   ; CHECK-LABEL: firrtl.module @Contracts(
@@ -2129,7 +2305,7 @@ circuit Foo:
     printf(clock, UInt<1>(1), "[{{SimulationTime}}]: hello from {{HierarchicalModuleName}}")
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 circuit Foo:
   public module Foo:
     input clock: Clock
@@ -2147,11 +2323,11 @@ FIRRTL version 5.0.0
 circuit Foo:
   public module Foo:
     input clock: Clock
-    ; expected-error @+1 {{fprintf are a FIRRTL 5.1.0+ feature, but the specified FIRRTL version was 5.0.0}}
+    ; expected-error @+1 {{fprintf are a FIRRTL 6.0.0+ feature, but the specified FIRRTL version was 5.0.0}}
     fprintf(clock, UInt<1>(1), "test.txt", "[{{SimulationTime}}]: hello from {{HierarchicalModuleName}}")
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 circuit Foo:
   public module Foo:
     input clock: Clock
@@ -2166,7 +2342,7 @@ FIRRTL version 5.0.0
 circuit Foo:
   public module Foo:
     input clock: Clock
-    ; expected-error @+1 {{fflush are a FIRRTL 5.1.0+ feature, but the specified FIRRTL version was 5.0.0}}
+    ; expected-error @+1 {{fflush are a FIRRTL 6.0.0+ feature, but the specified FIRRTL version was 5.0.0}}
     fflush(clock, UInt<1>(1))
 
 ;// -----
@@ -2174,11 +2350,11 @@ FIRRTL version 5.0.0
 circuit Foo:
   public module Foo:
     input a: UInt<1>
-    ; expected-error @+1 {{variadic cat are a FIRRTL 5.1.0+ feature, but the specified FIRRTL version was 5.0.0}}
+    ; expected-error @+1 {{variadic cat are a FIRRTL 6.0.0+ feature, but the specified FIRRTL version was 5.0.0}}
     node b = cat(a, a, a)
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 6.0.0
 ; CHECK-LABEL: firrtl.circuit "NullaryCat"
 circuit NullaryCat:
   public module NullaryCat:
@@ -2187,7 +2363,7 @@ circuit NullaryCat:
     node b = cat()
 
 ;// -----
-FIRRTL version 5.1.0
+FIRRTL version 7.0.0
 circuit Domains:
   ; CHECK-LABEL: firrtl.domain @ClockDomain
   domain ClockDomain:
@@ -2204,15 +2380,18 @@ circuit Domains:
 
   module Foo:
     input A: Domain of ClockDomain
+    input B: Domain of PowerDomain
     input a: UInt<1> domains [A]
 
   ; CHECK-LABEL: firrtl.module @Domains
-  ; CHECK-SAME:    in %A: !firrtl.domain of @ClockDomain
-  ; CHECK-SAME:    in %B: !firrtl.domain of @ClockDomain
+  ; CHECK-SAME:    in %A: !firrtl.domain<@ClockDomain()>
+  ; CHECK-SAME:    in %B: !firrtl.domain<@ClockDomain()>
   ; CHECK-SAME:    in %a: !firrtl.uint<1> domains [%A]
   ; CHECK-SAME:    in %ab: !firrtl.uint<1> domains [%A, %B]
   ; CHECK-SAME:    in %d: !firrtl.uint<1> domains [%D]
-  ; CHECK-SAME:    in %D: !firrtl.domain of @ClockDomain
+  ; CHECK-SAME:    in %D: !firrtl.domain<@ClockDomain()>
+  ; CHECK-SAME:    in %E: !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>
+  ; CHECK-SAME:    out %F: !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>
   public module Domains:
     input A: Domain of ClockDomain
     input B: Domain of ClockDomain
@@ -2222,19 +2401,149 @@ circuit Domains:
     ; Test that domains can be used in associations before they are parsed.
     input d: UInt<1> domains [D]
     input D: Domain of ClockDomain
+    input E: Domain of PowerDomain
+    output F: Domain of PowerDomain
 
     ; CHECK: %{{.*}} = firrtl.unsafe_domain_cast %a : !firrtl.uint<1>
     node noDomains = unsafe_domain_cast(a)
-    ; CHECK: %{{.*}} = firrtl.unsafe_domain_cast %a domains %A : !firrtl.uint<1>
+    ; CHECK: %{{.*}} = firrtl.unsafe_domain_cast %a domains[%A] : !firrtl.uint<1> domains[!firrtl.domain<@ClockDomain()>]
     node oneDomain = unsafe_domain_cast(a, A)
-    ; CHECK: %{{.*}} = firrtl.unsafe_domain_cast %a domains %A, %B : !firrtl.uint<1>
+    ; CHECK: %{{.*}} = firrtl.unsafe_domain_cast %a domains[%A, %B] : !firrtl.uint<1> domains[!firrtl.domain<@ClockDomain()>, !firrtl.domain<@ClockDomain()>]
     node twoDomains = unsafe_domain_cast(a, A, B)
 
-    ; CHECK %foo_A, %foo_a = firrtl.instance foo @Foo(in A: !firrtl.domain of @ClockDomain, in a: !firrtl.uint<1> domains [A])
+    ; CHECK: %foo_A, %foo_B, %foo_a = firrtl.instance foo interesting_name @Foo(in A: !firrtl.domain<@ClockDomain()>, in B: !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>, in a: !firrtl.uint<1> domains [A])
     inst foo of Foo
 
-    ; CHECK: firrtl.domain.define %foo_A, %A
+    ; CHECK: firrtl.domain.define %foo_A, %A : !firrtl.domain<@ClockDomain()>
     domain_define foo.A = A
 
-    ; CHECK: firrtl.domain.define %C, %foo_A
+    ; CHECK: firrtl.domain.define %foo_B, %E : !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>
+    domain_define foo.B = E
+
+    ; CHECK: firrtl.domain.define %C, %foo_A : !firrtl.domain<@ClockDomain()>
     domain_define C = foo.A
+
+    ; CHECK: firrtl.domain.define %F, %E : !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>
+    domain_define F = E
+
+;// -----
+FIRRTL version 7.0.0
+circuit DomainCreate:
+  domain ClockDomain:
+
+  extmodule Child:
+    input A: Domain of ClockDomain
+
+  ; CHECK-LABEL: firrtl.module @DomainCreate
+  public module DomainCreate:
+    ; CHECK: %my_clock = firrtl.domain.create : !firrtl.domain<@ClockDomain()>
+    domain my_clock of ClockDomain
+
+    ; CHECK: %child_A = firrtl.instance child interesting_name @Child(in A: !firrtl.domain<@ClockDomain()>)
+    inst child of Child
+
+    ; CHECK: firrtl.domain.define %child_A, %my_clock : !firrtl.domain<@ClockDomain()>
+    domain_define child.A = my_clock
+
+;// -----
+FIRRTL version 7.0.0
+circuit DomainCreateWithFields:
+  domain PowerDomain:
+    name: String
+    voltage: Integer
+    alwaysOn: Bool
+
+  ; CHECK-LABEL: firrtl.module @DomainCreateWithFields
+  public module DomainCreateWithFields:
+    input alwaysOn: Bool
+
+    ; CHECK: %[[NAME:.+]] = firrtl.string "FastClock"
+    ; CHECK: %[[VOLTAGE:.+]] = firrtl.integer 1000
+    ; CHECK: %powerDomain = firrtl.domain.create(%[[NAME]], %[[VOLTAGE]], %alwaysOn) : !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer, alwaysOn: !firrtl.bool)>
+    domain powerDomain of PowerDomain(String("FastClock"), Integer(1000), alwaysOn)
+
+;// -----
+FIRRTL version 7.0.0
+circuit UnknownProperties:
+  class Foo:
+    skip
+
+  ; CHECK-LABEL: firrtl.module @UnknownProperties
+  public module UnknownProperties:
+    output a: Integer
+    output b: String
+    output c: Inst<Foo>
+
+    ; CHECK:      %[[#INTEGER:]] = firrtl.unknown : !firrtl.integer
+    ; CHECK-NEXT: firrtl.propassign %a, %[[#INTEGER]] : !firrtl.integer
+    propassign a, Unknown(Integer)
+    ; CHECK:      %[[#STRING:]] = firrtl.unknown : !firrtl.string
+    ; CHECK-NEXT: firrtl.propassign %b, %[[#STRING]] : !firrtl.string
+    propassign b, Unknown(String)
+    ; CHECK:      %[[#INSTANCE:]] = firrtl.unknown : !firrtl.class<@Foo()>
+    ; CHECK-NEXT: firrtl.propassign %c, %[[#INSTANCE]] : !firrtl.class<@Foo()>
+    propassign c, Unknown(Inst<Foo>)
+
+; // -----
+
+; Test that keywords can be used as identifiers when not followed by '(' or '<'
+; and as expressions when followed by '(' or '<'
+
+FIRRTL version 4.0.0
+circuit KeywordIdentifiers :
+  public module KeywordIdentifiers :
+    ; CHECK-LABEL: firrtl.module @KeywordIdentifiers
+
+    ; Test UInt and SInt as identifiers
+    ; CHECK: %UInt = firrtl.wire
+    ; CHECK: %SInt = firrtl.wire
+    wire UInt : UInt<8>
+    wire SInt : SInt<8>
+
+    ; Test UInt<>() and SInt<>() as expressions
+    ; CHECK: firrtl.constant 42
+    ; CHECK: firrtl.constant -10
+    connect UInt, UInt<8>(42)
+    connect SInt, SInt<8>(-10)
+
+    ; Test Unknown as identifier
+    ; CHECK: %Unknown = firrtl.wire
+    wire Unknown : UInt<1>
+    ; CHECK: firrtl.constant 0
+    connect Unknown, UInt<1>(0)
+
+;// -----
+FIRRTL version 7.0.0
+; Test wire domain associations
+circuit WireDomains:
+  domain ClockDomain:
+  domain PowerDomain:
+    name : String
+    voltage : Integer
+
+  ; CHECK-LABEL: firrtl.module @WireDomains
+  public module WireDomains:
+    input A : Domain of ClockDomain
+    input B : Domain of PowerDomain
+
+    ; Wire with no domains
+    ; CHECK: %w_no_domain = firrtl.wire interesting_name : !firrtl.uint<1>
+    wire w_no_domain : UInt<1>
+
+    ; Wire with single domain
+    ; CHECK: %w_single = firrtl.wire interesting_name domains[%A] : !firrtl.uint<8> domains[!firrtl.domain<@ClockDomain()>]
+    wire w_single : UInt<8> domains [A]
+
+    ; Wire with multiple domains
+    ; CHECK: %w_multi = firrtl.wire interesting_name domains[%A, %B] : !firrtl.uint<16> domains[!firrtl.domain<@ClockDomain()>, !firrtl.domain<@PowerDomain(name: !firrtl.string, voltage: !firrtl.integer)>]
+    wire w_multi : UInt<16> domains [A, B]
+
+;// -----
+FIRRTL version 7.0.0
+circuit RegistryType:
+  ; CHECK-LABEL: firrtl.domain @RegistryDomain
+  ; CHECK-SAME:    #firrtl.domain.field<"clockGates", !firrtl.registry<path>>
+  domain RegistryDomain:
+    clockGates: Registry<Path>
+
+  public module RegistryType:

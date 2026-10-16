@@ -8,8 +8,10 @@
 
 #include "DeseqUtils.h"
 #include "circt/Dialect/Comb/CombOps.h"
-#include "circt/Dialect/LLHD/IR/LLHDOps.h"
-#include "circt/Dialect/LLHD/Transforms/LLHDPasses.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/HW/HWTypeInterfaces.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
+#include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Seq/SeqOps.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -31,7 +33,7 @@
 namespace circt {
 namespace llhd {
 #define GEN_PASS_DEF_DESEQPASS
-#include "circt/Dialect/LLHD/Transforms/LLHDPasses.h.inc"
+#include "circt/Dialect/LLHD/LLHDPasses.h.inc"
 } // namespace llhd
 } // namespace circt
 
@@ -42,16 +44,173 @@ using namespace deseq;
 using llvm::SmallSetVector;
 
 namespace {
+
+/// Trace a block argument back through the CFG to find a unique defining value.
+/// If all predecessor branches pass the same value for this argument, return
+/// that value. Otherwise return the original block argument.
+static Value canonicalizeBlockArg(BlockArgument arg,
+                                  SmallPtrSetImpl<Block *> &visited) {
+  Block *block = arg.getOwner();
+  if (!visited.insert(block).second)
+    return arg; // Cycle detected, bail out.
+
+  Value candidate;
+  for (auto *pred : block->getPredecessors()) {
+    auto *term = pred->getTerminator();
+    Value passedValue;
+
+    // Handle branch operations.
+    if (auto br = dyn_cast<cf::BranchOp>(term)) {
+      if (br.getDest() == block)
+        passedValue = br.getDestOperands()[arg.getArgNumber()];
+    } else if (auto condBr = dyn_cast<cf::CondBranchOp>(term)) {
+      if (condBr.getTrueDest() == block)
+        passedValue = condBr.getTrueDestOperands()[arg.getArgNumber()];
+      else if (condBr.getFalseDest() == block)
+        passedValue = condBr.getFalseDestOperands()[arg.getArgNumber()];
+    } else if (auto wait = dyn_cast<WaitOp>(term)) {
+      if (wait.getDest() == block)
+        passedValue = wait.getDestOperands()[arg.getArgNumber()];
+    } else {
+      // Unknown terminator, can't trace.
+      return arg;
+    }
+
+    if (!passedValue)
+      return arg;
+
+    // Recursively trace if this is also a block argument.
+    if (auto passedArg = dyn_cast<BlockArgument>(passedValue))
+      passedValue = canonicalizeBlockArg(passedArg, visited);
+
+    // Check if all predecessors pass the same value.
+    if (!candidate)
+      candidate = passedValue;
+    else if (candidate != passedValue)
+      return arg; // Different values from different preds.
+  }
+
+  return candidate ? candidate : arg;
+}
+
+/// Convert a value into a (base, fieldID, bitID, bitWidth) key.
+///
+/// - `fieldID == 0` denotes the whole value.
+/// - `fieldID != 0` denotes a stable subfield of `base`.
+/// - `bitID != 0` denotes an additional bit/slice projection within the
+///   selected subfield (e.g., `comb.extract` from an array element).
+/// - `bitWidth != 0` denotes the width (in bits) of the final extracted slice.
+///
+/// This is used to unify equivalent projections across different SSA values in
+/// the process CFG (e.g., past/present clock bits extracted from an observed
+/// bus).
+static ValueField getValueField(Value value) {
+  if (!value)
+    return {};
+
+  // Struct field.
+  if (auto se = value.getDefiningOp<hw::StructExtractOp>()) {
+    Value base = se.getInput();
+    if (auto arg = dyn_cast<BlockArgument>(base)) {
+      SmallPtrSet<Block *, 4> visited;
+      base = canonicalizeBlockArg(arg, visited);
+    }
+    auto baseVF = getValueField(base);
+
+    auto structType =
+        hw::type_dyn_cast<hw::StructType>(se.getInput().getType());
+    if (!structType)
+      return {value, 0, value};
+
+    uint64_t idx = se.getFieldIndex();
+    uint64_t childID = hw::FieldIdImpl::getFieldID(structType, idx);
+    return {baseVF.value, baseVF.fieldID + childID, value};
+  }
+
+  // Array element with constant index.
+  if (auto ae = value.getDefiningOp<hw::ArrayGetOp>()) {
+    Value base = ae.getInput();
+    Value index = ae.getIndex();
+
+    // Fold `array_get (array_slice ...)` into an access of the original array
+    // if both indices are constant.
+    std::optional<uint64_t> idx;
+    if (auto cst = index.getDefiningOp<hw::ConstantOp>())
+      idx = cst.getValue().getZExtValue();
+
+    if (auto slice = base.getDefiningOp<hw::ArraySliceOp>()) {
+      if (auto sliceIdx = slice.getLowIndex().getDefiningOp<hw::ConstantOp>())
+        if (auto getIdx = index.getDefiningOp<hw::ConstantOp>()) {
+          idx = sliceIdx.getValue().getZExtValue() +
+                getIdx.getValue().getZExtValue();
+          base = slice.getInput();
+        }
+    }
+
+    if (!idx)
+      return {value, 0, value};
+
+    if (auto arg = dyn_cast<BlockArgument>(base)) {
+      SmallPtrSet<Block *, 4> visited;
+      base = canonicalizeBlockArg(arg, visited);
+    }
+    auto baseVF = getValueField(base);
+
+    if (auto arrayType = dyn_cast<hw::ArrayType>(base.getType())) {
+      uint64_t childID = hw::FieldIdImpl::getFieldID(arrayType, *idx);
+      return {baseVF.value, baseVF.fieldID + childID, value};
+    }
+    if (auto arrayType = dyn_cast<hw::UnpackedArrayType>(base.getType())) {
+      uint64_t childID = hw::FieldIdImpl::getFieldID(arrayType, *idx);
+      return {baseVF.value, baseVF.fieldID + childID, value};
+    }
+
+    return {value, 0, value};
+  }
+
+  // Bit slice with static low bit: use lowBit+1 to distinguish from whole.
+  if (auto ext = value.getDefiningOp<comb::ExtractOp>()) {
+    Value base = ext.getInput();
+    if (auto arg = dyn_cast<BlockArgument>(base)) {
+      SmallPtrSet<Block *, 4> visited;
+      base = canonicalizeBlockArg(arg, visited);
+    }
+    auto baseVF = getValueField(base);
+    uint64_t lowBit = static_cast<uint64_t>(ext.getLowBit());
+    auto intType = dyn_cast<IntegerType>(ext.getType());
+    if (!intType)
+      return {value, 0, value};
+    uint64_t bitWidth = intType.getWidth();
+
+    // Integer root: accumulate the low bit into the root `fieldID`.
+    if (baseVF.value.getType().isSignlessInteger()) {
+      uint64_t fieldID = baseVF.fieldID ? baseVF.fieldID + lowBit : lowBit + 1;
+      return {baseVF.value, fieldID, value, 0, bitWidth};
+    }
+
+    // Non-integer root: interpret extracts as bit/slice projections within a
+    // selected aggregate field.
+    if (baseVF.fieldID == 0)
+      return {value, 0, value};
+    uint64_t bitID = baseVF.bitID ? baseVF.bitID + lowBit : lowBit + 1;
+    return {baseVF.value, baseVF.fieldID, value, bitID, bitWidth};
+  }
+
+  // Fallback: whole value.
+  return {value, 0, value};
+}
+
 /// The work horse promoting processes into concrete registers.
 struct Deseq {
   Deseq(ProcessOp process) : process(process) {}
-  void deseq();
+  LogicalResult deseq();
 
   bool analyzeProcess();
   Value tracePastValue(Value pastValue);
 
   TruthTable computeBoolean(Value value);
   ValueTable computeValue(Value value);
+  TruthTable computeBoolean(ValueField value);
   TruthTable computeBoolean(OpResult value);
   ValueTable computeValue(OpResult value);
   TruthTable computeBoolean(BlockArgument value);
@@ -69,8 +228,11 @@ struct Deseq {
   matchDriveClockAndReset(DriveInfo &drive,
                           ArrayRef<std::pair<DNFTerm, ValueEntry>> valueTable);
 
-  void implementRegisters();
-  void implementRegister(DriveInfo &drive);
+  Value materializeProjection(OpBuilder &builder, Location loc, Value value,
+                              SmallDenseMap<Value, Value, 8> &cache);
+
+  LogicalResult implementRegisters();
+  LogicalResult implementRegister(DriveInfo &drive);
 
   Value specializeValue(Value value, FixedValues fixedValues);
   ValueRange specializeProcess(FixedValues fixedValues);
@@ -81,7 +243,7 @@ struct Deseq {
   WaitOp wait;
   /// The boolean values observed by the wait. These trigger the process and
   /// may cause the described register to update its value.
-  SmallSetVector<Value, 2> triggers;
+  SmallSetVector<ValueField, 2> triggers;
   /// The values carried from the past into the present as destination operands
   /// of the wait op. These values are guaranteed to also be contained in
   /// `triggers`.
@@ -102,9 +264,9 @@ struct Deseq {
   DenseMap<Operation *, bool> staticOps;
 
   /// The boolean expression computed for an `i1` value in the IR.
-  DenseMap<Value, TruthTable> booleanLattice;
-  /// The value table computed for a value in the IR. This essentially lists
-  /// what values an SSA value assumes under certain conditions.
+  DenseMap<ValueField, TruthTable> booleanLattice;
+  /// The value table computed for an SSA value in the IR. This essentially
+  /// lists what values an SSA value assumes under certain conditions.
   DenseMap<Value, ValueTable> valueLattice;
   /// The condition under which control flow reaches a block. The block
   /// immediately following the wait op has this set to true; any further
@@ -156,19 +318,19 @@ private:
 } // namespace
 
 /// Try to lower the process to a set of registers.
-void Deseq::deseq() {
+LogicalResult Deseq::deseq() {
   // Check whether the process meets the basic criteria for being replaced by a
   // register. This includes having only a single `llhd.wait` op and feeding
   // only particular kinds of `llhd.drv` ops.
   if (!analyzeProcess())
-    return;
+    return success();
   LLVM_DEBUG({
     llvm::dbgs() << "Desequentializing " << process.getLoc() << "\n";
     llvm::dbgs() << "- Feeds " << driveInfos.size() << " conditional drives\n";
     llvm::dbgs() << "- " << triggers.size() << " potential triggers:\n";
     for (auto [index, trigger] : llvm::enumerate(triggers)) {
       llvm::dbgs() << "  - ";
-      trigger.printAsOperand(llvm::dbgs(), OpPrintingFlags());
+      trigger.getProjected().printAsOperand(llvm::dbgs(), OpPrintingFlags());
       llvm::dbgs() << ": past " << getPastTrigger(index);
       llvm::dbgs() << ", present " << getPresentTrigger(index);
       llvm::dbgs() << "\n";
@@ -179,15 +341,17 @@ void Deseq::deseq() {
   // them to drive a new value, and ensure that the behavior can be represented
   // by a register.
   if (!matchDrives())
-    return;
+    return success();
 
   // Make the drives unconditional and capture the conditional behavior as
   // register operations.
-  implementRegisters();
+  if (failed(implementRegisters()))
+    return failure();
 
   // At this point the process has been replaced with specialized versions of it
   // for the different triggers and can be removed.
   process.erase();
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -242,9 +406,6 @@ bool Deseq::analyzeProcess() {
                  << use.getOwner()->getLoc() << "\n");
       return false;
     }
-    if (!seenDrives.insert(driveOp).second)
-      continue;
-
     // We can only deal with conditional drives.
     if (!driveOp.getEnable()) {
       LLVM_DEBUG(llvm::dbgs()
@@ -255,7 +416,8 @@ bool Deseq::analyzeProcess() {
 
     // We can only deal with the process result being used as drive value or
     // condition.
-    if (use.getOperandNumber() != 1 && use.getOperandNumber() != 2) {
+    // `llhd.drv` operands are: signal (0), value (1), time (2), enable (3).
+    if (use.getOperandNumber() != 1 && use.getOperandNumber() != 3) {
       LLVM_DEBUG(llvm::dbgs()
                  << "Skipping " << process.getLoc()
                  << ": feeds drive operand that is neither value nor enable: "
@@ -263,17 +425,38 @@ bool Deseq::analyzeProcess() {
       return false;
     }
 
+    if (!seenDrives.insert(driveOp).second)
+      continue;
+
     driveInfos.push_back(DriveInfo(driveOp));
   }
 
-  // Ensure the observed values are all booleans.
+  // Collect triggers from observed values. We support either:
+  // 1. Direct i1 observed values (traditional case)
+  // 2. Non-i1 observed values where dest operands are i1 projections (e.g.,
+  //    comb.extract) - in this case the projections become the triggers
+  bool hasNonI1Observed = false;
   for (auto value : wait.getObserved()) {
-    if (!value.getType().isSignlessInteger(1)) {
-      LLVM_DEBUG(llvm::dbgs() << "Skipping " << process.getLoc()
-                              << ": observes non-i1 value\n");
-      return false;
+    if (!value.getType().isSignlessInteger(1))
+      hasNonI1Observed = true;
+  }
+
+  if (!hasNonI1Observed) {
+    // Traditional case: observed values are i1, use them directly as triggers.
+    for (auto value : wait.getObserved())
+      triggers.insert(getValueField(value));
+  } else {
+    // Projected clock case: find i1 dest operands that are projections of
+    // observed values. These become our triggers.
+    for (auto operand : wait.getDestOperands()) {
+      if (!operand.getType().isSignlessInteger(1))
+        continue;
+      auto vf = getValueField(operand);
+      // Check if this is a projection (fieldID != 0) of an observed value.
+      if (vf.fieldID != 0 && llvm::is_contained(wait.getObserved(), vf.value)) {
+        triggers.insert(vf);
+      }
     }
-    triggers.insert(value);
   }
 
   // We only support 1 or 2 observed values, since we map to registers with a
@@ -284,26 +467,42 @@ bool Deseq::analyzeProcess() {
     return false;
   }
 
-  // Seed the drive value analysis with the observed values.
+  // Seed the drive value analysis with the triggers.
   for (auto [index, trigger] : llvm::enumerate(triggers))
     booleanLattice.insert({trigger, getPresentTrigger(index)});
 
-  // Ensure the wait op destination operands, i.e. the values passed from the
-  // past into the present, are the observed values.
+  // Process the wait op destination operands, i.e. the values passed from the
+  // past into the present. For projected clocks, the dest operand itself may be
+  // a trigger; otherwise trace back to find the observed value it came from.
   for (auto [operand, blockArg] :
        llvm::zip(wait.getDestOperands(), wait.getDest()->getArguments())) {
+    // Check if this dest operand is directly a trigger (projected clock case).
+    auto operandVF = getValueField(operand);
+    auto it = llvm::find(triggers, operandVF);
+    if (it != triggers.end()) {
+      unsigned index = std::distance(triggers.begin(), it);
+      pastValues.push_back(it->getProjected());
+      booleanLattice.insert({getValueField(blockArg), getPastTrigger(index)});
+      continue;
+    }
+    // Non-i1 dest operands are only allowed if they are observed values
+    // (for projected clocks, the bus is passed through but not used as
+    // trigger).
     if (!operand.getType().isSignlessInteger(1)) {
+      if (llvm::is_contained(wait.getObserved(), operand))
+        continue; // Observed bus passed through - OK for projected clocks.
       LLVM_DEBUG(llvm::dbgs() << "Skipping " << process.getLoc()
                               << ": uses non-i1 past value\n");
       return false;
     }
+    // Traditional case: trace back to find the observed value.
     auto trigger = tracePastValue(operand);
     if (!trigger)
       return false;
     pastValues.push_back(trigger);
-    unsigned index =
-        std::distance(triggers.begin(), llvm::find(triggers, trigger));
-    booleanLattice.insert({blockArg, getPastTrigger(index)});
+    unsigned index = std::distance(
+        triggers.begin(), llvm::find(triggers, getValueField(trigger)));
+    booleanLattice.insert({getValueField(blockArg), getPastTrigger(index)});
   }
 
   return true;
@@ -329,7 +528,12 @@ Value Deseq::tracePastValue(Value pastValue) {
 
     // If this is one of the observed values, we're done. Otherwise trace
     // block arguments backwards to their predecessors.
-    if (triggers.contains(value) || !arg) {
+    if (auto it = llvm::find(triggers, getValueField(value));
+        it != triggers.end()) {
+      distinctValues.insert(it->getProjected());
+      continue;
+    }
+    if (!arg) {
       distinctValues.insert(value);
       continue;
     }
@@ -387,7 +591,7 @@ Value Deseq::tracePastValue(Value pastValue) {
     return Value{};
   }
   auto distinctValue = *distinctValues.begin();
-  if (!triggers.contains(distinctValue)) {
+  if (!triggers.contains(getValueField(distinctValue))) {
     LLVM_DEBUG(llvm::dbgs() << "Skipping " << process.getLoc()
                             << ": unobserved past value\n");
     return Value{};
@@ -404,6 +608,28 @@ Value Deseq::tracePastValue(Value pastValue) {
 /// truth table. Any other SSA values that factor into the value are represented
 /// as an opaque term.
 TruthTable Deseq::computeBoolean(Value value) {
+  return computeBoolean(getValueField(value));
+}
+
+TruthTable Deseq::computeBoolean(ValueField vf) {
+  if (!vf)
+    return getUnknownBoolean();
+
+  // Check the lattice first - this is important for projected clocks where
+  // multiple extractions from the same base/offset are equivalent.
+  if (auto it = booleanLattice.find(vf); it != booleanLattice.end())
+    return it->second;
+
+  if (vf.fieldID != 0) {
+    // A projected field is boolean only if we can see the projection; otherwise
+    // we don't try to reason about it. Treat unknown projections as unknown.
+    if (vf.getProjected().getType().isSignlessInteger(1))
+      return computeBoolean(
+          ValueField{vf.getProjected(), 0, vf.getProjected()});
+    return getUnknownBoolean();
+  }
+
+  Value value = vf.value;
   assert(value.getType().isSignlessInteger(1));
 
   // If this value is a result of the process we're analyzing, jump to the
@@ -412,12 +638,9 @@ TruthTable Deseq::computeBoolean(Value value) {
     return computeBoolean(
         wait.getYieldOperands()[cast<OpResult>(value).getResultNumber()]);
 
-  // Check if we have already computed this value. Otherwise insert an unknown
-  // value to break recursions. This will be overwritten by a concrete value
-  // later.
-  if (auto it = booleanLattice.find(value); it != booleanLattice.end())
-    return it->second;
-  booleanLattice[value] = getUnknownBoolean();
+  // Insert an unknown value to break recursions. This will be overwritten by a
+  // concrete value later.
+  booleanLattice[vf] = getUnknownBoolean();
 
   // Actually compute the value.
   TruthTable result =
@@ -430,7 +653,7 @@ TruthTable Deseq::computeBoolean(Value value) {
     value.printAsOperand(llvm::dbgs(), OpPrintingFlags());
     llvm::dbgs() << ": " << result << "\n";
   });
-  booleanLattice[value] = result;
+  booleanLattice[vf] = result;
   return result;
 }
 
@@ -438,6 +661,15 @@ TruthTable Deseq::computeBoolean(Value value) {
 /// how control flow reaches the given value. This is used to determine the list
 /// of different values that are driven onto a signal under various conditions.
 ValueTable Deseq::computeValue(Value value) {
+  auto vf = getValueField(value);
+
+  // For now, treat projections as distinct but known values identified by the
+  // projected SSA value.
+  if (vf.fieldID != 0)
+    return getKnownValue(vf.getProjected());
+
+  value = vf.value;
+
   // If this value is a result of the process we're analyzing, jump to the
   // corresponding yield operand of the wait op.
   if (value.getDefiningOp() == process)
@@ -870,7 +1102,7 @@ bool Deseq::matchDriveClock(
       continue;
 
     // Populate the clock info and return.
-    drive.clock.clock = triggers[0];
+    drive.clock.clock = triggers[0].getProjected();
     drive.clock.risingEdge = !negClock;
     drive.clock.value = drive.op.getValue();
     if (!valueTable[0].second.isUnknown())
@@ -898,9 +1130,10 @@ bool Deseq::matchDriveClock(
 /// `drive.clock`.
 bool Deseq::matchDriveClockAndReset(
     DriveInfo &drive, ArrayRef<std::pair<DNFTerm, ValueEntry>> valueTable) {
-  // We need exactly three entries in the value table to represent a register
-  // with reset.
-  if (valueTable.size() != 3) {
+  // We need two or three entries in the value table to represent a register
+  // with reset. A table with two entries means that the clock edge while reset
+  // is inactive has no drive, which is a hold.
+  if (valueTable.size() != 2 && valueTable.size() != 3) {
     LLVM_DEBUG(llvm::dbgs() << "- Aborting: two trigger value table has "
                             << valueTable.size() << " entries\n");
     return false;
@@ -947,7 +1180,8 @@ bool Deseq::matchDriveClockAndReset(
     auto clockIt = llvm::find_if(valueTable, [&](auto &pair) {
       return pair.first == clockWithoutEnable || pair.first == clockWithEnable;
     });
-    if (clockIt == valueTable.end())
+    bool clockHolds = clockIt == valueTable.end();
+    if (clockHolds && valueTable.size() != 2)
       continue;
 
     // Ensure that `/rst` and `/clk&rst` set the register to the same reset
@@ -960,23 +1194,30 @@ bool Deseq::matchDriveClockAndReset(
     }
 
     // Populate the reset and clock info, and return.
-    drive.reset.reset = triggers[resetIdx];
+    drive.reset.reset = triggers[resetIdx].getProjected();
     drive.reset.value = resetIt->second.value;
     drive.reset.activeHigh = !negReset;
 
-    drive.clock.clock = triggers[clockIdx];
+    drive.clock.clock = triggers[clockIdx].getProjected();
     drive.clock.risingEdge = !negClock;
-    if (clockIt->first == clockWithEnable)
-      drive.clock.enable = drive.op.getEnable();
     drive.clock.value = drive.op.getValue();
-    if (!clockIt->second.isUnknown())
-      drive.clock.value = clockIt->second.value;
+    if (clockHolds) {
+      drive.clock.enable = drive.op.getEnable();
+    } else {
+      if (clockIt->first == clockWithEnable)
+        drive.clock.enable = drive.op.getEnable();
+      if (!clockIt->second.isUnknown())
+        drive.clock.value = clockIt->second.value;
+    }
 
     LLVM_DEBUG({
       llvm::dbgs() << "  - Matched " << (negClock ? "neg" : "pos")
                    << "edge clock ";
       drive.clock.clock.printAsOperand(llvm::dbgs(), OpPrintingFlags());
-      llvm::dbgs() << " -> " << clockIt->second;
+      if (clockHolds)
+        llvm::dbgs() << " -> hold";
+      else
+        llvm::dbgs() << " -> " << clockIt->second;
       if (drive.clock.enable)
         llvm::dbgs() << " (with enable)";
       llvm::dbgs() << "\n";
@@ -997,11 +1238,168 @@ bool Deseq::matchDriveClockAndReset(
 // Register Implementation
 //===----------------------------------------------------------------------===//
 
+Value Deseq::materializeProjection(OpBuilder &builder, Location loc,
+                                   Value value,
+                                   SmallDenseMap<Value, Value, 8> &cache) {
+  if (!value)
+    return value;
+
+  // Only values defined within this process need rematerialization.
+  auto isInThisProcess = [&](Value v) {
+    if (auto arg = dyn_cast<BlockArgument>(v)) {
+      Operation *parentOp = arg.getOwner()->getParentOp();
+      if (!parentOp)
+        return false;
+      return parentOp == process.getOperation() ||
+             parentOp->getParentOfType<ProcessOp>() == process;
+    }
+    if (auto *defOp = v.getDefiningOp())
+      return defOp->getParentOfType<ProcessOp>() == process;
+    return false;
+  };
+  if (!isInThisProcess(value))
+    return value;
+
+  if (auto it = cache.find(value); it != cache.end())
+    return it->second;
+
+  // If we encounter a block argument, trace it back to a unique defining
+  // value.
+  if (auto arg = dyn_cast<BlockArgument>(value)) {
+    SmallPtrSet<Block *, 4> visited;
+    Value canon = canonicalizeBlockArg(arg, visited);
+    if (canon == value)
+      return value;
+    auto remat = materializeProjection(builder, loc, canon, cache);
+    cache.insert({value, remat});
+    return remat;
+  }
+
+  auto *defOp = value.getDefiningOp();
+  if (!defOp)
+    return value;
+
+  // Rematerialize common pure projection ops.
+  if (auto ext = dyn_cast<comb::ExtractOp>(defOp)) {
+    Value input = materializeProjection(builder, loc, ext.getInput(), cache);
+    Value remat = comb::ExtractOp::create(builder, loc, ext.getType(), input,
+                                          ext.getLowBit());
+    cache.insert({value, remat});
+    return remat;
+  }
+  if (auto get = dyn_cast<hw::ArrayGetOp>(defOp)) {
+    Value input = materializeProjection(builder, loc, get.getInput(), cache);
+    Value index = materializeProjection(builder, loc, get.getIndex(), cache);
+    Value remat = hw::ArrayGetOp::create(builder, loc, input, index);
+    cache.insert({value, remat});
+    return remat;
+  }
+  if (auto slice = dyn_cast<hw::ArraySliceOp>(defOp)) {
+    Value input = materializeProjection(builder, loc, slice.getInput(), cache);
+    Value lowIndex =
+        materializeProjection(builder, loc, slice.getLowIndex(), cache);
+    Value remat = hw::ArraySliceOp::create(builder, loc, slice.getType(), input,
+                                           lowIndex);
+    cache.insert({value, remat});
+    return remat;
+  }
+  if (auto se = dyn_cast<hw::StructExtractOp>(defOp)) {
+    Value input = materializeProjection(builder, loc, se.getInput(), cache);
+    Value remat =
+        hw::StructExtractOp::create(builder, loc, input, se.getFieldNameAttr());
+    cache.insert({value, remat});
+    return remat;
+  }
+  if (auto cst = dyn_cast<hw::ConstantOp>(defOp)) {
+    Value remat = hw::ConstantOp::create(
+        builder, loc, cst.getResult().getType(), cst.getValueAttr());
+    cache.insert({value, remat});
+    return remat;
+  }
+  if (auto cst = dyn_cast<arith::ConstantOp>(defOp)) {
+    auto *cloned = builder.clone(*defOp);
+    Value remat = cloned->getResult(cast<OpResult>(value).getResultNumber());
+    cache.insert({value, remat});
+    return remat;
+  }
+
+  // Unknown op: leave as-is.
+  return value;
+}
+
+/// Attempt to find and set an preset (initializer) value for the newly created
+/// register. This needs to be a constant value that is either used to
+/// initialize the signal itself, or is unconditionally driven to the signal
+/// at the same time the register op begins driving the signal. If such an
+/// initial drive is found, the constant DriveOp operation(s) are erased.
+/// Returns failure if mutiple conflicting initial drivers are found, or if
+/// a non-constant value would be inferred from a signal initializer.
+static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
+                                         DriveInfo &drive) {
+  auto sigOp = drive.op.getSignal().getDefiningOp<SignalOp>();
+  SmallVector<std::pair<DriveOp, IntegerAttr>> constantDrives;
+
+  // Check if a drive happens at the same time as the register drive.
+  TimeAttr driveTimeAttr;
+  matchPattern(drive.op.getTime(), m_Constant(&driveTimeAttr));
+  auto isConcurrent = [&](DriveOp otherDrive) -> bool {
+    if (otherDrive.getTime() == drive.op.getTime())
+      return true;
+    TimeAttr timeCst;
+    return driveTimeAttr &&
+           matchPattern(otherDrive.getTime(), m_Constant(&timeCst)) &&
+           timeCst == driveTimeAttr;
+  };
+
+  // Find other unconditional concurrent constant drivers on the signal.
+  for (auto *user : drive.op.getSignal().getUsers()) {
+    if (user == drive.op || user->getBlock() != drive.op->getBlock())
+      continue;
+    if (auto driveUser = dyn_cast<DriveOp>(user)) {
+      if (driveUser.getEnable() || !isConcurrent(driveUser))
+        continue;
+      IntegerAttr driveCst;
+      if (matchPattern(driveUser.getValue(), m_Constant(&driveCst)))
+        constantDrives.push_back({driveUser, driveCst});
+    }
+  }
+
+  IntegerAttr preset;
+  // Initial drives take precedence over signal initializers as they occur
+  // later and thus overwrite the initializer.
+  if (!constantDrives.empty()) {
+    // One or more initial drivers found. Ensure they drive the same constant.
+    bool isConflicted = !llvm::all_equal(llvm::map_range(
+        constantDrives, [](auto drivePair) { return drivePair.second; }));
+    if (isConflicted)
+      return drive.op->emitError(
+          "inferred register has conflicting initial drivers.");
+    preset = constantDrives.front().second;
+    // `driveInfos` only contains conditional drives, so erasing unconditional
+    // drives on-the-fly should be safe.
+    for (auto [initDriveOp, _] : constantDrives)
+      initDriveOp->erase();
+  } else if (sigOp && sigOp.getInit()) {
+    // An integer register preset can only represent a constant initializer.
+    // Keep dynamic scalar initializers from silently becoming unconstrained
+    // register state.
+    if (!matchPattern(sigOp.getInit(), m_Constant(&preset)))
+      return sigOp->emitError("cannot lower a nonconstant signal initializer "
+                              "to a register preset");
+  }
+
+  if (preset)
+    regOp.setPresetAttr(preset);
+  return success();
+}
+
 /// Make all drives unconditional and implement the conditional behavior with
 /// register ops.
-void Deseq::implementRegisters() {
+LogicalResult Deseq::implementRegisters() {
+  bool anyFailed = false;
   for (auto &drive : driveInfos)
-    implementRegister(drive);
+    anyFailed |= failed(implementRegister(drive));
+  return llvm::success(!anyFailed);
 }
 
 /// Implement the conditional behavior of a drive with a `seq.firreg` op and
@@ -1011,15 +1409,21 @@ void Deseq::implementRegisters() {
 /// `specializeValue` and `specializeProcess` to convert the sequential
 /// `llhd.process` into a purely combinational `llhd.combinational` that is
 /// simplified by assuming that the clock edge occurs.
-void Deseq::implementRegister(DriveInfo &drive) {
+LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   OpBuilder builder(drive.op);
   auto loc = drive.op.getLoc();
 
-  // Materialize the clock as a `!seq.clock` value. Insert an inverter for
-  // negedge clocks.
-  auto &clockCast = materializedClockCasts[drive.clock.clock];
+  // Projected clocks and resets compute the trigger value inside the process,
+  // but the produced register ops must consume the trigger outside.
+  SmallDenseMap<Value, Value, 8> rematerialized;
+
+  // Materialize the clock as a `!seq.clock` value.
+  Value clockValue =
+      materializeProjection(builder, loc, drive.clock.clock, rematerialized);
+
+  auto &clockCast = materializedClockCasts[clockValue];
   if (!clockCast)
-    clockCast = seq::ToClockOp::create(builder, loc, drive.clock.clock);
+    clockCast = seq::ToClockOp::create(builder, loc, clockValue);
   auto clock = clockCast;
   if (!drive.clock.risingEdge) {
     auto &clockInv = materializedClockInverters[clock];
@@ -1033,7 +1437,8 @@ void Deseq::implementRegister(DriveInfo &drive) {
   Value resetValue;
 
   if (drive.reset) {
-    reset = drive.reset.reset;
+    reset =
+        materializeProjection(builder, loc, drive.reset.reset, rematerialized);
     resetValue = drive.reset.value;
 
     // Materialize the reset as an `i1` value. Insert an inverter for negedge
@@ -1100,13 +1505,13 @@ void Deseq::implementRegister(DriveInfo &drive) {
   StringAttr name;
   if (auto sigOp = drive.op.getSignal().getDefiningOp<llhd::SignalOp>())
     name = sigOp.getNameAttr();
-  if (!name)
+  else
     name = builder.getStringAttr("");
 
   // Create the register op.
   auto reg = seq::FirRegOp::create(builder, loc, value, clock, name,
-                                   hw::InnerSymAttr{},
-                                   /*preset=*/IntegerAttr{}, reset, resetValue,
+                                   hw::InnerSymAttr{}, /*preset=*/IntegerAttr{},
+                                   reset, resetValue,
                                    /*isAsync=*/reset != Value{});
 
   // If the register has an enable, insert a self-mux in front of the register.
@@ -1134,6 +1539,13 @@ void Deseq::implementRegister(DriveInfo &drive) {
           ConstantTimeOp::create(builder, process.getLoc(), 0, "ns", 0, 1);
     drive.op.getTimeMutable().assign(epsilonDelay);
   }
+
+  // Attempt to merge an initial value into the register op
+  if (isa<IntegerType>(reg.getType()))
+    if (failed(inferRegisterPreset(reg, drive)))
+      return failure();
+
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1217,9 +1629,9 @@ ValueRange Deseq::specializeProcess(FixedValues fixedValues) {
   // Compute the truth table that is true for the given fixed values, and false
   // otherwise. We will use that table to quickly evaluate booleans later.
   auto fixedTable = getConstBoolean(true);
-  for (auto [index, value] : llvm::enumerate(triggers)) {
+  for (auto [index, trigger] : llvm::enumerate(triggers)) {
     for (auto fixedValue : fixedValues) {
-      if (fixedValue.value != value)
+      if (getValueField(fixedValue.value) != trigger)
         continue;
       auto past = getPastTrigger(index);
       fixedTable &= fixedValue.past ? past : ~past;
@@ -1274,7 +1686,7 @@ ValueRange Deseq::specializeProcess(FixedValues fixedValues) {
         // or false with the given fixed values.
         if (oldOp.getNumResults() == 1 &&
             oldOp.getResult(0).getType().isSignlessInteger(1)) {
-          if (auto it = booleanLattice.find(oldOp.getResult(0));
+          if (auto it = booleanLattice.find(getValueField(oldOp.getResult(0)));
               it != booleanLattice.end()) {
             if ((it->second & fixedTable).isFalse()) {
               mapping.map(oldOp.getResult(0), falseValue);
@@ -1371,5 +1783,8 @@ struct DeseqPass : public llhd::impl::DeseqPassBase<DeseqPass> {
 void DeseqPass::runOnOperation() {
   SmallVector<ProcessOp> processes(getOperation().getOps<ProcessOp>());
   for (auto process : processes)
-    Deseq(process).deseq();
+    if (failed(Deseq(process).deseq())) {
+      signalPassFailure();
+      return;
+    }
 }

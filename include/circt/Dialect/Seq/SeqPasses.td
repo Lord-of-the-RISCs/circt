@@ -15,9 +15,17 @@
 
 include "mlir/Pass/PassBase.td"
 
+def LowerSeqCompRegCE : Pass<"lower-seq-compreg-ce", "hw::HWModuleOp"> {
+  let summary = "Lower seq.compreg.ce to seq.compreg";
+  let description = [{
+    Lowers seq.compreg.ce to a seq.compreg with the clock enable signal
+    built into the next logic, i.e. `next := mux(clock_enable, next, current)`
+  }];
+  let dependentDialects = ["circt::comb::CombDialect, circt::hw::HWDialect"];
+}
+
 def LowerSeqFIFO : Pass<"lower-seq-fifo", "hw::HWModuleOp"> {
   let summary = "Lower seq.fifo ops";
-  let constructor = "circt::seq::createLowerSeqFIFOPass()";
   let dependentDialects = [
     "circt::hw::HWDialect",
     "circt::comb::CombDialect",
@@ -27,13 +35,11 @@ def LowerSeqFIFO : Pass<"lower-seq-fifo", "hw::HWModuleOp"> {
 
 def LowerSeqHLMem: Pass<"lower-seq-hlmem", "hw::HWModuleOp"> {
   let summary = "Lowers seq.hlmem operations.";
-  let constructor = "circt::seq::createLowerSeqHLMemPass()";
   let dependentDialects = ["circt::sv::SVDialect"];
 }
 
 def ExternalizeClockGate: Pass<"externalize-clock-gate", "mlir::ModuleOp"> {
   let summary = "Convert seq.clock_gate ops into hw.module.extern instances";
-  let constructor = "circt::seq::createExternalizeClockGatePass()";
   let dependentDialects = ["circt::hw::HWDialect", "circt::comb::CombDialect"];
   let options = [
     Option<"moduleName", "name", "std::string", "\"CKG\"",
@@ -62,7 +68,6 @@ def HWMemSimImpl : Pass<"hw-memory-sim", "ModuleOp"> {
     suitable for simulation.
   }];
 
-  let constructor = "circt::seq::createHWMemSimImplPass()";
   let dependentDialects = [
     "circt::emit::EmitDialect",
     "circt::hw::HWDialect",
@@ -107,7 +112,6 @@ def LowerSeqShiftReg : Pass<"lower-seq-shiftreg", "hw::HWModuleOp"> {
     Users are expected to provide a custom lowering pass to maps `seq.shiftreg`
     operations to target-specific primitives.
   }];
-  let constructor = "circt::seq::createLowerSeqShiftRegPass()";
   let dependentDialects = ["circt::hw::HWDialect"];
 }
 
@@ -121,6 +125,34 @@ def RegOfVecToMem : Pass<"seq-reg-of-vec-to-mem", "hw::HWModuleOp"> {
     3. Updates are controlled by enable signals through mux operations
     4. Read and write operations use the same clock
   }];
+}
+
+def InferClockPorts : Pass<"seq-infer-clock-ports", "mlir::ModuleOp"> {
+  let summary = "Infer `!seq.clock` types for `i1` ports used as clocks";
+  let description = [{
+    Walks backwards from every `seq.to_clock` through the instance hierarchy
+    and retypes the `i1` module and instance ports it passes through to
+    `!seq.clock`. Input ports are promoted whenever they are used as a clock;
+    output ports only if they are driven by a clock, so combinational logic on
+    a clock path (e.g. a gated clock) stays `i1`. Remaining non-clock uses of a
+    promoted value are rewired through a single `seq.from_clock`.
+  }];
+  let dependentDialects = [
+    "circt::hw::HWDialect",
+    "circt::seq::SeqDialect"
+  ];
+  let options = [
+    Option<"promotePublicPorts", "promote-public-ports", "bool", "true",
+           "Also retype ports of publicly visible modules">
+  ];
+  let statistics = [
+    Statistic<"numInputPortsPromoted", "num-input-ports-promoted",
+      "Number of input ports retyped to !seq.clock">,
+    Statistic<"numOutputPortsPromoted", "num-output-ports-promoted",
+      "Number of output ports retyped to !seq.clock">,
+    Statistic<"numCastsRemoved", "num-casts-removed",
+      "Number of seq.to_clock casts eliminated">
+  ];
 }
 
 #endif // CIRCT_DIALECT_SEQ_SEQPASSES

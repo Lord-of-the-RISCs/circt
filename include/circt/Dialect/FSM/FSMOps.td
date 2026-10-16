@@ -9,6 +9,8 @@
 #ifndef CIRCT_DIALECT_FSM_FSMOPS_TD
 #define CIRCT_DIALECT_FSM_FSMOPS_TD
 
+include "circt/Dialect/FSM/FSMDialect.td"
+include "circt/Dialect/FSM/FSMTypes.td"
 include "mlir/IR/OpAsmInterface.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
@@ -19,7 +21,7 @@ def HasCustomSSAName : DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResul
 
 def MachineOp : FSMOp<"machine", [
       FunctionOpInterface,
-      Symbol, SymbolTable, NoTerminator,
+      SymbolName, SymbolVisibility, Symbol, SymbolTable, NoTerminator,
       DeclareOpInterfaceMethods<InstanceGraphModuleOpInterface>]> {
   let summary = "Define a finite-state machine";
   let description = [{
@@ -28,12 +30,15 @@ def MachineOp : FSMOp<"machine", [
     includes a `$body` region that contains internal variables and states.
   }];
 
-  let arguments = (ins StrAttr:$sym_name, StrAttr:$initialState,
-                       TypeAttrOf<FunctionType>:$function_type,
-                       OptionalAttr<DictArrayAttr>:$arg_attrs,
-                       OptionalAttr<DictArrayAttr>:$res_attrs,
-                       OptionalAttr<StrArrayAttr>:$argNames,
-                       OptionalAttr<StrArrayAttr>:$resNames);
+  let arguments = (ins
+    StrAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility,
+    StrAttr:$initialState,
+    TypeAttrOf<FunctionType>:$function_type,
+    OptionalAttr<DictArrayAttr>:$arg_attrs,
+    OptionalAttr<DictArrayAttr>:$res_attrs,
+    OptionalAttr<StrArrayAttr>:$argNames,
+    OptionalAttr<StrArrayAttr>:$resNames);
   let regions = (region SizedRegion<1>:$body);
 
   let builders = [
@@ -50,11 +55,8 @@ def MachineOp : FSMOp<"machine", [
     /// Get the port information of the machine.
     void getHWPortInfo(SmallVectorImpl<hw::PortInfo> &);
 
-    /// Returns the number of states in this machhine.
-    size_t getNumStates() {
-      auto stateOps = getBody().getOps<fsm::StateOp>();
-      return std::distance(stateOps.begin(), stateOps.end());
-    }
+    /// Returns the number of states in this machine.
+    size_t getNumStates();
 
     /// Returns the argument types of this function.
     ArrayRef<Type> getArgumentTypes() { return getFunctionType().getInputs(); }
@@ -186,7 +188,8 @@ def HWInstanceOp : FSMOp<"hw_instance", [
   let hasVerifier = 1;
 }
 
-def StateOp : FSMOp<"state", [HasParent<"MachineOp">, Symbol, NoTerminator]> {
+def StateOp : FSMOp<"state", [HasParent<"MachineOp">, SymbolName,
+                               SymbolVisibility, Symbol, NoTerminator]> {
   let summary = "Define a state of a machine";
   let description = [{
     `fsm.state` represents a state of a state machine. This op includes an
@@ -195,7 +198,9 @@ def StateOp : FSMOp<"state", [HasParent<"MachineOp">, Symbol, NoTerminator]> {
     contains all the transitions of this state.
   }];
 
-  let arguments = (ins SymbolNameAttr:$sym_name);
+  let arguments = (ins
+    SymbolNameAttr:$sym_name,
+    OptionalAttr<StrAttr>:$sym_visibility);
   let regions = (region AnyRegion:$output, AnyRegion:$transitions);
 
   let hasCanonicalizeMethod = true;
@@ -354,6 +359,8 @@ def UpdateOp : FSMOp<"update", [HasParent<"TransitionOp">, SameTypeOperands]> {
   }];
 
   let arguments = (ins AnyType:$variable, AnyType:$value);
+
+  let hasCanonicalizeMethod = true;
 
   let assemblyFormat = [{ attr-dict $variable `,` $value `:` qualified(type($value)) }];
 

@@ -296,29 +296,24 @@ MlirAttribute omEvaluatorPathGetAsString(OMEvaluatorValue evaluatorValue) {
   return wrap((Attribute)path->getAsString());
 }
 
-/// Query if the EvaluatorValue is a Reference.
-bool omEvaluatorValueIsAReference(OMEvaluatorValue evaluatorValue) {
-  return isa<evaluator::ReferenceValue>(unwrap(evaluatorValue).get());
+/// Query if the EvaluatorValue is an Unknown value.
+bool omEvaluatorValueIsUnknown(OMEvaluatorValue evaluatorValue) {
+  return unwrap(evaluatorValue)->isUnknown();
 }
 
-/// Dereference a Reference EvaluatorValue. Emits an error and returns null if
-/// the Reference cannot be dereferenced.
-OMEvaluatorValue
-omEvaluatorValueGetReferenceValue(OMEvaluatorValue evaluatorValue) {
-  // Assert the EvaluatorValue is a Reference.
-  assert(omEvaluatorValueIsAReference(evaluatorValue));
+/// Create an Unknown EvaluatorValue.
+OMEvaluatorValue omEvaluatorUnknownGet(MlirContext context, MlirType type) {
+  auto *ctx = unwrap(context);
+  auto loc = UnknownLoc::get(ctx);
+  auto unknownValue =
+      evaluator::AttributeValue::get(unwrap(type), LocationAttr(loc));
+  unknownValue->markUnknown();
+  return wrap(unknownValue);
+}
 
-  // Attempt to get the final EvaluatorValue from the Reference.
-  auto result =
-      llvm::cast<evaluator::ReferenceValue>(unwrap(evaluatorValue).get())
-          ->getStrippedValue();
-
-  // If this failed, an error diagnostic has been emitted, and we return null.
-  if (failed(result))
-    return {};
-
-  // If this succeeded, wrap the EvaluatorValue and return it.
-  return wrap(result.value());
+/// Get the type of an EvaluatorValue.
+MlirType omEvaluatorValueGetType(OMEvaluatorValue evaluatorValue) {
+  return wrap(unwrap(evaluatorValue)->getType());
 }
 
 //===----------------------------------------------------------------------===//

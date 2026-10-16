@@ -10,7 +10,7 @@
 // aggregate types with hardware aggregates, with non-hardware fields
 // expanded out as with LowerTypes.
 //
-// This pass supports reference and property types.
+// This pass supports reference, property, and domain types.
 //
 //===----------------------------------------------------------------------===//
 
@@ -44,7 +44,7 @@ using namespace firrtl;
 
 namespace {
 
-/// Information on non-hw (ref/prop) elements.
+/// Information on non-hw (ref/property/domain) elements.
 struct NonHWField {
   /// Type of the field, not a hardware type.
   FIRRTLType type;
@@ -607,19 +607,19 @@ LogicalResult Visitor::visitDecl(InstanceOp op) {
         if (pmi.identity) {
           // (Just do the RAUW here instead of tracking the mapping for this
           // too.)
-          assert(oldResult.getType() == newInst.getType(newIndex));
-          oldResult.replaceAllUsesWith(newInst.getResult(newIndex));
+          assert(oldResult.getType() == newInst->getResult(newIndex).getType());
+          oldResult.replaceAllUsesWith(newInst->getResult(newIndex));
           return success();
         }
 
         // Create mappings for updating open aggregate users.
         auto newPortIndex = newIndex;
         if (pmi.hwType)
-          hwOnlyAggMap[oldResult] = newInst.getResult(newPortIndex++);
+          hwOnlyAggMap[oldResult] = newInst->getResult(newPortIndex++);
 
         for (auto &field : pmi.fields) {
           auto ref = FieldRef(oldResult, field.fieldID);
-          auto newVal = newInst.getResult(newPortIndex++);
+          auto newVal = newInst->getResult(newPortIndex++);
           assert(newVal.getType() == field.type);
           nonHWValues[ref] = newVal;
         }
@@ -703,6 +703,13 @@ FailureOr<MappingInfo> Visitor::mapType(Type type, Location errorLoc,
   }
 
   SmallVector<hw::InnerSymPropertiesAttr> newProps;
+  SmallVector<hw::InnerSymPropertiesAttr> oldProps;
+  if (sym) {
+    llvm::append_range(oldProps, sym.getProps());
+    llvm::sort(oldProps, [](const auto &p, const auto &q) {
+      return p.getFieldID() < q.getFieldID();
+    });
+  }
 
   // NOLINTBEGIN(misc-no-recursion)
   auto recurse = [&](auto &&f, FIRRTLType type, const Twine &suffix = "",
@@ -777,6 +784,10 @@ FailureOr<MappingInfo> Visitor::mapType(Type type, Location errorLoc,
               pi.fields.emplace_back(std::move(f));
               return FIRRTLBaseType{};
             })
+            .template Case<DomainType>([&](DomainType) {
+              llvm_unreachable("domain types cannot appear in open aggregates");
+              return FIRRTLBaseType{};
+            })
             .Default([&](auto _) {
               pi.mapToNullInteriors.push_back(fieldID);
               return FIRRTLBaseType{};
@@ -785,15 +796,32 @@ FailureOr<MappingInfo> Visitor::mapType(Type type, Location errorLoc,
       return failure();
 
     // If there's a symbol on this, add it with adjusted fieldID.
-    if (sym)
-      if (auto symOnThis = sym.getSymIfExists(fieldID)) {
+    if (sym) {
+      // If types changed, copy symbol over for specifically this fieldID.
+      // If they did not, copy over range of symbols for the type.
+      // The logic here is if they didn't change we didn't recurse into it,
+      // and so need to grab all symbols on and within this type.
+      auto maxFieldID = (type != *newType)
+                            ? fieldID
+                            : fieldID + hw::FieldIdImpl::getMaxFieldID(type);
+      assert((isa<FIRRTLBaseType>(type) || maxFieldID == fieldID) &&
+             "unexpected non-base type with fields");
+      auto propFind = [](auto &prop, auto fID) {
+        return prop.getFieldID() < fID;
+      };
+      for (auto symIt = llvm::lower_bound(oldProps, fieldID, propFind);
+           symIt != oldProps.end() && symIt->getFieldID() <= maxFieldID;
+           ++symIt) {
+        auto symToMap = symIt->getName();
         if (!*newType)
           return mlir::emitError(errorLoc, "inner symbol ")
-                 << symOnThis << " mapped to non-HW type";
+                 << symToMap << " mapped to non-HW type";
+        auto relFieldID = symIt->getFieldID() - fieldID;
         newProps.push_back(hw::InnerSymPropertiesAttr::get(
-            context, symOnThis, newFieldID,
+            context, symToMap, newFieldID + relFieldID,
             StringAttr::get(context, "public")));
       }
+    }
     return newType;
   };
 

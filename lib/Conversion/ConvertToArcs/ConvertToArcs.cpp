@@ -9,7 +9,7 @@
 #include "circt/Conversion/ConvertToArcs.h"
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/HW/HWOps.h"
-#include "circt/Dialect/LLHD/IR/LLHDOps.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Seq/SeqOps.h"
 #include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/ConversionPatternSet.h"
@@ -25,7 +25,6 @@
 using namespace circt;
 using namespace arc;
 using namespace hw;
-using llvm::MapVector;
 using llvm::SmallSetVector;
 using mlir::ConversionConfig;
 
@@ -35,7 +34,7 @@ static bool isArcBreakingOp(Operation *op) {
   return op->hasTrait<OpTrait::ConstantLike>() ||
          isa<hw::InstanceOp, seq::CompRegOp, MemoryOp, MemoryReadPortOp,
              ClockedOpInterface, seq::InitialOp, seq::ClockGateOp,
-             sim::DPICallOp>(op) ||
+             sim::DPICallOp, llhd::ProbeOp>(op) ||
          op->getNumResults() > 1 || op->getNumRegions() > 0 ||
          !mlir::isMemoryEffectFree(op);
 }
@@ -95,9 +94,8 @@ struct Converter {
 
 LogicalResult Converter::run(ModuleOp module) {
   for (auto &op : module.getOps())
-    if (auto sym =
-            op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
-      globalNamespace.newName(sym.getValue());
+    if (auto sym = dyn_cast<mlir::SymbolOpInterface>(&op))
+      globalNamespace.newName(sym.getName());
   for (auto module : module.getOps<HWModuleOp>())
     if (failed(runOnModule(module)))
       return failure();
@@ -565,26 +563,21 @@ struct ConvertToArcsPass
 } // namespace
 
 void ConvertToArcsPass::runOnOperation() {
-  // Setup the type conversion.
+  // Pass-through type converter; this pass does not change any types.
   TypeConverter converter;
-
-  // Define legal types.
-  converter.addConversion([](Type type) -> std::optional<Type> {
-    if (isa<llhd::LLHDDialect>(type.getDialect()))
-      return std::nullopt;
-    return type;
-  });
+  converter.addConversion([](Type type) { return type; });
 
   // Gather the conversion patterns.
   ConversionPatternSet patterns(&getContext(), converter);
   patterns.add<llhd::CombinationalOp>(convert);
   patterns.add<llhd::YieldOp>(convert);
 
-  // Setup the legal ops. (Sort alphabetically.)
+  // `llhd.combinational` and `llhd.yield` are the only LLHD ops rewritten by
+  // this pass; all other ops are left untouched for subsequent lowering
+  // passes to handle.
   ConversionTarget target(getContext());
-  target.addIllegalDialect<llhd::LLHDDialect>();
-  target.markUnknownOpDynamicallyLegal(
-      [](Operation *op) { return !isa<llhd::LLHDDialect>(op->getDialect()); });
+  target.addIllegalOp<llhd::CombinationalOp, llhd::YieldOp>();
+  target.markUnknownOpDynamicallyLegal([](Operation *) { return true; });
 
   // Disable pattern rollback to use the faster one-shot dialect conversion.
   ConversionConfig config;

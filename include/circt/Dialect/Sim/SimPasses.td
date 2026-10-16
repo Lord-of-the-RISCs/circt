@@ -15,12 +15,33 @@
 
 include "mlir/Pass/PassBase.td"
 
+def FoldValueFormatters : Pass<"sim-fold-value-formatters", "mlir::ModuleOp"> {
+  let summary = "Convert constant formatted values to literals.";
+}
+
 def ProceduralizeSim : Pass<"sim-proceduralize", "hw::HWModuleOp"> {
   let summary = "Transform non-procedural to procedural operations.";
   let description = [{Transform non-procedural simulation operations with clock
                       and enable to procedural operations wrapped in
                       a procedural region.}];
   let dependentDialects = ["circt::hw::HWDialect, circt::seq::SeqDialect, mlir::scf::SCFDialect"];
+}
+
+def SquashSimTriggered : Pass<"sim-squash-triggered", "hw::HWModuleOp"> {
+  let summary = "Merge sim.triggered ops with the same clock.";
+  let description = [{
+    Merge multiple `sim.triggered` operations in the same block that share the
+    same clock into a single `sim.triggered`. When the original operations use
+    different trigger conditions, those conditions may be materialized as
+    `scf.if` operations inside the merged body as needed. This pass does not
+    make any guarantees about the relative execution order of the original
+    `sim.triggered` operations.
+  }];
+  let dependentDialects = ["circt::hw::HWDialect, circt::seq::SeqDialect, mlir::scf::SCFDialect"];
+  let options = [
+    Option<"convertToHW", "convert-to-hw", "bool", "false",
+           "Convert squashed sim.triggered ops to hw.triggered">
+  ];
 }
 
 def LowerDPIFunc : Pass<"sim-lower-dpi-func", "mlir::ModuleOp"> {

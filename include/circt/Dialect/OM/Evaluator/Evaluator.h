@@ -21,17 +21,16 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Support/LogicalResult.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/Debug.h"
 
-#include <queue>
 #include <utility>
 
 namespace circt {
 namespace om {
 
 namespace evaluator {
-struct EvaluatorValue;
+class EvaluatorValue;
 
 /// A value of an object in memory. It is either a composite Object, or a
 /// primitive Attribute. Further refinement is expected.
@@ -45,19 +44,36 @@ using ObjectFields = SmallDenseMap<StringAttr, EvaluatorValuePtr>;
 /// Enables the shared_from_this functionality so Evaluator Value pointers can
 /// be passed through the CAPI and unwrapped back into C++ smart pointers with
 /// the appropriate reference count.
-struct EvaluatorValue : std::enable_shared_from_this<EvaluatorValue> {
+class EvaluatorValue : public std::enable_shared_from_this<EvaluatorValue> {
+public:
   // Implement LLVM RTTI.
-  enum class Kind { Attr, Object, List, Reference, BasePath, Path, Unknown };
+  enum class Kind { Attr, Object, List, BasePath, Path };
   EvaluatorValue(MLIRContext *ctx, Kind kind, Location loc)
       : kind(kind), ctx(ctx), loc(loc) {}
   Kind getKind() const { return kind; }
   MLIRContext *getContext() const { return ctx; }
 
   // Return true the value is fully evaluated.
+  // Unknown values are considered fully evaluated.
   bool isFullyEvaluated() const { return fullyEvaluated; }
   void markFullyEvaluated() {
     assert(!fullyEvaluated && "should not mark twice");
     fullyEvaluated = true;
+  }
+
+  /// Return true if the value is unknown (has unknown in its fan-in).
+  /// A value is unknown if it depends on an UnknownValueOp or if any of its
+  /// inputs are unknown. Unknown values propagate through operations.
+  bool isUnknown() const { return unknown; }
+
+  /// Mark this value as unknown.
+  /// This also marks the value as fully evaluated if it isn't already, since
+  /// unknown values are considered fully evaluated. This maintains the
+  /// invariant that unknown implies fullyEvaluated.
+  void markUnknown() {
+    unknown = true;
+    if (!fullyEvaluated)
+      markFullyEvaluated();
   }
 
   /// Return the associated MLIR context.
@@ -65,9 +81,6 @@ struct EvaluatorValue : std::enable_shared_from_this<EvaluatorValue> {
 
   // Return a MLIR type which the value represents.
   Type getType() const;
-
-  // Finalize the evaluator value. Strip intermidiate reference values.
-  LogicalResult finalize();
 
   // Return the Location associated with the Value.
   Location getLoc() const { return loc; }
@@ -84,52 +97,12 @@ private:
   MLIRContext *ctx;
   Location loc;
   bool fullyEvaluated = false;
-  bool finalized = false;
-};
-
-/// Values which can be used as pointers to different values.
-/// ReferenceValue is replaced with its element and erased at the end of
-/// evaluation.
-struct ReferenceValue : EvaluatorValue {
-  ReferenceValue(Type type, Location loc)
-      : EvaluatorValue(type.getContext(), Kind::Reference, loc), value(nullptr),
-        type(type) {}
-
-  // Implement LLVM RTTI.
-  static bool classof(const EvaluatorValue *e) {
-    return e->getKind() == Kind::Reference;
-  }
-
-  Type getValueType() const { return type; }
-  EvaluatorValuePtr getValue() const { return value; }
-  void setValue(EvaluatorValuePtr newValue) {
-    value = std::move(newValue);
-    markFullyEvaluated();
-  }
-
-  // Finalize the value.
-  LogicalResult finalizeImpl();
-
-  // Return the first non-reference value that is reachable from the reference.
-  FailureOr<EvaluatorValuePtr> getStrippedValue() const {
-    llvm::SmallPtrSet<ReferenceValue *, 4> visited;
-    auto currentValue = value;
-    while (auto *v = dyn_cast<ReferenceValue>(currentValue.get())) {
-      // Detect a cycle.
-      if (!visited.insert(v).second)
-        return failure();
-      currentValue = v->getValue();
-    }
-    return success(currentValue);
-  }
-
-private:
-  EvaluatorValuePtr value;
-  Type type;
+  bool unknown = false;
 };
 
 /// Values which can be directly representable by MLIR attributes.
-struct AttributeValue : EvaluatorValue {
+class AttributeValue : public EvaluatorValue {
+public:
   Attribute getAttr() const { return attr; }
   template <typename AttrTy>
   AttrTy getAs() const {
@@ -141,9 +114,6 @@ struct AttributeValue : EvaluatorValue {
 
   // Set Attribute for partially evaluated case.
   LogicalResult setAttr(Attribute attr);
-
-  // Finalize the value.
-  LogicalResult finalizeImpl();
 
   Type getType() const { return type; }
 
@@ -175,21 +145,9 @@ private:
   friend std::shared_ptr<EvaluatorValue> get(Type type, LocationAttr loc);
 };
 
-// This perform finalization to `value`.
-static inline LogicalResult finalizeEvaluatorValue(EvaluatorValuePtr &value) {
-  if (failed(value->finalize()))
-    return failure();
-  if (auto *ref = llvm::dyn_cast<ReferenceValue>(value.get())) {
-    auto v = ref->getStrippedValue();
-    if (failed(v))
-      return v;
-    value = v.value();
-  }
-  return success();
-}
-
 /// A List which contains variadic length of elements with the same type.
-struct ListValue : EvaluatorValue {
+class ListValue : public EvaluatorValue {
+public:
   ListValue(om::ListType type, SmallVector<EvaluatorValuePtr> elements,
             Location loc)
       : EvaluatorValue(type.getContext(), Kind::List, loc), type(type),
@@ -201,9 +159,6 @@ struct ListValue : EvaluatorValue {
     elements = std::move(newElements);
     markFullyEvaluated();
   }
-
-  // Finalize the value.
-  LogicalResult finalizeImpl();
 
   // Partially evaluated value.
   ListValue(om::ListType type, Location loc)
@@ -225,18 +180,19 @@ private:
 };
 
 /// A composite Object, which has a type and fields.
-struct ObjectValue : EvaluatorValue {
-  ObjectValue(om::ClassOp cls, ObjectFields fields, Location loc)
+class ObjectValue : public EvaluatorValue {
+public:
+  ObjectValue(om::ClassLike cls, ObjectFields fields, Location loc)
       : EvaluatorValue(cls.getContext(), Kind::Object, loc), cls(cls),
         fields(std::move(fields)) {
     markFullyEvaluated();
   }
 
   // Partially evaluated value.
-  ObjectValue(om::ClassOp cls, Location loc)
+  ObjectValue(om::ClassLike cls, Location loc)
       : EvaluatorValue(cls.getContext(), Kind::Object, loc), cls(cls) {}
 
-  om::ClassOp getClassOp() const { return cls; }
+  om::ClassLike getClassOp() const { return cls; }
   const auto &getFields() const { return fields; }
 
   void setFields(llvm::SmallDenseMap<StringAttr, EvaluatorValuePtr> newFields) {
@@ -246,9 +202,9 @@ struct ObjectValue : EvaluatorValue {
 
   /// Return the type of the value, which is a ClassType.
   om::ClassType getObjectType() const {
-    auto clsConst = const_cast<ClassOp &>(cls);
-    return ClassType::get(clsConst.getContext(),
-                          FlatSymbolRefAttr::get(clsConst.getNameAttr()));
+    auto clsNonConst = const_cast<om::ClassLike &>(cls);
+    return ClassType::get(clsNonConst.getContext(),
+                          FlatSymbolRefAttr::get(clsNonConst.getSymNameAttr()));
   }
 
   Type getType() const { return getObjectType(); }
@@ -267,16 +223,14 @@ struct ObjectValue : EvaluatorValue {
   /// Get all the field names of the Object.
   ArrayAttr getFieldNames();
 
-  // Finalize the evaluator value.
-  LogicalResult finalizeImpl();
-
 private:
-  om::ClassOp cls;
+  om::ClassLike cls;
   llvm::SmallDenseMap<StringAttr, EvaluatorValuePtr> fields;
 };
 
 /// A Basepath value.
-struct BasePathValue : EvaluatorValue {
+class BasePathValue : public EvaluatorValue {
+public:
   BasePathValue(MLIRContext *context);
 
   /// Create a path value representing a basepath.
@@ -286,9 +240,6 @@ struct BasePathValue : EvaluatorValue {
 
   /// Set the basepath which this path is relative to.
   void setBasepath(const BasePathValue &basepath);
-
-  /// Finalize the evaluator value.
-  LogicalResult finalizeImpl() { return success(); }
 
   /// Implement LLVM RTTI.
   static bool classof(const EvaluatorValue *e) {
@@ -300,7 +251,8 @@ private:
 };
 
 /// A Path value.
-struct PathValue : EvaluatorValue {
+class PathValue : public EvaluatorValue {
+public:
   /// Create a path value representing a regular path.
   PathValue(om::TargetKindAttr targetKind, om::PathAttr path, StringAttr module,
             StringAttr ref, StringAttr field, Location loc);
@@ -321,9 +273,6 @@ struct PathValue : EvaluatorValue {
 
   void setBasepath(const BasePathValue &basepath);
 
-  // Finalize the evaluator value.
-  LogicalResult finalizeImpl() { return success(); }
-
   /// Implement LLVM RTTI.
   static bool classof(const EvaluatorValue *e) {
     return e->getKind() == Kind::Path;
@@ -337,27 +286,6 @@ private:
   StringAttr field;
 };
 
-/// An unknown value.  This is used by users of the evaluator to mark object
-/// parameters that they do not care to evaluate or about values which it fans
-/// out to.  Pratically, a user is expected to set the parameters they care
-/// about to non-unknown values and the ones they don't to unknown.  The results
-/// that are computable given this configuration will then be non-unknown.
-struct UnknownValue : EvaluatorValue {
-  /// Create a value representing unknown information.  This value is _always_
-  /// fully evaluated and finalized.  There is no further processing required.
-  UnknownValue(MLIRContext *ctx, Location loc)
-      : EvaluatorValue(ctx, Kind::Unknown, loc) {
-    markFullyEvaluated();
-    (void)finalize();
-  };
-
-  static bool classof(const EvaluatorValue *e) {
-    return e->getKind() == Kind::Unknown;
-  }
-
-  LogicalResult finalizeImpl() { return success(); }
-};
-
 } // namespace evaluator
 
 using Object = evaluator::ObjectValue;
@@ -369,7 +297,8 @@ getEvaluatorValuesFromAttributes(MLIRContext *context,
 
 /// An Evaluator, which is constructed with an IR module and can instantiate
 /// Objects. Further refinement is expected.
-struct Evaluator {
+class Evaluator {
+public:
   /// Construct an Evaluator with an IR module.
   Evaluator(ModuleOp mod);
 
@@ -383,26 +312,15 @@ struct Evaluator {
   FailureOr<evaluator::EvaluatorValuePtr>
   getPartiallyEvaluatedValue(Type type, Location loc);
 
-  using ActualParameters =
-      SmallVectorImpl<std::shared_ptr<evaluator::EvaluatorValue>> *;
-
-  using ObjectKey = std::pair<Value, ActualParameters>;
+  using ActualParameters = ArrayRef<EvaluatorValuePtr>;
 
 private:
-  bool isFullyEvaluated(Value value, ActualParameters key) {
-    return isFullyEvaluated({value, key});
-  }
-
-  bool isFullyEvaluated(ObjectKey key) {
-    auto val = objects.lookup(key);
-    return val && val->isFullyEvaluated();
-  }
+  FailureOr<evaluator::EvaluatorValuePtr>
+  instantiateImpl(StringAttr className,
+                  ArrayRef<EvaluatorValuePtr> actualParams);
 
   FailureOr<EvaluatorValuePtr>
   getOrCreateValue(Value value, ActualParameters actualParams, Location loc);
-  FailureOr<EvaluatorValuePtr>
-  allocateObjectInstance(StringAttr clasName, ActualParameters actualParams);
-
   /// Evaluate a Value in a Class body according to the small expression grammar
   /// described in the rationale document. The actual parameters are the values
   /// supplied at the current instantiation of the Class being evaluated.
@@ -417,19 +335,13 @@ private:
   FailureOr<EvaluatorValuePtr>
   evaluateConstant(ConstantOp op, ActualParameters actualParams, Location loc);
 
-  FailureOr<EvaluatorValuePtr>
-  evaluateIntegerBinaryArithmetic(IntegerBinaryArithmeticOp op,
-                                  ActualParameters actualParams, Location loc);
-
   /// Instantiate an Object with its class name and actual parameters.
   FailureOr<EvaluatorValuePtr>
   evaluateObjectInstance(StringAttr className, ActualParameters actualParams,
-                         Location loc, ObjectKey instanceKey = {});
+                         Location loc);
   FailureOr<EvaluatorValuePtr>
-  evaluateObjectInstance(ObjectOp op, ActualParameters actualParams);
-  FailureOr<EvaluatorValuePtr>
-  evaluateObjectField(ObjectFieldOp op, ActualParameters actualParams,
-                      Location loc);
+  evaluateElaboratedObject(ElaboratedObjectOp op, ActualParameters actualParams,
+                           Location loc);
   FailureOr<EvaluatorValuePtr> evaluateListCreate(ListCreateOp op,
                                                   ActualParameters actualParams,
                                                   Location loc);
@@ -445,26 +357,38 @@ private:
   FailureOr<evaluator::EvaluatorValuePtr>
   evaluateEmptyPath(FrozenEmptyPathOp op, ActualParameters actualParams,
                     Location loc);
+  FailureOr<evaluator::EvaluatorValuePtr>
+  evaluateUnknownValue(UnknownValueOp op, Location loc);
 
-  FailureOr<ActualParameters>
-  createParametersFromOperands(ValueRange range, ActualParameters actualParams,
-                               Location loc);
+  FailureOr<evaluator::EvaluatorValuePtr> createUnknownValue(Type type,
+                                                             Location loc);
 
   /// The symbol table for the IR module the Evaluator was constructed with.
   /// Used to look up class definitions.
   SymbolTable symbolTable;
 
-  /// This uniquely stores vectors that represent parameters.
-  SmallVector<
-      std::unique_ptr<SmallVector<std::shared_ptr<evaluator::EvaluatorValue>>>>
-      actualParametersBuffers;
+  /// Evaluator value storage for the current instantiation.
+  DenseMap<Value, std::shared_ptr<evaluator::EvaluatorValue>> objects;
 
-  /// A worklist that tracks values which needs to be fully evaluated.
-  std::queue<ObjectKey> worklist;
+#ifndef NDEBUG
+  /// Current nesting depth for debug output indentation.
+  unsigned debugNesting = 0;
 
-  /// Evaluator value storage. Return an evaluator value for the given
-  /// instantiation context (a pair of Value and parameters).
-  DenseMap<ObjectKey, std::shared_ptr<evaluator::EvaluatorValue>> objects;
+  /// RAII helper to increment/decrement debugNesting.
+  struct DebugNesting {
+    unsigned &depth;
+    DebugNesting(unsigned &depth) : depth(depth) { ++depth; }
+    ~DebugNesting() { --depth; }
+  };
+
+  raw_ostream &dbgs(unsigned extra = 0) {
+    return llvm::dbgs().indent(debugNesting * 2 + extra * 2);
+  }
+
+  llvm::indent indent(unsigned extra = 0) {
+    return llvm::indent(debugNesting, 2) + extra;
+  }
+#endif
 };
 
 /// Helper to enable printing objects in Diagnostics.
@@ -482,10 +406,12 @@ operator<<(mlir::Diagnostic &diag,
     diag << "BasePath()";
   else if (llvm::isa<evaluator::PathValue>(&evaluatorValue))
     diag << "Path()";
-  else if (llvm::isa<evaluator::UnknownValue>(&evaluatorValue))
-    diag << "Unknown()";
   else
     assert(false && "unhandled evaluator value");
+
+  // Add unknown marker if the value is unknown
+  if (evaluatorValue.isUnknown())
+    diag << " [unknown]";
   return diag;
 }
 
@@ -494,6 +420,29 @@ static inline mlir::Diagnostic &
 operator<<(mlir::Diagnostic &diag, const EvaluatorValuePtr &evaluatorValue) {
   return diag << *evaluatorValue.get();
 }
+
+#ifndef NDEBUG
+/// Helper to enable printing objects to raw_ostream (e.g., llvm::dbgs()).
+/// Delegates to the Diagnostic overload via an intermediate string.
+static inline llvm::raw_ostream &
+operator<<(llvm::raw_ostream &os,
+           const evaluator::EvaluatorValue &evaluatorValue) {
+  std::string buf;
+  llvm::raw_string_ostream ss(buf);
+  mlir::Diagnostic diag(UnknownLoc::get(evaluatorValue.getContext()),
+                        mlir::DiagnosticSeverity::Note);
+  diag << evaluatorValue;
+  ss << diag;
+  return os << ss.str();
+}
+
+static inline llvm::raw_ostream &
+operator<<(llvm::raw_ostream &os, const EvaluatorValuePtr &evaluatorValue) {
+  if (evaluatorValue)
+    return os << *evaluatorValue.get();
+  return os << "<null>";
+}
+#endif // NDEBUG
 
 } // namespace om
 } // namespace circt

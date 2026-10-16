@@ -103,9 +103,7 @@ hw.module @FirRegReset(in %clk : !seq.clock, in %in : i32, in %r : i1, in %v : i
 
 // CHECK-LABEL: @FirRegAggregate
 hw.module @FirRegAggregate(in %clk : !seq.clock, out out : !hw.struct<foo: i32>) {
-  // TODO: Use constant aggregate attribute once supported.
-  // CHECK:      %c0_i32 = hw.constant 0 : i32
-  // CHECK-NEXT: %0 = hw.bitcast %c0_i32 : (i32) -> !hw.struct<foo: i32>
+  // CHECK:      %0 = hw.aggregate_constant [0 : i32] : !hw.struct<foo: i32>
   // CHECK-NEXT: hw.output %0
   %reg = seq.firreg %reg clock %clk : !hw.struct<foo: i32>
   hw.output %reg : !hw.struct<foo: i32>
@@ -429,4 +427,14 @@ hw.module @FirRegMuxConstantWithReset(in %clk : !seq.clock, in %cond : i1, in %r
   %reg4 = seq.firreg %mux4 clock %clk reset async %rst, %c0_i32 : i32
   hw.instance "reg4" @Observe(x: %reg4: i32) -> ()
   // CHECK: hw.instance "reg4" @Observe(x: %c0_i32: i32) -> ()
+}
+
+// CHECK-LABEL: @clock_div
+hw.module @clock_div(in %clock : !seq.clock, out div_combined: !seq.clock) {
+  // Nested clock dividers should be combined: clock_div(clock_div(clock, 2), 1) -> clock_div(clock, 3)
+  %div1 = seq.clock_div %clock by 2
+  %div2 = seq.clock_div %div1 by 1
+  // CHECK: %[[DIV3:.+]] = seq.clock_div %clock by 3
+  // CHECK: hw.output %[[DIV3]]
+  hw.output %div2 : !seq.clock
 }

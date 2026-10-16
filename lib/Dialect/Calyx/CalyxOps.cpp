@@ -27,6 +27,7 @@
 #include "mlir/Interfaces/FunctionImplementation.h"
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PriorityQueue.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
@@ -205,6 +206,21 @@ LogicalResult calyx::verifyComponent(Operation *op) {
   if (!isa<ModuleOp>(opParent))
     return op->emitOpError()
            << "has parent: " << opParent << ", expected ModuleOp.";
+  DenseMap<StringAttr, Operation *> cells;
+  for (Operation &child : op->getRegion(0).front()) {
+    auto cell = dyn_cast<CellInterface>(&child);
+    if (!cell)
+      continue;
+    auto name = StringAttr::get(op->getContext(), cell.instanceName());
+    auto [it, inserted] = cells.try_emplace(name, &child);
+    if (!inserted) {
+      auto diagnostic = child.emitOpError() << "redefinition of symbol named '"
+                                            << cell.instanceName() << "'";
+      diagnostic.attachNote(it->second->getLoc())
+          << "see existing symbol definition here";
+      return failure();
+    }
+  }
   return success();
 }
 
@@ -316,9 +332,10 @@ static LogicalResult collapseControl(OpTy controlOp,
 
   if (isa<OpTy>(controlOp->getParentOp())) {
     Block *controlBody = controlOp.getBodyBlock();
+    // FIXME: Use rewriter to move controlOp. This currently causes infinite
+    // loop due to ParOp -> IfOp -> ParOp canonicalization loop.
     for (auto &op : make_early_inc_range(*controlBody))
       op.moveBefore(controlOp);
-
     rewriter.eraseOp(controlOp);
     return success();
   }
@@ -385,9 +402,7 @@ static void eraseControlWithConditional(OpTy op, PatternRewriter &rewriter) {
 
 template <typename ComponentTy>
 static void printComponentInterface(OpAsmPrinter &p, ComponentInterface comp) {
-  auto componentName = comp->template getAttrOfType<StringAttr>(
-                               ::mlir::SymbolTable::getSymbolAttrName())
-                           .getValue();
+  auto componentName = comp.getName();
   p << " ";
   p.printSymbolName(componentName);
 
@@ -416,7 +431,7 @@ static void printComponentInterface(OpAsmPrinter &p, ComponentInterface comp) {
       "portAttributes",
       "portNames",
       "portDirections",
-      "sym_name",
+      ComponentTy::getSymNameAttrName(comp->getName()),
       ComponentTy::getFunctionTypeAttrName(comp->getName()),
       ComponentTy::getArgAttrsAttrName(comp->getName()),
       ComponentTy::getResAttrsAttrName(comp->getName())};
@@ -506,7 +521,7 @@ static ParseResult parseComponentInterface(OpAsmParser &parser,
 
   StringAttr componentName;
   if (parser.parseSymbolName(componentName,
-                             ::mlir::SymbolTable::getSymbolAttrName(),
+                             ComponentTy::getSymNameAttrName(result.name),
                              result.attributes))
     return failure();
 
@@ -545,12 +560,13 @@ static SmallVector<T> concat(const SmallVectorImpl<T> &a,
   return out;
 }
 
+template <typename ComponentTy>
 static void buildComponentLike(OpBuilder &builder, OperationState &result,
                                StringAttr name, ArrayRef<PortInfo> ports,
                                bool combinational) {
   using namespace mlir::function_interface_impl;
 
-  result.addAttribute(::mlir::SymbolTable::getSymbolAttrName(), name);
+  result.addAttribute(ComponentTy::getSymNameAttrName(result.name), name);
 
   std::pair<SmallVector<Type, 8>, SmallVector<Type, 8>> portIOTypes;
   std::pair<SmallVector<Attribute, 8>, SmallVector<Attribute, 8>> portIONames;
@@ -770,7 +786,8 @@ LogicalResult ComponentOp::verify() {
 
 void ComponentOp::build(OpBuilder &builder, OperationState &result,
                         StringAttr name, ArrayRef<PortInfo> ports) {
-  buildComponentLike(builder, result, name, ports, /*combinational=*/false);
+  buildComponentLike<ComponentOp>(builder, result, name, ports,
+                                  /*combinational=*/false);
 }
 
 void ComponentOp::getAsmBlockArgumentNames(
@@ -881,7 +898,8 @@ LogicalResult CombComponentOp::verify() {
 
 void CombComponentOp::build(OpBuilder &builder, OperationState &result,
                             StringAttr name, ArrayRef<PortInfo> ports) {
-  buildComponentLike(builder, result, name, ports, /*combinational=*/true);
+  buildComponentLike<CombComponentOp>(builder, result, name, ports,
+                                      /*combinational=*/true);
 }
 
 void CombComponentOp::getAsmBlockArgumentNames(
@@ -1827,8 +1845,6 @@ Direction convertHWDirectionToCalyx(hw::ModulePort::Direction direction) {
     return Direction::Input;
   case hw::ModulePort::Direction::Output:
     return Direction::Output;
-  case hw::ModulePort::Direction::InOut:
-    llvm_unreachable("InOut ports not supported by Calyx");
   }
   llvm_unreachable("Impossible port type");
 }
@@ -2045,7 +2061,7 @@ OpFoldResult calyx::ConstantOp::fold(FoldAdaptor adaptor) {
 
 void calyx::ConstantOp::build(OpBuilder &builder, OperationState &state,
                               StringRef symName, Attribute attr, Type type) {
-  state.addAttribute(SymbolTable::getSymbolAttrName(),
+  state.addAttribute(ConstantOp::getSymNameAttrName(state.name),
                      builder.getStringAttr(symName));
   state.addAttribute("value", attr);
   SmallVector<Type> types;
@@ -2152,7 +2168,7 @@ SmallVector<DictionaryAttr> MemoryOp::portAttributes() {
 void MemoryOp::build(OpBuilder &builder, OperationState &state,
                      StringRef instanceName, int64_t width,
                      ArrayRef<int64_t> sizes, ArrayRef<int64_t> addrSizes) {
-  state.addAttribute(SymbolTable::getSymbolAttrName(),
+  state.addAttribute(MemoryOp::getSymNameAttrName(state.name),
                      builder.getStringAttr(instanceName));
   state.addAttribute("width", builder.getI64IntegerAttr(width));
   state.addAttribute("sizes", builder.getI64ArrayAttr(sizes));
@@ -2236,7 +2252,7 @@ SmallVector<DictionaryAttr> SeqMemoryOp::portAttributes() {
   NamedAttrList done, clk, reset, contentEn;
   done.append(donePort, isSet);
   clk.append(clkPort, isSet);
-  clk.append(resetPort, isSet);
+  reset.append(resetPort, isSet);
   contentEn.append(goPort, isTwo);
   portAttributes.append({clk.getDictionary(context),       // Clk
                          reset.getDictionary(context),     // Reset
@@ -2252,7 +2268,7 @@ SmallVector<DictionaryAttr> SeqMemoryOp::portAttributes() {
 void SeqMemoryOp::build(OpBuilder &builder, OperationState &state,
                         StringRef instanceName, int64_t width,
                         ArrayRef<int64_t> sizes, ArrayRef<int64_t> addrSizes) {
-  state.addAttribute(SymbolTable::getSymbolAttrName(),
+  state.addAttribute(SeqMemoryOp::getSymNameAttrName(state.name),
                      builder.getStringAttr(instanceName));
   state.addAttribute("width", builder.getI64IntegerAttr(width));
   state.addAttribute("sizes", builder.getI64ArrayAttr(sizes));
@@ -2371,14 +2387,15 @@ static std::optional<EnableOp> getLastEnableOp(OpTy parent) {
 /// Returns a mapping of {enabled Group name, EnableOp} for all EnableOps within
 /// the immediate ParOp's body.
 template <typename OpTy>
-static llvm::StringMap<EnableOp> getAllEnableOpsInImmediateBody(OpTy parent) {
+static llvm::MapVector<StringAttr, EnableOp>
+getAllEnableOpsInImmediateBody(OpTy parent) {
   static_assert(IsAny<OpTy, ParOp, StaticParOp>(),
                 "Should be a StaticParOp or ParOp.");
 
-  llvm::StringMap<EnableOp> enables;
+  llvm::MapVector<StringAttr, EnableOp> enables;
   Block *body = parent.getBodyBlock();
   for (EnableOp op : body->getOps<EnableOp>())
-    enables.insert(std::pair(op.getGroupName(), op));
+    enables.insert(std::pair(op.getGroupNameAttr().getAttr(), op));
 
   return enables;
 }
@@ -2440,8 +2457,7 @@ static LogicalResult commonTailPatternWithSeq(IfOpTy ifOp,
   rewriter.setInsertionPointAfter(ifOp);
   SeqOpTy seqOp = SeqOpTy::create(rewriter, ifOp.getLoc());
   Block *body = seqOp.getBodyBlock();
-  ifOp->remove();
-  body->push_back(ifOp);
+  rewriter.moveOpBefore(ifOp, body, body->end());
   rewriter.setInsertionPointToEnd(body);
   EnableOp::create(rewriter, seqOp.getLoc(), lastThenEnableOp->getGroupName());
 
@@ -2476,20 +2492,19 @@ static LogicalResult commonTailPatternWithPar(OpTy controlOp,
   auto thenControl = cast<ParOpTy>(controlOp.getThenBody()->front()),
        elseControl = cast<ParOpTy>(controlOp.getElseBody()->front());
 
-  llvm::StringMap<EnableOp> a = getAllEnableOpsInImmediateBody(thenControl),
-                            b = getAllEnableOpsInImmediateBody(elseControl);
-  // Compute the intersection between `A` and `B`.
+  auto a = getAllEnableOpsInImmediateBody(thenControl);
+  auto b = getAllEnableOpsInImmediateBody(elseControl);
   SmallVector<StringRef> groupNames;
-  for (auto aIndex = a.begin(); aIndex != a.end(); ++aIndex) {
-    StringRef groupName = aIndex->getKey();
+  // Compute the intersection between `A` and `B`.
+  for (auto [groupName, aEnable] : a) {
     auto bIndex = b.find(groupName);
     if (bIndex == b.end())
       continue;
     // This is also an element in B.
-    groupNames.push_back(groupName);
+    groupNames.push_back(groupName.getValue());
     // Since these are being pulled out, erase them.
-    rewriter.eraseOp(aIndex->getValue());
-    rewriter.eraseOp(bIndex->getValue());
+    rewriter.eraseOp(aEnable);
+    rewriter.eraseOp(bIndex->second);
   }
 
   // Place the IfOp and EnableOp(s) inside a parallel region, in case this
@@ -2649,10 +2664,6 @@ static LogicalResult zeroRepeat(OpTy op, PatternRewriter &rewriter) {
   static_assert(IsAny<OpTy, RepeatOp, StaticRepeatOp>(),
                 "Should be a RepeatOp or StaticPRepeatOp");
   if (op.getCount() == 0) {
-    Block *controlBody = op.getBodyBlock();
-    for (auto &op : make_early_inc_range(*controlBody))
-      op.erase();
-
     rewriter.eraseOp(op);
     return success();
   }
@@ -2809,10 +2820,19 @@ static LogicalResult verifyComplexLogic(InvokeOp &op, Value &value) {
   return success();
 }
 
+// Look up a cell by its instance name. Cells are no longer symbols, so they
+// cannot be found through the component's symbol table.
+static Operation *lookupCell(ComponentOp componentOp, StringRef name) {
+  for (auto cell : componentOp.getOps<CellInterface>())
+    if (cell.instanceName() == name)
+      return cell;
+  return nullptr;
+}
+
 // Get the go port of the invoked component.
 Value InvokeOp::getInstGoValue() {
   ComponentOp componentOp = (*this)->getParentOfType<ComponentOp>();
-  Operation *operation = componentOp.lookupSymbol(getCallee());
+  Operation *operation = lookupCell(componentOp, getCallee());
   Value ret = nullptr;
   llvm::TypeSwitch<Operation *>(operation)
       .Case<RegisterOp>([&](auto op) { ret = operation->getResult(1); })
@@ -2845,7 +2865,7 @@ Value InvokeOp::getInstGoValue() {
 // Get the done port of the invoked component.
 Value InvokeOp::getInstDoneValue() {
   ComponentOp componentOp = (*this)->getParentOfType<ComponentOp>();
-  Operation *operation = componentOp.lookupSymbol(getCallee());
+  Operation *operation = lookupCell(componentOp, getCallee());
   Value ret = nullptr;
   llvm::TypeSwitch<Operation *>(operation)
       .Case<RegisterOp, MemoryOp, DivSPipeLibOp, DivUPipeLibOp, MultPipeLibOp,
@@ -2898,7 +2918,7 @@ getHwModuleExtGoOrDonePortNumber(hw::HWModuleExternOp &moduleExternOp,
 LogicalResult InvokeOp::verify() {
   ComponentOp componentOp = (*this)->getParentOfType<ComponentOp>();
   StringRef callee = getCallee();
-  Operation *operation = componentOp.lookupSymbol(callee);
+  Operation *operation = lookupCell(componentOp, callee);
   // The referenced symbol does not exist.
   if (!operation)
     return emitOpError() << "with instance '@" << callee

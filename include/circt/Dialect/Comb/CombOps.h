@@ -14,10 +14,12 @@
 #define CIRCT_DIALECT_COMB_COMBOPS_H
 
 #include "circt/Dialect/Comb/CombDialect.h"
+#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWTypes.h"
 #include "circt/Support/LLVM.h"
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/InferIntRangeInterface.h"
@@ -47,20 +49,25 @@ using llvm::KnownBits;
 /// in neither set is unknown.
 KnownBits computeKnownBits(Value value);
 
+/// Return true when both operands are wider than the bitwidth threshold, have
+/// matching extension kinds (both zero-extended, both sign-extended, or
+/// neither), and should use Booth encoding.
+bool shouldUseBoothEncoding(Value lhs, Value rhs, unsigned threshold = 16);
+
 /// Create the ops to zero-extend a value to an integer of equal or larger type.
 Value createZExt(OpBuilder &builder, Location loc, Value value,
                  unsigned targetWidth);
 
 /// Create a sign extension operation from a value of integer type to an equal
 /// or larger integer type.
-Value createOrFoldSExt(Location loc, Value value, Type destTy,
-                       OpBuilder &builder);
-Value createOrFoldSExt(Value value, Type destTy, ImplicitLocOpBuilder &builder);
+Value createOrFoldSExt(OpBuilder &builder, Location loc, Value value,
+                       Type destTy);
+Value createOrFoldSExt(ImplicitLocOpBuilder &builder, Value value, Type destTy);
 
 /// Create a ``Not'' gate on a value.
-Value createOrFoldNot(Location loc, Value value, OpBuilder &builder,
+Value createOrFoldNot(OpBuilder &builder, Location loc, Value value,
                       bool twoState = false);
-Value createOrFoldNot(Value value, ImplicitLocOpBuilder &builder,
+Value createOrFoldNot(ImplicitLocOpBuilder &builder, Value value,
                       bool twoState = false);
 
 /// Extract bits from a value.
@@ -110,6 +117,129 @@ bool foldMuxChainWithComparison(
     llvm::function_ref<MuxChainWithComparisonFoldingStyle(size_t indexWidth,
                                                           size_t numEntries)>
         styleFn);
+
+// Check if the operand is zext() and return the extension bits:
+// zext = comb.concat(0, baseValue)
+template <typename SubType>
+struct ZextByMatcher {
+  SubType lhs;
+  ZextByMatcher(SubType lhs) : lhs(std::move(lhs)) {}
+  bool match(Operation *op) {
+    // Check if operand is a concat operation
+    auto concatOp = dyn_cast<ConcatOp>(op);
+    if (!concatOp)
+      return false;
+
+    auto operands = concatOp.getOperands();
+    // ConcatOp must have at least 2 operands: (sign_bits, base_value_1,...)
+    if (operands.size() < 2)
+      return false;
+
+    auto constOp = operands[0].getDefiningOp<hw::ConstantOp>();
+    if (!constOp || !constOp.getValue().isZero())
+      return false;
+
+    // Match the most significant argument of the concat
+    return mlir::detail::matchOperandOrValueAtIndex(op, 0, lhs);
+  }
+};
+
+/// Helper function to create a zero extension matcher
+template <typename SubType>
+static inline ZextByMatcher<SubType> m_ZextBy(const SubType &subExpr) {
+  return ZextByMatcher<SubType>(subExpr);
+}
+
+// Check if the operand has a replicated extension and return the extension
+// bits:
+// ext = comb.replicate(bit, width-baseWidth) or hw.constant -1
+// replExt = comb.concat(ext, baseValue_1, ...)
+template <typename SubType>
+struct ReplExtMatcher {
+  SubType lhs;
+  ReplExtMatcher(SubType lhs) : lhs(std::move(lhs)) {}
+  bool match(Operation *op) {
+    auto concatOp = dyn_cast<ConcatOp>(op);
+    if (!concatOp)
+      return false;
+
+    auto operands = concatOp.getOperands();
+    if (operands.size() < 2)
+      return false;
+
+    auto replicateOp = operands[0].getDefiningOp<ReplicateOp>();
+    auto constOp = operands[0].getDefiningOp<hw::ConstantOp>();
+    bool isBitReplicate =
+        replicateOp &&
+        replicateOp.getInput().getType().getIntOrFloatBitWidth() == 1;
+    bool isAllOnes = constOp && constOp.getValue().isAllOnes();
+    if (!isBitReplicate && !isAllOnes)
+      return false;
+
+    // Match the most significant argument of the concat.
+    return mlir::detail::matchOperandOrValueAtIndex(op, 0, lhs);
+  }
+};
+
+/// Helper function to create a replicated extension matcher.
+template <typename SubType>
+static inline ReplExtMatcher<SubType> m_ReplExt(const SubType &subExpr) {
+  return ReplExtMatcher<SubType>(subExpr);
+}
+
+// Check if the operand is sext() and return the extension bits:
+// signBit = comb.extract(baseValue, width-1, 1)
+// ext = comb.replicate(signBit, width-baseWidth)
+// sext = comb.concat(ext, baseValue)
+// Also matches the single bit case:
+// sext = comb.concat(signBit, baseValue)
+template <typename SubType>
+struct SextByMatcher {
+  SubType lhs;
+  SextByMatcher(SubType lhs) : lhs(std::move(lhs)) {}
+  bool match(Operation *op) {
+    // Check if operand is a concat operation
+    auto concatOp = dyn_cast<ConcatOp>(op);
+    if (!concatOp)
+      return false;
+
+    auto operands = concatOp.getOperands();
+    // ConcatOp must have at least 2 operands: (sign_bits, base_value_1,...)
+    if (operands.size() < 2)
+      return false;
+
+    Value signBits = operands[0];
+    Value baseValue = operands[1];
+    auto baseWidth = baseValue.getType().getIntOrFloatBitWidth();
+
+    // Check if signBits is a replicate operation
+    auto replicateOp = dyn_cast_or_null<ReplicateOp>(signBits.getDefiningOp());
+    Value signBit = replicateOp ? replicateOp.getInput() : signBits;
+
+    // For the single bit case, check the bitwidth of signBit == 1
+    if (signBit.getType().getIntOrFloatBitWidth() != 1)
+      return false;
+
+    // Check if signBit is the msb of baseValue
+    auto extractOp = dyn_cast_or_null<ExtractOp>(signBit.getDefiningOp());
+    if (!extractOp)
+      return false;
+
+    if ((extractOp.getInput() != baseValue) ||
+        (extractOp.getLowBit() != baseWidth - 1))
+      return false;
+
+    // Match the most significant argument of the concat
+    return mlir::detail::matchOperandOrValueAtIndex(op, 0, lhs);
+  }
+};
+
+/// Helper function to create a sign extension matcher
+template <typename SubType>
+static inline SextByMatcher<SubType> m_SextBy(const SubType &subExpr) {
+  return SextByMatcher<SubType>(subExpr);
+}
+
 } // namespace comb
 } // namespace circt
 

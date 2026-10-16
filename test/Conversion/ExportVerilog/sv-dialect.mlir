@@ -226,30 +226,30 @@ hw.module @M1<param1: i42>(in %clock : i1, in %cond : i1, in %val : i8) {
       // CHECK-NEXT: $fatal(0);
       // CHECK-NEXT: $fatal(0, "foo");
       // CHECK-NEXT: $fatal(0, "foo", val);
-      sv.fatal 1
-      sv.fatal 1, "foo"
-      sv.fatal 1, "foo"(%val) : i8
-      sv.fatal 0
-      sv.fatal 0, "foo"
-      sv.fatal 0, "foo"(%val) : i8
+      sv.fatal.procedural 1
+      sv.fatal.procedural 1, "foo"
+      sv.fatal.procedural 1, "foo"(%val) : i8
+      sv.fatal.procedural 0
+      sv.fatal.procedural 0, "foo"
+      sv.fatal.procedural 0, "foo"(%val) : i8
       // CHECK-NEXT: $error;
       // CHECK-NEXT: $error("foo");
       // CHECK-NEXT: $error("foo", val);
-      sv.error
-      sv.error "foo"
-      sv.error "foo"(%val) : i8
+      sv.error.procedural
+      sv.error.procedural "foo"
+      sv.error.procedural "foo"(%val) : i8
       // CHECK-NEXT: $warning;
       // CHECK-NEXT: $warning("foo");
       // CHECK-NEXT: $warning("foo", val);
-      sv.warning
-      sv.warning "foo"
-      sv.warning "foo"(%val) : i8
+      sv.warning.procedural
+      sv.warning.procedural "foo"
+      sv.warning.procedural "foo"(%val) : i8
       // CHECK-NEXT: $info;
       // CHECK-NEXT: $info("foo");
       // CHECK-NEXT: $info("foo", val);
-      sv.info
-      sv.info "foo"
-      sv.info "foo"(%val) : i8
+      sv.info.procedural
+      sv.info.procedural "foo"
+      sv.info.procedural "foo"(%val) : i8
 
       // CHECK-NEXT: Emit some stuff in verilog
       // CHECK-NEXT: Great power and responsibility!
@@ -277,9 +277,31 @@ hw.module @M1<param1: i42>(in %clock : i1, in %cond : i1, in %val : i8) {
       sv.fflush
       // CHECK-NEXT: $fflush(32'h80000002);
       sv.fflush fd %fd
+      // CHECK-NEXT: $fclose(32'h80000002);
+      sv.fclose %fd
     }// CHECK-NEXT:   {{end$}}
   } {sv.attributes = [#sv.attribute<"sv attr">]}
   // CHECK-NEXT:  end // initial
+
+  // Elaboration-time Severity Message Tasks
+  // CHECK-NEXT: $error;
+  // CHECK-NEXT: $error("elaboration error");
+  // CHECK-NEXT: $error("elaboration error", val);
+  sv.error
+  sv.error "elaboration error"
+  sv.error "elaboration error"(%val) : i8
+  // CHECK-NEXT: $warning;
+  // CHECK-NEXT: $warning("elaboration warning");
+  // CHECK-NEXT: $warning("elaboration warning", val);
+  sv.warning
+  sv.warning "elaboration warning"
+  sv.warning "elaboration warning"(%val) : i8
+  // CHECK-NEXT: $info;
+  // CHECK-NEXT: $info("elaboration info");
+  // CHECK-NEXT: $info("elaboration info", val);
+  sv.info
+  sv.info "elaboration info"
+  sv.info "elaboration info"(%val) : i8
 
   // CHECK-NEXT: assert property (@(posedge clock) cond);
   sv.assert.concurrent posedge %clock, %cond
@@ -305,7 +327,7 @@ hw.module @M1<param1: i42>(in %clock : i1, in %cond : i1, in %val : i8) {
   // CHECK-NOT: begin
   sv.initial {
     // CHECK-NEXT: $fatal
-    sv.fatal 1
+    sv.fatal.procedural 1
   }
 
   // CHECK-NEXT: initial begin
@@ -485,7 +507,7 @@ hw.module @M1<param1: i42>(in %clock : i1, in %cond : i1, in %val : i8) {
 // CHECK-NEXT:                 b, //
 // CHECK-NEXT:                 c //
 // CHECK-NEXT:  );
-hw.module @Aliasing(inout %a : i42, inout %b : i42, inout %c : i42) {
+hw.module @Aliasing(in %a : !hw.inout<i42>, in %b : !hw.inout<i42>, in %c : !hw.inout<i42>) {
 
   // CHECK: alias a = b;
   sv.alias %a, %b     : !hw.inout<i42>, !hw.inout<i42>
@@ -579,7 +601,7 @@ hw.module @regWithInit(in %arg : i32) {
 // CHECK-LABEL: module struct_field_inout1(
 // CHECK-NEXT:   inout struct packed {logic b; } a
 // CHECK-NEXT:  );
-hw.module @struct_field_inout1(inout %a : !hw.struct<b: i1>) {
+hw.module @struct_field_inout1(in %a : !hw.inout<!hw.struct<b: i1>>) {
   // CHECK: assign a.b = 1'h1;
   %true = hw.constant true
   %0 = sv.struct_field_inout %a["b"] : !hw.inout<struct<b: i1>>
@@ -589,7 +611,7 @@ hw.module @struct_field_inout1(inout %a : !hw.struct<b: i1>) {
 // CHECK-LABEL: module struct_field_inout2(
 // CHECK-NEXT:    inout struct packed {struct packed {logic c; } b; } a
 // CHECK-NEXT:  );
-hw.module @struct_field_inout2(inout %a: !hw.struct<b: !hw.struct<c: i1>>) {
+hw.module @struct_field_inout2(in %a: !hw.inout<!hw.struct<b: !hw.struct<c: i1>>>) {
   // CHECK: assign a.b.c = 1'h1;
   %true = hw.constant true
   %0 = sv.struct_field_inout %a["b"] : !hw.inout<struct<b: !hw.struct<c: i1>>>
@@ -808,7 +830,7 @@ hw.module @issue720(in %clock: i1, in %arg1: i1, in %arg2: i1, in %arg3: i1) {
     // CHECK:   if (arg1)
     // CHECK:     $fatal;
     sv.if %arg1  {
-      sv.fatal 1
+      sv.fatal.procedural 1
     }
 
     // CHECK:   if (_GEN)
@@ -818,13 +840,13 @@ hw.module @issue720(in %clock: i1, in %arg1: i1, in %arg2: i1, in %arg3: i1) {
     %610 = comb.and %arg1, %arg2 : i1
     %611 = comb.and %arg3, %610 : i1
     sv.if %610  {
-      sv.fatal 1
+      sv.fatal.procedural 1
     }
 
     // CHECK:   if (arg3 & _GEN)
     // CHECK:     $fatal;
     sv.if %611  {
-      sv.fatal 1
+      sv.fatal.procedural 1
     }
   } // CHECK: end // always @(posedge)
 
@@ -844,7 +866,7 @@ hw.module @issue720ifdef(in %clock: i1, in %arg1: i1, in %arg2: i1, in %arg3: i1
     // CHECK:    if (arg1)
     // CHECK:      $fatal;
     sv.if %arg1  {
-      sv.fatal 1
+      sv.fatal.procedural 1
     }
 
     // CHECK:    `ifdef FUN_AND_GAMES
@@ -855,13 +877,13 @@ hw.module @issue720ifdef(in %clock: i1, in %arg1: i1, in %arg2: i1, in %arg3: i1
       // CHECK:        $fatal;
       %610 = comb.and %arg1, %arg2 : i1
       sv.if %610  {
-        sv.fatal 1
+        sv.fatal.procedural 1
       }
       // CHECK:      if (arg3 & _GEN)
       // CHECK:        $fatal;
       %611 = comb.and %arg3, %610 : i1
      sv.if %611  {
-        sv.fatal 1
+        sv.fatal.procedural 1
       }
       // CHECK:    `endif
       // CHECK:  end // always @(posedge)
@@ -1072,6 +1094,21 @@ hw.module @RegisterOfStructOrArrayOfStruct() {
   %reg3 = sv.reg : !hw.inout<array<4xarray<8xstruct<a: i1, b: i1>>>>
 }
 
+// See https://github.com/llvm/circt/issues/7733
+// CHECK-LABEL: module RegisterOfUnpackedArrayOfStruct
+hw.module @RegisterOfUnpackedArrayOfStruct() {
+  // CHECK-NOT: reg
+  // CHECK: struct packed {logic a; logic b; }{{.*}}reg4[0:7]
+  %reg4 = sv.reg : !hw.inout<uarray<8xstruct<a: i1, b: i1>>>
+
+  // CHECK-NOT: reg
+  // CHECK: struct packed {logic a; logic b; }{{.*}}reg5[0:3][0:7]
+  %reg5 = sv.reg : !hw.inout<uarray<4xuarray<8xstruct<a: i1, b: i1>>>>
+
+  // CHECK-NOT: reg
+  // CHECK: struct packed {logic a; logic b; }[7:0]{{.*}}reg6[0:3]
+  %reg6 = sv.reg : !hw.inout<uarray<4xarray<8xstruct<a: i1, b: i1>>>>
+}
 
 // CHECK-LABEL: module MultiUseReadInOut(
 // Issue #1564
@@ -1915,6 +1952,17 @@ hw.module @sformatf(in %a: i1, out o: i1) {
   hw.output %1 : i1
 }
 
+// CHECK-LABEL: module concat_str
+hw.module @concat_str(out o: i1) {
+  %foo = sv.constantStr "foo"
+  %bar = sv.constantStr "bar"
+  %baz = sv.constantStr "baz"
+  %cat = sv.concat_str (%foo, %bar, %baz) : !hw.string
+  // CHECK: assign o = $test$plusargs({"foo", "bar", "baz"})
+  %0 = sv.system "test$plusargs"(%cat) : (!hw.string) -> i1
+  hw.output %0 : i1
+}
+
 hw.module @bindInMod() {
   sv.bind #hw.innerNameRef<@remoteInstDut::@bindInst>
   sv.bind #hw.innerNameRef<@remoteInstDut::@bindInst3>
@@ -1945,6 +1993,42 @@ hw.module @MacroExample() {
 }
 // CHECK-LABEL: module MacroExample
 // CHECK: `_ERROR_inside_macro_example
+
+// CHECK-LABEL: module write_task_test(
+// CHECK:      always_ff @(posedge clock) begin
+// CHECK-NEXT:   $write("stdout");
+// CHECK-NEXT:   $write("%d", 32'h2A);
+// CHECK-NEXT:   $write("%d %d", 32'h80000001, 32'h80000002);
+// CHECK-NEXT: end
+hw.module @write_task_test(in %clock : i1) {
+  sv.alwaysff(posedge %clock) {
+    %c0 = hw.constant 42 : i32
+    %c1 = hw.constant 0x80000001 : i32
+    %c2 = hw.constant 0x80000002 : i32
+    sv.write "stdout"
+    sv.write "%d"(%c0) : i32
+    sv.write "%d %d"(%c1, %c2) : i32, i32
+  }
+}
+
+// CHECK-LABEL: module fwrite_task_test(
+// CHECK:      always_ff @(posedge clock) begin
+// CHECK-NEXT:   $fwrite(32'h80000001, "stdout");
+// CHECK-NEXT:   $fwrite(32'h80000002, "stderr once");
+// CHECK-NEXT:   $fwrite(32'h80000002, "stderr twice");
+// CHECK-NEXT:   $fwrite(32'h80000002, "direct fd");
+// CHECK-NEXT: end
+hw.module @fwrite_task_test(in %clock : i1) {
+  sv.alwaysff(posedge %clock) {
+    %fd_stdout = hw.constant 0x80000001 : i32
+    %fd_stderr = hw.constant 0x80000002 : i32
+    sv.fwrite %fd_stdout, "stdout"
+    sv.fwrite %fd_stderr, "stderr once"
+    sv.fwrite %fd_stderr, "stderr twice"
+    %fd_direct = hw.constant 0x80000002 : i32
+    sv.fwrite %fd_direct, "direct fd"
+  }
+}
 
 sv.bind <@wait_order::@baz>
 

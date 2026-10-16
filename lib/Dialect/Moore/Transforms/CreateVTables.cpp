@@ -22,7 +22,6 @@ namespace moore {
 
 using namespace circt;
 using namespace moore;
-using namespace llvm;
 using namespace mlir;
 
 namespace {
@@ -63,6 +62,14 @@ void CreateVTablesPass::collectClassDependencies(ModuleOp mod,
                                                  SymbolRefAttr dependencyName) {
   auto dependencyDecl =
       symTab.lookupNearestSymbolFrom<ClassDeclOp>(mod, dependencyName);
+
+  // Due to skipping GenericClassDefSymbol now, the parameterized interface
+  // class(@Bar) will not be collected in the symbol table, such as:
+  // `interface class Bar #(parameter N); endclass` extracted from Chipsalliance
+  // class_test_26.
+  if (!dependencyDecl) {
+    return;
+  }
 
   auto &clsMap = classToMethodMap[clsDecl];
   for (auto methodDecl : dependencyDecl.getBody().getOps<ClassMethodDeclOp>()) {

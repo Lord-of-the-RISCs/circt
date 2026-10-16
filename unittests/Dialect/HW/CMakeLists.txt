@@ -4,6 +4,8 @@ add_circt_unittest(CIRCTHWTests
   InstanceGraphTest.cpp
   InstancePathTest.cpp
   MaterializerTest.cpp
+  PortConverterTest.cpp
+  TypesTest.cpp
 )
 
 target_link_libraries(CIRCTHWTests

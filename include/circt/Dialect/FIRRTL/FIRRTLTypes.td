@@ -13,7 +13,7 @@
 #ifndef CIRCT_DIALECT_FIRRTL_FIRRTLTYPES_TD
 #define CIRCT_DIALECT_FIRRTL_FIRRTLTYPES_TD
 
-include "FIRRTLDialect.td"
+include "circt/Dialect/FIRRTL/FIRRTLDialect.td"
 
 //===----------------------------------------------------------------------===//
 // FIRRTL Types Definitions
@@ -227,6 +227,8 @@ def FIntegerType : FIRRTLDialectTypeHelper<"FIntegerType", "integer type">,
 
 def ListType : FIRRTLDialectTypeHelper<"ListType", "list type">;
 
+def RegistryType : FIRRTLDialectTypeHelper<"RegistryType", "registry type">;
+
 def BoolType : FIRRTLDialectTypeHelper<"BoolType", "boolean type">,
   BuildableType<"::circt::firrtl::BoolType::get($_builder.getContext())">;
 
@@ -259,7 +261,6 @@ def PrintfOperandType : FIRRTLDialectType<
 
 def DomainType : FIRRTLDialectTypeHelper<
   "DomainType",
-  "a domain type">,
-  BuildableType<"::circt::firrtl::DomainType::get($_builder.getContext())">;
+  "a domain type">;
 
 #endif // CIRCT_DIALECT_FIRRTL_FIRRTLTYPES_TD
