@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 //
-// Converts a hw module to a btor2 format and prints it out
+// Converts a HW module to a BTOR2 transition system. State names are made
+// nonempty and unique, and register-local reset muxes retain the original SSA
+// expression mappings so shared datapaths and input-valued resets stay intact.
 //
 //===----------------------------------------------------------------------===//
 
@@ -559,13 +561,15 @@ private:
     // Build and return the state instruction
     os << opLID << " "
        << "state"
-       << " " << sid << " " << symbolNamespace.newName(name) << "\n";
+       << " " << sid << " "
+       << symbolNamespace.newName(name.empty() ? "state" : name) << "\n";
   }
 
   // Generate state whose sort is not representable by one scalar width.
   void genStateWithSort(Operation *srcop, size_t sortLID, StringRef name) {
     size_t opLID = getOpLID(srcop);
-    os << opLID << " state " << sortLID << " " << name << "\n";
+    os << opLID << " state " << sortLID << " "
+       << symbolNamespace.newName(name.empty() ? "memory" : name) << "\n";
   }
 
   // Generate a transition using explicit state, sort, and next-expression LIDs.
@@ -707,12 +711,9 @@ private:
 
       // Check for a reset value, if none exists assume it's zero
       if (resetVal)
-        resetValLID = getOpLID(resetVal.getDefiningOp());
+        resetValLID = getOpLID(resetVal);
       else
         resetValLID = genZero(width);
-
-      // Assign a new LID to next
-      setOpLID(next.getDefiningOp());
 
       // Sanity check: at this point the next operation should have had it's
       // btor2 counterpart emitted if not then something terrible must have
@@ -721,7 +722,13 @@ private:
 
       // Generate the ite for the register update reset condition
       // i.e. reg <= reset ? 0 : next
-      genIte(next.getDefiningOp(), resetLID, resetValLID, nextLID, width);
+      // Reset is local to this register, not to the shared next-value producer.
+      // Allocate a fresh expression without changing the producer's mapping;
+      // resetVal may be a block argument and must use the Value lookup above.
+      size_t resetMuxLID = lid++;
+      os << resetMuxLID << " ite " << sortToLIDMap.at(width) << " " << resetLID
+         << " " << resetValLID << " " << nextLID << "\n";
+      nextLID = resetMuxLID;
     } else {
       // Sanity check: next should have been assigned
       if (nextLID == noLID) {
@@ -732,7 +739,7 @@ private:
     }
 
     // Finally generate the next statement
-    genNext(next, op, width);
+    genNextWithSort(op, sortToLIDMap.at(width), nextLID);
   }
 
   // Compose writes in block order and emit one array-state transition.
@@ -1464,6 +1471,24 @@ public:
       finalizeRegVisit(regOps[i]);
     for (auto memory : memoryOps)
       finalizeMemoryVisit(memory);
+
+    // Preserve the architectural observation boundary independently of internal
+    // register names. Progress monitors consume the exported commit-enable port
+    // even when its driver is a combinational expression or a product FSM.
+    if (auto hwModule = dyn_cast<hw::HWModuleOp>(module)) {
+      auto output =
+          cast<hw::OutputOp>(hwModule.getBodyBlock()->getTerminator());
+      for (const auto &port : hwModule.getPortList()) {
+        if (!port.isOutput())
+          continue;
+        size_t valueLID = getOpLID(output.getOperand(port.argNum));
+        // Unsupported producers were diagnosed by the visitors above. Preserve
+        // their failure without adding a cascading diagnostic on hw.output.
+        if (valueLID == noLID)
+          return failure();
+        os << lid++ << " output " << valueLID << " " << port.getName() << "\n";
+      }
+    }
 
     // Clear data structures to allow for pass reuse
     clearData();
