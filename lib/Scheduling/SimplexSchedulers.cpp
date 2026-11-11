@@ -1432,8 +1432,14 @@ void SimplexSchedulerBase::exportCriticalPath() {
         }
       }
       if (isInCriticalPath) {
-        dep.getSource()->setAttr("spechls.critical_path",
-                                 dep.getDestination()->getAttr("sym_name"));
+        // SSP vertices use a graph-local name, not an MLIR symbol declaration.
+        // Read it through the typed accessor so inherent properties are handled
+        // correctly as well. Critical-path export requires named SSP vertices.
+        auto destinationName =
+            llvm::cast<ssp::OperationOp>(dep.getDestination()).getNameAttr();
+        assert(destinationName &&
+               "critical-path export requires a named SSP destination");
+        dep.getSource()->setAttr("spechls.critical_path", destinationName);
       }
     }
   }
